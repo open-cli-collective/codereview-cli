@@ -2742,9 +2742,9 @@ func reviewerCoverageRepairBatches(files []string) [][]string {
 }
 
 // reviewerCoverageRepairBatchIdentity names one repair batch. The first batch
-// keeps the single-pass identity so earlier runs resume unchanged; later
-// batches add ":<n>", which no agent ID can end in because agent names
-// cannot contain a colon.
+// keeps the single-pass identity, so a pre-batching run with a repair set of at
+// most one batch resumes unchanged; later batches add ":<n>", which no agent
+// ID can end in because agent names cannot contain a colon.
 func reviewerCoverageRepairBatchIdentity(agentID string, batchIndex int) string {
 	identity := reviewerCoverageRepairIdentity(agentID)
 	if batchIndex == 0 {
