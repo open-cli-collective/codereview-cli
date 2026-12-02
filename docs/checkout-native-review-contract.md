@@ -32,9 +32,9 @@ The runtime sequence for checkout-native review is:
 5. Certify exact unchanged-blob/mode rename pairs against the pinned base and
    head Git trees, and publish the complete proof in run-owned
    `relocations.json`.
-6. Run specialist reviewers against per-reviewer disposable workspaces, then at
-   most one focused coverage-repair pass for each reviewer with unresolved
-   assigned readable-file obligations.
+6. Run specialist reviewers against per-reviewer disposable workspaces, then
+   focused coverage-repair passes for each reviewer with unresolved assigned
+   readable-file obligations, at most eight files per pass.
 7. Write complete typed coverage to run-owned `coverage.json` before posting,
    then run rollup from findings, reviewer failures, and complete coverage.
 
@@ -69,6 +69,9 @@ runs/<run-id>/
         cache/
         tmp/
       <reviewer-id>-coverage-repair/
+        cache/
+        tmp/
+      <reviewer-id>-coverage-repair:<n>/
         cache/
         tmp/
     metadata.json
@@ -129,8 +132,9 @@ Notes:
 - `workbench/scratch/<reviewer-id>/` holds reviewer-owned scratch, temp, and
   cache roots.
 - A coverage-repair pass runs under the derived identity
-  `<reviewer-id>-coverage-repair`, so a repaired run also has its own reviewer
-  checkout, that scratch root, and its own encoded agent log. Workspace
+  `<reviewer-id>-coverage-repair`, and each later batch under
+  `<reviewer-id>-coverage-repair:<n>` (agent names cannot contain `:`), so every
+  pass has its own reviewer checkout, scratch root, and encoded agent log. Workspace
   preparation clears the directory it is given, so the repair must never reuse
   the primary reviewer's identity.
 - Reviewer subprocesses receive scratch-local environment paths:
@@ -485,8 +489,9 @@ assert a confirmed cause for any earlier provider rejection.
 
 Coverage repair targets each assigned readable file not actually body-inspected
 and not covered by a valid relocation-impact assessment, including omitted
-files and explicit skips. It uses one focused workspace/session per reviewer;
-the repair has its own assignment digest. Deleted, binary, and configured
+files and explicit skips. The residual is split into batches of at most eight
+files, run in order, each with its own focused workspace/session and assignment
+digest; a batch that fails stops the batches after it. Deleted, binary, and configured
 generated-lockfile exclusions continue to apply. A repair merges findings and
 coverage while preserving primary findings and primary tool evidence. A failed
 primary required tool remains a gate even if a later response reports broad
@@ -499,8 +504,8 @@ status, and every changed file no reviewer body-inspected or validly
 impact-reviewed. Without it, a review that
 approved and a review that found nothing but could not approve render
 identically as a table of zeros. Re-running is not a remedy either: the focused
-coverage-repair pass has already attempted each eligible unresolved readable
-obligation once, so what the section names is what stayed incomplete after that
+coverage-repair batches have already attempted each eligible unresolved
+readable obligation once, so what the section names is what stayed incomplete after that
 second look.
 
 The section renders whenever that coercion fired, rather than deciding again

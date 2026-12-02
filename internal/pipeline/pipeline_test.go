@@ -1425,6 +1425,155 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 	})
 }
 
+func TestReviewerCoverageRepairBatchesSplitsIntoBoundedPasses(t *testing.T) {
+	files := make([]string, 17)
+	for i := range files {
+		files[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	batches := reviewerCoverageRepairBatches(files)
+	if len(batches) != 3 || len(batches[0]) != 8 || len(batches[1]) != 8 || len(batches[2]) != 1 {
+		t.Fatalf("batches = %#v, want 8, 8 and 1 files", batches)
+	}
+	if batches[2][0] != "f17.go" {
+		t.Fatalf("last batch = %#v, want the remaining file in order", batches[2])
+	}
+	if got := reviewerCoverageRepairBatches(nil); len(got) != 0 {
+		t.Fatalf("batches of no files = %#v, want none", got)
+	}
+}
+
+func TestReviewerCoverageRepairBatchIdentityKeepsFirstPassIdentity(t *testing.T) {
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 0), reviewerCoverageRepairIdentity("ns:agent"); got != want {
+		t.Fatalf("first batch identity = %q, want single-pass identity %q", got, want)
+	}
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 1), "ns:agent-coverage-repair:2"; got != want {
+		t.Fatalf("second batch identity = %q, want %q", got, want)
+	}
+}
+
+func coverageRepairBatchHarness(t *testing.T, files []string) (*readOnlyProvider, Request) {
+	t.Helper()
+	provider, req := dryRunHarness(t)
+	provider.diff.Raw = smallDiff("main.go")
+	for _, file := range files {
+		provider.diff.Raw += smallDiff(file)
+	}
+	return provider, req
+}
+
+func TestDryRunCoverageRepairRunsOnePassPerBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	for i, batch := range [][]string{skipped[:8], skipped[8:]} {
+		repair := fakeLLMResult(fmt.Sprintf("coverage-repair-session-%d", i+1), findingsWithCoverageJSON("harness:reviewer", batch, nil, nil, nil), 3, 3)
+		repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+		adapter.Queue(repair)
+	}
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batches" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete coverage after two repair batches", coverage)
+	}
+	requests := adapter.Requests()
+	if len(requests) != 5 {
+		t.Fatalf("adapter requests = %d, want selection/primary/two repairs/rollup", len(requests))
+	}
+	for i, want := range [][]string{skipped[:8], skipped[8:]} {
+		var repairPrompt struct {
+			FileManifest   promptFileManifest `json:"file_manifest"`
+			CoverageRepair struct {
+				FileIndices []int `json:"file_indices"`
+			} `json:"coverage_repair"`
+		}
+		if err := json.Unmarshal([]byte(requests[2+i].Prompt), &repairPrompt); err != nil {
+			t.Fatalf("decode coverage repair prompt %d: %v", i+1, err)
+		}
+		if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, want) {
+			t.Fatalf("coverage repair batch %d files = %#v, want %#v", i+1, got, want)
+		}
+	}
+	for i := range 2 {
+		taskID := reviewerTaskID(reviewerCoverageRepairBatchIdentity("harness:reviewer", i))
+		meta, ok, err := llmlifecycle.ReadMetadata(lifecyclePaths(result.Artifacts), taskID)
+		if err != nil || !ok || meta.Status != llmTaskStatusSucceeded {
+			t.Fatalf("coverage repair batch %d metadata = %#v ok=%t err=%v", i+1, meta, ok, err)
+		}
+	}
+}
+
+func TestDryRunCoverageRepairBatchFailureStopsLaterBatches(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	adapter.Queue(llm.FakeResult{SessionID: "coverage-repair-session-1", WaitErr: errors.New("coverage repair provider failed")})
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batch-failure" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.ReviewerFailures) != 1 || result.ReviewerFailures[0].TaskID != reviewerCoverageRepairTaskID("harness:reviewer") {
+		t.Fatalf("reviewer failures = %#v, want the first repair batch's isolated failure", result.ReviewerFailures)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageIncompleteFailed {
+		t.Fatalf("coverage = %#v, want incomplete_failed", coverage)
+	}
+	if requests := adapter.Requests(); len(requests) != 4 {
+		t.Fatalf("adapter requests = %d, want no second repair batch after the first failed", len(requests))
+	}
+}
+
 func TestDryRunCoverageRepairInspectsOneOfTwoReadableSkippedFiles(t *testing.T) {
 	ctx := context.Background()
 	store := openPipelineStore(t)
