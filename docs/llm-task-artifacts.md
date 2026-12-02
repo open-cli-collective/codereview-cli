@@ -57,6 +57,7 @@ Load-bearing metadata fields are:
 
 - `task_id`: stable task identity. Current values are `orchestrator-selection`,
   `reviewer-<encoded-agent-id>`, `reviewer-<encoded-agent-id>-coverage-repair`,
+  `reviewer-<encoded-agent-id>-coverage-repair:<n>` (encoded),
   `orchestrator-rollup`,
   `dossier-discussion-summary`, `thread-analysis-<thread-id>`, and
   `approval-override`.
@@ -247,8 +248,8 @@ rendering uses bounded samples while retaining full local evidence.
 
 ## Reviewer Coverage Repair Tasks
 
-After a successful primary reviewer task, the pipeline may run one focused
-coverage-repair task for assigned readable files that remain unresolved: files
+After a successful primary reviewer task, the pipeline may run focused
+coverage-repair tasks for assigned readable files that remain unresolved: files
 explicitly skipped, omitted from both inspected and skipped lists, or certified
 relocations without a valid path-impact assessment. A valid assessment covers
 only its exact assigned certified moves, with matching manifest/assignment
@@ -263,12 +264,19 @@ normal exemption or fail-closed rules. The repair is also skipped when the
 primary session reports `reviewer_tool_evidence` whose `diff_status` is anything
 other than `succeeded`: that session's own evidence already makes coverage
 `incomplete_tool`, so the entry would stand regardless of what the repair
-inspected. A repair task uses the same pinned PR revision and reviewer agent as
-its primary task, but has its own workspace, durable task artifacts, and ledger
-session.
+inspected. The repair set is split into batches of at most eight files, run in
+order, one task per batch: a reviewer handed a large residual in a single pass
+reads a few files and skips the rest again. Each batch merges into the coverage
+before the next runs, and an isolated failure in one batch stops the rest. A
+repair task uses the same pinned PR revision and reviewer agent as its primary
+task, but has its own workspace, durable task artifacts, and ledger session.
 
-- `task_id`: `reviewer-<encoded-agent-id>-coverage-repair`, derived from the
-  primary reviewer task ID.
+- `task_id`: `reviewer-<encoded-agent-id>-coverage-repair` for the first batch
+  and the encoded `reviewer-<encoded-agent-id>-coverage-repair:<n>` for batch
+  `n` from 2 on. A run from before batching whose repair set had at most eight
+  files resumes its repair unchanged; a larger one changes the first batch's
+  file list and fingerprint, so it fails closed with rerun guidance like any
+  changed input.
 - `phase`: `reviewer-coverage-repair`.
 - `dependency_task_ids`: exactly the primary `reviewer-<encoded-agent-id>` task
   ID. The repair input fingerprint also includes its focused readable-file list
@@ -296,14 +304,14 @@ inspected files, so the skip stands. As with the primary session, absence does
 not trigger the tool-evidence check, so a repair reporting no evidence keeps its
 inspected files. The primary required-tool evidence remains authoritative for
 the final gate: a valid repair cannot erase a primary failed-tool status.
-Unresolved skips or omissions after the single repair continue to make coverage
-incomplete. Complete local coverage collections are written to run-owned
+Unresolved skips or omissions after the last repair batch that ran continue to
+make coverage incomplete. Complete local coverage collections are written to run-owned
 `coverage.json` before posting; public summaries expose bounded samples while
 retaining the full artifact.
-The reviewer task dependency list passed to rollup includes both the primary
-and repair task IDs, so their outputs, sessions, and coverage status are
-merged before approval is decided. Tool evidence is not merged across the two
-passes: coverage reads only the primary session's evidence, so a repair can
+The reviewer task dependency list passed to rollup includes the primary task ID
+and every repair batch task ID that ran, so their outputs, sessions, and
+coverage status are merged before approval is decided. Tool evidence is not
+merged across the primary and repair passes: coverage reads only the primary session's evidence, so a repair can
 neither improve nor worsen it.
 
 ## Resume Rules
