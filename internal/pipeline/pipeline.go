@@ -3575,6 +3575,7 @@ var generatedLockfiles = map[string]bool{
 	"npm-shrinkwrap.json": true,
 	"yarn.lock":           true,
 	"pnpm-lock.yaml":      true,
+	"bun.lock":            true,
 	"bun.lockb":           true,
 	"go.sum":              true,
 	"Gemfile.lock":        true,
@@ -3584,6 +3585,7 @@ var generatedLockfiles = map[string]bool{
 	"Podfile.lock":        true,
 	"flake.lock":          true,
 	"mix.lock":            true,
+	"packages.lock.json":  true,
 }
 
 // isGeneratedLockfile reports whether path is a dependency lockfile a reviewer

@@ -1112,23 +1112,23 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
-	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "bun.lock"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
-		t.Fatalf("write bun.lock: %v", err)
+	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "settings.toml"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
+		t.Fatalf("write settings.toml: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "Cargo.lock"), []byte("version = 3\n"), 0o600); err != nil {
 		t.Fatalf("write Cargo.lock: %v", err)
 	}
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "bun.lock", "Cargo.lock")
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add bun lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "settings.toml", "Cargo.lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add settings")
 	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
-	provider.diff.Raw = smallDiff("main.go") + addedDiff("bun.lock", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
+	provider.diff.Raw = smallDiff("main.go") + addedDiff("settings.toml", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "bun.lock", "Cargo.lock"), 1, 1))
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "settings.toml", "Cargo.lock"), 1, 1))
 	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON(
 		"harness:reviewer",
 		[]string{"main.go"},
-		[]string{"bun.lock", "Cargo.lock"},
+		[]string{"settings.toml", "Cargo.lock"},
 		[]string{"primary constraint"},
 		[]findingJSONInput{{File: "main.go", Severity: "major", Line: 2, Body: "Keep this primary finding"}},
 	), 2, 2)
@@ -1136,10 +1136,10 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	adapter.Queue(primary)
 	repair := fakeLLMResult("coverage-repair-session", findingsWithCoverageJSON(
 		"harness:reviewer",
-		[]string{"bun.lock"},
+		[]string{"settings.toml"},
 		nil,
 		[]string{"inspected relevant workspace declarations"},
-		[]findingJSONInput{{File: "bun.lock", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
+		[]findingJSONInput{{File: "settings.toml", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
 	), 3, 3)
 	repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
 	adapter.Queue(repair)
@@ -1168,8 +1168,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	}
 	coverage := result.Plan.Summary.Run.ReviewerCoverage
 	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad ||
-		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"bun.lock", "main.go"}) || len(coverage[0].SkippedFiles) != 0 {
-		t.Fatalf("coverage = %#v, want complete explicit inspection of bun.lock and main.go", coverage)
+		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"main.go", "settings.toml"}) || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete explicit inspection of settings.toml and main.go", coverage)
 	}
 	requests := adapter.Requests()
 	if len(requests) != 4 {
@@ -1185,8 +1185,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	if err := json.Unmarshal([]byte(requests[2].Prompt), &repairPrompt); err != nil {
 		t.Fatalf("decode coverage repair prompt: %v", err)
 	}
-	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"bun.lock"}) {
-		t.Fatalf("coverage repair files = %#v, want bun.lock only", got)
+	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"settings.toml"}) {
+		t.Fatalf("coverage repair files = %#v, want settings.toml only", got)
 	}
 	if len(repairPrompt.Assignment.ExtraCitationRefs) != 0 {
 		t.Fatalf("coverage repair citation refs = %#v, want no out-of-scope extras", repairPrompt.Assignment.ExtraCitationRefs)
@@ -1213,8 +1213,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 		sessionByProviderID[session.ProviderSessionID] = session
 	}
 	wantSessionByFile := map[string]string{
-		"main.go":  sessionByProviderID["reviewer-session"].SessionRowID,
-		"bun.lock": sessionByProviderID["coverage-repair-session"].SessionRowID,
+		"main.go":       sessionByProviderID["reviewer-session"].SessionRowID,
+		"settings.toml": sessionByProviderID["coverage-repair-session"].SessionRowID,
 	}
 	for _, finding := range storedFindings {
 		if got, want := finding.SessionRowID, wantSessionByFile[finding.FilePath]; got != want {
@@ -2070,16 +2070,16 @@ func TestReviewerToolEvidenceByAgentKeepsWorstStatusPerAgent(t *testing.T) {
 
 func TestReviewerCoverageRepairFilesPreservesGeneratedLockfileExemptions(t *testing.T) {
 	got := reviewerCoverageRepairFiles(
-		[]string{"removed.go", "image.png", "Cargo.lock", "bun.lock", "main.go"},
+		[]string{"removed.go", "image.png", "Cargo.lock", "settings.toml", "main.go"},
 		[]FilePatch{
 			{Path: "removed.go", Deleted: true},
 			{Path: "image.png", Binary: true},
 			{Path: "Cargo.lock"},
-			{Path: "bun.lock"},
+			{Path: "settings.toml"},
 			{Path: "main.go"},
 		},
 	)
-	want := []string{"bun.lock", "main.go"}
+	want := []string{"main.go", "settings.toml"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("repair files = %#v, want non-exempt readable assigned files %#v", got, want)
 	}
@@ -6559,6 +6559,24 @@ func TestBuildReviewerCoverageExemptsGeneratedLockfiles(t *testing.T) {
 	)
 	if len(inspectedLock) != 1 || !reflect.DeepEqual(inspectedLock[0].InspectedFiles, []string{"main.go"}) {
 		t.Fatalf("inspected files = %#v, want [main.go] with the lockfile dropped", inspectedLock)
+	}
+}
+
+func TestIsGeneratedLockfileMatchesPackageManagerLockfiles(t *testing.T) {
+	for _, path := range []string{
+		"bun.lock",
+		"web/bun.lockb",
+		"src/App.Tests/packages.lock.json",
+		"Cargo.lock",
+	} {
+		if !isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{"settings.toml", "packages.json", "bun.lock.md"} {
+		if isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = true, want false", path)
+		}
 	}
 }
 
