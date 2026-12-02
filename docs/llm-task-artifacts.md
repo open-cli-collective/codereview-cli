@@ -256,8 +256,8 @@ digests and nonempty evidence read from the pinned head tree. Explicit skips
 override that assessment. Context paths are preserved separately and do not
 count as assignment coverage.
 Deleted and binary files are outside the repair set, as are files whose basename
-is in the `generatedLockfiles` set (`Cargo.lock`, `bun.lockb`, `go.sum`, and the
-rest of that map); a lockfile spelled outside it, such as `bun.lock`, is repaired
+is in the `generatedLockfiles` set (`Cargo.lock`, `bun.lock`, `packages.lock.json`,
+`go.sum`, and the rest of that map); a lockfile spelled outside it is repaired
 like any other readable file. Files outside the repair set remain covered by the
 normal exemption or fail-closed rules. The repair is also skipped when the
 primary session reports `reviewer_tool_evidence` whose `diff_status` is anything
