@@ -721,10 +721,14 @@ func (b *builder) approvalClosesAwaitingThreads() []review.ThreadAction {
 		if _, ok := answered[thread.ThreadID]; ok {
 			continue
 		}
-		if key, ok := findingKey(thread.Path, thread.Body); ok {
-			if _, again := raised[key]; again {
-				continue
-			}
+		key, ok := findingKey(thread.Path, thread.Body)
+		if !ok {
+			// Without a comparable opening finding the plan cannot tell
+			// whether this run raised it again, so the thread stays open.
+			continue
+		}
+		if _, again := raised[key]; again {
+			continue
 		}
 		out = append(out, review.ThreadAction{
 			ThreadID:               thread.ThreadID,

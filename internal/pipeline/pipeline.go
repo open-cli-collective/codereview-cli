@@ -3166,8 +3166,10 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
 	var out []reviewplan.AwaitingThread
 	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
-		// AwaitingCRReplyFindingThreads already requires the opening finding.
-		root, _ := currentPriorRoot(thread)
+		root, ok := currentPriorRoot(thread)
+		if !ok {
+			continue
+		}
 		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
 	}
 	return out

@@ -161,3 +161,27 @@ func TestApprovalClosesAreNotRequired(t *testing.T) {
 		t.Fatalf("Build changed its input request")
 	}
 }
+
+// The planner decides to resolve, so it fails closed when it cannot compare a
+// thread's opening finding with this run's findings.
+func TestAwaitingThreadWithoutAComparableFindingStaysOpen(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":        "",
+		"markers only": "<!-- codereview:skip -->",
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := approvingRequest()
+			req.AwaitingThreads = []AwaitingThread{{ThreadID: "thread-9", Path: "docs/README.md", Body: body}}
+			plan, err := Build(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Outcome != OutcomeApproved {
+				t.Fatalf("outcome = %q, want approved", plan.Outcome)
+			}
+			if got := len(actionsOfKind(plan.Actions, ActionKindResolveThread)); got != 0 {
+				t.Fatalf("resolves = %d, want the thread left open", got)
+			}
+		})
+	}
+}
