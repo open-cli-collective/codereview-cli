@@ -147,11 +147,22 @@ func PendingCRAuthoredFindingThreads(threads []Thread) []Thread {
 	return out
 }
 
-// AwaitingCRReplyFindingThreads filters to unresolved CR-authored finding
-// threads where a human replied and CR answered last without a summary.
+// OpenedByCRFinding reports whether the posting identity opened the thread
+// with a finding. CRAuthoredFinding is also true for a thread a human opened
+// that CR answered with a marked reply.
+func (thread Thread) OpenedByCRFinding() bool {
+	if len(thread.Comments) == 0 {
+		return false
+	}
+	opening := thread.Comments[0]
+	return opening.AuthoredByPostingIdentity && opening.HasFindingMarker
+}
+
+// AwaitingCRReplyFindingThreads filters to unresolved threads CR opened with a
+// finding, where a human replied and CR answered last without a summary.
 // PendingCRAuthoredFindingThreads takes the threads with a newer human reply,
-// so together the two cover every unresolved CR finding thread a human replied
-// to that CR has not settled with a summary. Nothing analyzes these threads
+// so together the two cover every unresolved CR-opened finding thread a human
+// replied to that CR has not settled with a summary. Nothing analyzes these threads
 // again until a human replies, so an approving review closes them.
 func AwaitingCRReplyFindingThreads(threads []Thread) []Thread {
 	out := make([]Thread, 0, len(threads))
@@ -161,6 +172,9 @@ func AwaitingCRReplyFindingThreads(threads []Thread) []Thread {
 		}
 		status := thread.Status
 		if !status.CRAuthoredFinding || !status.HasHumanReply || status.PendingHumanReply || status.HasCRSummary {
+			continue
+		}
+		if !thread.OpenedByCRFinding() {
 			continue
 		}
 		out = append(out, thread)

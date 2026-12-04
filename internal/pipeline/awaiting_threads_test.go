@@ -16,6 +16,7 @@ func TestAwaitingFindingThreadsMapsTheOpeningFinding(t *testing.T) {
 	waiting := threadcontext.Status{CRAuthoredFinding: true, HasHumanReply: true}
 	threads := []threadcontext.Thread{
 		{ID: gitprovider.ThreadID("waiting"), Anchor: threadcontext.Anchor{Path: "README.md"}, Status: waiting, Comments: []threadcontext.Comment{root, human, crReply}},
+		{ID: gitprovider.ThreadID("human-opened"), Anchor: threadcontext.Anchor{Path: "README.md"}, Status: waiting, Comments: []threadcontext.Comment{human, crReply}},
 		{ID: gitprovider.ThreadID("pending"), Anchor: threadcontext.Anchor{Path: "README.md"}, Status: threadcontext.Status{CRAuthoredFinding: true, HasHumanReply: true, PendingHumanReply: true}, Comments: []threadcontext.Comment{root, human}},
 	}
 	got := awaitingFindingThreads(threads)

@@ -7,8 +7,8 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/marker"
 )
 
-// Every unresolved CR finding thread a human replied to, and CR has not
-// settled with a summary, must be picked up by exactly one of thread analysis
+// Every unresolved thread CR opened with a finding, that a human replied to
+// and CR has not settled with a summary, must be picked up by exactly one of thread analysis
 // and the approval path. A thread in neither stays open for good.
 func TestPendingAndAwaitingPartitionRepliedFindingThreads(t *testing.T) {
 	finding := "finding\n\n" + actionMarker(t, marker.ActionKindInlineComment)
@@ -28,6 +28,7 @@ func TestPendingAndAwaitingPartitionRepliedFindingThreads(t *testing.T) {
 		{"no-human", false, []gitprovider.ThreadComment{comment("f1", bot(), finding, at(1))}},
 		{"resolved", true, []gitprovider.ThreadComment{comment("g1", bot(), finding, at(1)), comment("g2", human(), "fixed", at(2)), comment("g3", bot(), reply, at(3))}},
 		{"human-thread", false, []gitprovider.ThreadComment{comment("h1", human(), "question", at(1)), comment("h2", bot(), "answer", at(2))}},
+		{"human-opened-marked-reply", false, []gitprovider.ThreadComment{comment("i1", human(), "question", at(1)), comment("i2", bot(), reply, at(2))}},
 	}
 	raw := make([]gitprovider.InlineThread, 0, len(cases))
 	for _, c := range cases {
@@ -55,6 +56,8 @@ func TestPendingAndAwaitingPartitionRepliedFindingThreads(t *testing.T) {
 		"no-human":       "",
 		"resolved":       "",
 		"human-thread":   "",
+		// CR answered a thread a human opened: not a CR finding, never closed.
+		"human-opened-marked-reply": "",
 	}
 	for _, thread := range threads {
 		id := thread.ID
@@ -70,7 +73,7 @@ func TestPendingAndAwaitingPartitionRepliedFindingThreads(t *testing.T) {
 		if got != want[string(id)] {
 			t.Fatalf("thread %s = %q, want %q", id, got, want[string(id)])
 		}
-		repliedUnsettled := !thread.Resolved && thread.Status.CRAuthoredFinding && thread.Status.HasHumanReply && !thread.Status.HasCRSummary
+		repliedUnsettled := !thread.Resolved && thread.OpenedByCRFinding() && thread.Status.HasHumanReply && !thread.Status.HasCRSummary
 		if repliedUnsettled && got == "" {
 			t.Fatalf("thread %s was replied to and is unsettled but in neither set", id)
 		}
