@@ -129,6 +129,11 @@ type Request struct {
 	// identity authored. A finding repeating one of them is demoted to the
 	// rollup rather than posted again.
 	ExistingThreads []ExistingThread
+	// AwaitingThreads are open finding threads this identity authored where
+	// a human replied and this identity answered last without resolving.
+	// Nothing re-analyzes such a thread until a human replies again, so an
+	// approving review closes it.
+	AwaitingThreads []AwaitingThread
 	EventOptions    EventOptions
 
 	NoDiff                        bool
@@ -249,6 +254,9 @@ type builder struct {
 	maxInline    int
 	findingsByID map[review.FindingID]review.Finding
 	anchoredByID map[review.FindingID]AnchoredFinding
+	// approvalCloses are planner-decided closes of threads left waiting on
+	// this identity, set only when the review approves.
+	approvalCloses []review.ThreadAction
 }
 
 // Build turns validated review-domain values into a deterministic action plan.
@@ -396,6 +404,14 @@ func hasIncompleteReviewerCoverage(coverage []ReviewerCoverageSummary) bool {
 	return false
 }
 
+// AwaitingThread is an open finding thread left waiting on this identity.
+type AwaitingThread struct {
+	ThreadID string
+	// Path and Body are the opening finding, as in ExistingThread.
+	Path string
+	Body string
+}
+
 func newBuilder(req Request) (*builder, error) {
 	if !req.PostMode.Valid() {
 		return nil, fmt.Errorf("reviewplan: invalid post mode %q", req.PostMode)
@@ -506,9 +522,12 @@ func (b *builder) buildReview() (Plan, error) {
 
 	b.populateAnchoredFindings()
 	b.demoteFindingsAlreadyRaised()
+	if event == review.ReviewEventApprove {
+		b.approvalCloses = b.approvalClosesAwaitingThreads()
+	}
 
 	var actions []Action
-	threadReplies, resolves, err := b.threadActions()
+	threadReplies, resolves, err := b.threadActions(append(append([]review.ThreadAction(nil), b.req.ThreadActions...), b.approvalCloses...))
 	if err != nil {
 		return Plan{}, err
 	}
@@ -667,6 +686,56 @@ func (b *builder) demoteFindingsAlreadyRaised() {
 	}
 }
 
+// approvalClosesAwaitingThreads resolves the threads left waiting on this
+// identity when the review approves. Thread analysis cannot read the code, so
+// it can answer a fix claim with "not yet verified", and nothing revisits the
+// thread until a human replies again. An approval is the reviewers' read of
+// the head: a thread they raised again by the same text stays open, and any
+// reworded repeat is reported by this review as its own finding.
+func (b *builder) approvalClosesAwaitingThreads() []review.ThreadAction {
+	if len(b.req.AwaitingThreads) == 0 || !b.req.ProviderCaps.ThreadResolution {
+		return nil
+	}
+	raised := make(map[string]struct{}, len(b.anchoredByID))
+	for _, anchored := range b.anchoredByID {
+		if key, ok := findingKey(anchored.FilePath, anchored.Body); ok {
+			raised[key] = struct{}{}
+		}
+	}
+	answered := make(map[string]struct{}, len(b.req.ThreadResponses)+len(b.req.ThreadActions))
+	for _, response := range b.req.ThreadResponses {
+		answered[response.ThreadID] = struct{}{}
+	}
+	for _, action := range b.req.ThreadActions {
+		answered[action.ThreadID] = struct{}{}
+	}
+	body := "Resolving: this review approved the head with no blocking finding, and its reviewers did not raise this finding again."
+	if sha := prref.ShortSHA(b.req.HeadSHA); sha != "" {
+		body = "Resolving: this review approved `" + sha + "` with no blocking finding, and its reviewers did not raise this finding again."
+	}
+	var out []review.ThreadAction
+	for _, thread := range b.req.AwaitingThreads {
+		if strings.TrimSpace(thread.ThreadID) == "" {
+			continue
+		}
+		if _, ok := answered[thread.ThreadID]; ok {
+			continue
+		}
+		if key, ok := findingKey(thread.Path, thread.Body); ok {
+			if _, again := raised[key]; again {
+				continue
+			}
+		}
+		out = append(out, review.ThreadAction{
+			ThreadID:               thread.ThreadID,
+			Decision:               review.ThreadDecisionSummarizeAndResolve,
+			Summary:                body,
+			SafeToResolveRationale: "approving review closes a thread left waiting on this identity",
+		})
+	}
+	return out
+}
+
 // findingKey identifies a finding by its file and its text, with everything
 // Build adds to a posted comment stripped back off, so a body read from the
 // host compares equal to the body about to be posted.
@@ -800,10 +869,10 @@ func (b *builder) findDiffFile(path string) (DiffFile, bool) {
 	return DiffFile{}, false
 }
 
-func (b *builder) threadActions() ([]Action, []Action, error) {
+func (b *builder) threadActions(threadActions []review.ThreadAction) ([]Action, []Action, error) {
 	var replies []Action
 	var resolves []Action
-	for _, thread := range b.req.ThreadActions {
+	for _, thread := range threadActions {
 		switch thread.Decision {
 		case review.ThreadDecisionSkip:
 			continue

@@ -3123,13 +3123,10 @@ type planRunInputs struct {
 // make a human-opened thread eligible, and resolution does not remove an
 // eligible root.
 func currentPriorRoot(thread threadcontext.Thread) (reportidentitysnapshot.PriorRoot, bool) {
-	if len(thread.Comments) == 0 {
+	if !thread.OpenedByCRFinding() {
 		return reportidentitysnapshot.PriorRoot{}, false
 	}
 	opening := thread.Comments[0]
-	if !opening.AuthoredByPostingIdentity || !opening.HasFindingMarker {
-		return reportidentitysnapshot.PriorRoot{}, false
-	}
 	return reportidentitysnapshot.PriorRoot{
 		ID:       string(thread.ID),
 		FilePath: thread.Anchor.Path,
@@ -3159,6 +3156,19 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 			continue
 		}
 		out = append(out, reviewplan.ExistingThread{Path: root.FilePath, Body: root.Body})
+	}
+	return out
+}
+
+// awaitingFindingThreads maps the threads left waiting on the posting
+// identity to the opening finding, which the plan compares with this run's
+// findings.
+func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
+	var out []reviewplan.AwaitingThread
+	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
+		// AwaitingCRReplyFindingThreads already requires the opening finding.
+		root, _ := currentPriorRoot(thread)
+		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
 	}
 	return out
 }
@@ -4024,6 +4034,7 @@ func (opts Options) buildPlan(req Request, pr gitprovider.PR, postMode reviewpla
 		ThreadActions:                 threadActions,
 		ThreadResponses:               append([]review.ThreadResponseAction(nil), runInputs.threadResponses...),
 		ExistingThreads:               existingFindingThreads(runInputs.threadContext),
+		AwaitingThreads:               awaitingFindingThreads(runInputs.threadContext),
 		RepoGuidanceUnavailable:       dossier.RepoGuidanceUnavailableReason(runInputs.repoSources) != "",
 		RepoGuidanceUnavailableReason: dossier.RepoGuidanceUnavailableReason(runInputs.repoSources),
 		EventOptions: reviewplan.EventOptions{

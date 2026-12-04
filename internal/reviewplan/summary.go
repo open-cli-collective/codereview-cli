@@ -135,6 +135,7 @@ func (b *builder) deriveSummary(rendered []review.Finding) Summary {
 	run := b.req.RunSummary
 	threads := threadSummaryCounts(b.req.ThreadActions, b.req.ProviderCaps)
 	threads = addThreadCounts(threads, threadResponseSummaryCounts(b.req.ThreadResponses, b.req.ProviderCaps))
+	threads = addThreadCounts(threads, threadSummaryCounts(b.approvalCloses, b.req.ProviderCaps))
 	summary := Summary{
 		Threads: threads,
 		Run:     run,
