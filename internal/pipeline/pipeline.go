@@ -3123,13 +3123,10 @@ type planRunInputs struct {
 // make a human-opened thread eligible, and resolution does not remove an
 // eligible root.
 func currentPriorRoot(thread threadcontext.Thread) (reportidentitysnapshot.PriorRoot, bool) {
-	if len(thread.Comments) == 0 {
+	if !thread.OpenedByCRFinding() {
 		return reportidentitysnapshot.PriorRoot{}, false
 	}
 	opening := thread.Comments[0]
-	if !opening.AuthoredByPostingIdentity || !opening.HasFindingMarker {
-		return reportidentitysnapshot.PriorRoot{}, false
-	}
 	return reportidentitysnapshot.PriorRoot{
 		ID:       string(thread.ID),
 		FilePath: thread.Anchor.Path,
@@ -3169,12 +3166,8 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
 	var out []reviewplan.AwaitingThread
 	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
-		root, ok := currentPriorRoot(thread)
-		if !ok {
-			// Without the opening finding the plan cannot tell whether this
-			// run raised it again, so the thread is left alone.
-			continue
-		}
+		// AwaitingCRReplyFindingThreads already requires the opening finding.
+		root, _ := currentPriorRoot(thread)
 		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
 	}
 	return out
