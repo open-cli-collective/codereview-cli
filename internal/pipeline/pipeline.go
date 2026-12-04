@@ -3163,6 +3163,36 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 	return out
 }
 
+// awaitingFindingThreads returns open finding threads where a human replied
+// and this identity answered last without resolving or summarizing. Thread
+// analysis only takes threads with a newer human reply, so these wait on a
+// pass that never comes.
+func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
+	var out []reviewplan.AwaitingThread
+	for _, thread := range threads {
+		if thread.Resolved || thread.Status.PendingHumanReply || thread.Status.HasCRSummary {
+			continue
+		}
+		root, ok := currentPriorRoot(thread)
+		if !ok {
+			continue
+		}
+		humanReplied := false
+		for _, comment := range thread.Comments[1:] {
+			if !comment.AuthoredByPostingIdentity {
+				humanReplied = true
+				break
+			}
+		}
+		last := thread.Comments[len(thread.Comments)-1]
+		if !humanReplied || !last.AuthoredByPostingIdentity || !last.HasThreadReplyMarker {
+			continue
+		}
+		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
+	}
+	return out
+}
+
 func captureReportIdentitySnapshot(req Request, result Result, threads []threadcontext.Thread) *reportidentitysnapshot.Snapshot {
 	roots := currentPriorRoots(threads)
 	snapshot := reportidentitysnapshot.Snapshot{
@@ -4024,6 +4054,7 @@ func (opts Options) buildPlan(req Request, pr gitprovider.PR, postMode reviewpla
 		ThreadActions:                 threadActions,
 		ThreadResponses:               append([]review.ThreadResponseAction(nil), runInputs.threadResponses...),
 		ExistingThreads:               existingFindingThreads(runInputs.threadContext),
+		AwaitingThreads:               awaitingFindingThreads(runInputs.threadContext),
 		RepoGuidanceUnavailable:       dossier.RepoGuidanceUnavailableReason(runInputs.repoSources) != "",
 		RepoGuidanceUnavailableReason: dossier.RepoGuidanceUnavailableReason(runInputs.repoSources),
 		EventOptions: reviewplan.EventOptions{

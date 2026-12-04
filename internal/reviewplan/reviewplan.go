@@ -129,6 +129,11 @@ type Request struct {
 	// identity authored. A finding repeating one of them is demoted to the
 	// rollup rather than posted again.
 	ExistingThreads []ExistingThread
+	// AwaitingThreads are open finding threads this identity authored where
+	// a human replied and this identity answered last without resolving.
+	// Nothing re-analyzes such a thread until a human replies again, so an
+	// approving review closes it.
+	AwaitingThreads []AwaitingThread
 	EventOptions    EventOptions
 
 	NoDiff                        bool
@@ -396,6 +401,14 @@ func hasIncompleteReviewerCoverage(coverage []ReviewerCoverageSummary) bool {
 	return false
 }
 
+// AwaitingThread is an open finding thread left waiting on this identity.
+type AwaitingThread struct {
+	ThreadID string
+	// Path and Body are the opening finding, as in ExistingThread.
+	Path string
+	Body string
+}
+
 func newBuilder(req Request) (*builder, error) {
 	if !req.PostMode.Valid() {
 		return nil, fmt.Errorf("reviewplan: invalid post mode %q", req.PostMode)
@@ -506,6 +519,9 @@ func (b *builder) buildReview() (Plan, error) {
 
 	b.populateAnchoredFindings()
 	b.demoteFindingsAlreadyRaised()
+	if event == review.ReviewEventApprove {
+		b.req.ThreadResponses = append(b.req.ThreadResponses, b.approvalClosesAwaitingThreads()...)
+	}
 
 	var actions []Action
 	threadReplies, resolves, err := b.threadActions()
@@ -665,6 +681,54 @@ func (b *builder) demoteFindingsAlreadyRaised() {
 		anchored.DiffPosition = nil
 		b.anchoredByID[id] = anchored
 	}
+}
+
+// approvalClosesAwaitingThreads resolves the threads left waiting on this
+// identity when the review approves. Thread analysis cannot read the code, so
+// it can answer a fix claim with "not yet verified", and nothing revisits the
+// thread until a human replies again. An approval is the reviewers' read of
+// the head: a thread they raised again by the same text stays open, and any
+// reworded repeat is reported by this review as its own finding.
+func (b *builder) approvalClosesAwaitingThreads() []review.ThreadResponseAction {
+	if len(b.req.AwaitingThreads) == 0 || !b.req.ProviderCaps.ThreadResolution {
+		return nil
+	}
+	raised := make(map[string]struct{}, len(b.anchoredByID))
+	for _, anchored := range b.anchoredByID {
+		if key, ok := findingKey(anchored.FilePath, anchored.Body); ok {
+			raised[key] = struct{}{}
+		}
+	}
+	answered := make(map[string]struct{}, len(b.req.ThreadResponses))
+	for _, response := range b.req.ThreadResponses {
+		answered[response.ThreadID] = struct{}{}
+	}
+	body := "Resolving: this review approved the head with no blocking finding, and its reviewers did not raise this finding again."
+	if sha := prref.ShortSHA(b.req.HeadSHA); sha != "" {
+		body = "Resolving: this review approved `" + sha + "` with no blocking finding, and its reviewers did not raise this finding again."
+	}
+	var out []review.ThreadResponseAction
+	for _, thread := range b.req.AwaitingThreads {
+		if strings.TrimSpace(thread.ThreadID) == "" {
+			continue
+		}
+		if _, ok := answered[thread.ThreadID]; ok {
+			continue
+		}
+		if key, ok := findingKey(thread.Path, thread.Body); ok {
+			if _, again := raised[key]; again {
+				continue
+			}
+		}
+		out = append(out, review.ThreadResponseAction{
+			Kind:      review.ThreadResponseSummaryReply,
+			ThreadID:  thread.ThreadID,
+			Body:      body,
+			Resolve:   true,
+			Rationale: "approving review closes a thread left waiting on this identity",
+		})
+	}
+	return out
 }
 
 // findingKey identifies a finding by its file and its text, with everything
