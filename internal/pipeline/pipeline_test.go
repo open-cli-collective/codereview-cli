@@ -6647,12 +6647,60 @@ func TestContentlessPatchPathsKeepReconstructedPatchlessFilesReviewable(t *testi
 }
 
 func TestBuildReviewerCoverageExemptsEmptyAddedFiles(t *testing.T) {
-	// A PR whose only change adds an empty file selects no reviewer; the file
-	// has no content at head, so it must not surface as incomplete_unassigned.
+	// A reviewer whose only assignment is an empty added file has no head body
+	// to read, so skipping it leaves the review complete.
 	patches := []FilePatch{{Path: "pkg/__init__.py", Added: true}}
-	got := buildReviewerCoverage(nil, nil, nil, patchPaths(patches), contentlessPatchPaths(patches))
-	if len(got) != 0 {
-		t.Fatalf("coverage = %#v, want no rows for an empty added file", got)
+	got := buildReviewerCoverage(
+		[]llm.SelectedAgent{{AgentID: "harness:reviewer"}},
+		[]llm.Findings{{AgentID: "harness:reviewer", SkippedFiles: []string{"pkg/__init__.py"}}},
+		nil,
+		reviewerAssignmentPaths(patches, nil),
+		contentlessPatchPaths(patches),
+	)
+	if len(got) != 1 || got[0].Status != reviewerCoverageCompleteBroad || len(got[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want one complete reviewer row", got)
+	}
+}
+
+func TestBuildReviewerCoverageWithholdsApprovalWhenNoReviewerRanOnExemptChange(t *testing.T) {
+	// Exempt files carry no coverage obligation, but with no reviewer at all
+	// nothing reviewed the change, so the run is incomplete.
+	for name, patches := range map[string][]FilePatch{
+		"deleted":     {{OldPath: "route.ts", Path: "route.ts", Deleted: true}},
+		"empty added": {{Path: "pkg/__init__.py", Added: true}},
+		"lockfile":    {{Path: "go.sum"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := reviewerAssignmentPaths(patches, nil)
+			got := buildReviewerCoverage(nil, nil, nil, changed, contentlessPatchPaths(patches))
+			if len(got) != 1 || got[0].Status != reviewerCoverageIncompleteUnassigned {
+				t.Fatalf("coverage = %#v, want one incomplete_unassigned row", got)
+			}
+			if !reflect.DeepEqual(got[0].SkippedFiles, []string{patches[0].Path}) {
+				t.Fatalf("skipped files = %#v, want %q", got[0].SkippedFiles, patches[0].Path)
+			}
+			if got[0].Diagnostic != "no reviewer ran for this change" {
+				t.Fatalf("diagnostic = %q", got[0].Diagnostic)
+			}
+		})
+	}
+}
+
+func TestReviewerAssignmentPathsAssignsContentlessPathsWhenNothingElseIsReviewable(t *testing.T) {
+	patches := []FilePatch{
+		{OldPath: "b.go", Path: "b.go", Deleted: true},
+		{OldPath: "a.go", Path: "a.go", Deleted: true},
+		{Path: "pkg/__init__.py", Added: true},
+	}
+	if got := reviewerAssignmentPaths(patches, nil); !reflect.DeepEqual(got, []string{"a.go", "b.go", "pkg/__init__.py"}) {
+		t.Fatalf("assignment = %#v, want every contentless path", got)
+	}
+	if got := relocationReviewablePatchPaths(patches, nil); len(got) != 0 {
+		t.Fatalf("reviewable = %#v, want none: nothing has a head body", got)
+	}
+	mixed := append(patches, FilePatch{Path: "main.go"})
+	if got := reviewerAssignmentPaths(mixed, nil); !reflect.DeepEqual(got, []string{"main.go"}) {
+		t.Fatalf("assignment = %#v, want only main.go beside other content", got)
 	}
 }
 
@@ -6737,7 +6785,7 @@ func TestFilterSelectedReviewerAssignmentsDropsAllReviewersWhenNoFilesAreReviewa
 	}
 }
 
-func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
+func TestDryRunDeletionOnlyDiffRunsSelectedReviewer(t *testing.T) {
 	ctx := context.Background()
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
@@ -6749,16 +6797,15 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	provider.diff.Raw = deletionDiff("main.go")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", `{
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+	adapter.Queue(fakeLLMResult("reviewer-session", `{
 		"schema_version": 1,
-		"selected_agents": [{
-			"agent_id": "harness:reviewer",
-			"rationale": "review the whole change",
-			"files": []
-		}],
-		"thread_actions": [],
-		"reasoning": "the diff only deletes files"
-	}`, 10, 2))
+		"agent_id": "harness:reviewer",
+		"inspected_files": [],
+		"skipped_files": ["main.go"],
+		"constraints": [],
+		"findings": []
+	}`, 20, 4))
 	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
 
 	result, err := dryRunForTest(ctx, Options{
@@ -6776,23 +6823,69 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
-	if len(result.Selection.SelectedAgents) != 0 {
-		t.Fatalf("selected agents = %#v, want none for deletion-only diff", result.Selection.SelectedAgents)
+	if len(result.Selection.SelectedAgents) != 1 || !reflect.DeepEqual(result.Selection.SelectedAgents[0].Files, []string{"main.go"}) {
+		t.Fatalf("selected agents = %#v, want the reviewer assigned the deleted file", result.Selection.SelectedAgents)
 	}
-	if result.Selection.Reasoning != "the diff only deletes files" {
-		t.Fatalf("selection reasoning = %q, want preserved reasoning", result.Selection.Reasoning)
+	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 1 || result.ReviewerCoverage[0].Status != reviewerCoverageCompleteConstrained && result.ReviewerCoverage[0].Status != reviewerCoverageCompleteBroad {
+		t.Fatalf("reviewer state = failures %#v coverage %#v, want one complete reviewer", result.ReviewerFailures, result.ReviewerCoverage)
 	}
-	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 0 {
-		t.Fatalf("reviewer state = failures %#v coverage %#v, want no reviewer work", result.ReviewerFailures, result.ReviewerCoverage)
+	if result.Plan.Outcome != reviewplan.OutcomeApproved {
+		t.Fatalf("outcome = %q, want approve after the reviewer ran", result.Plan.Outcome)
 	}
-	requests := adapter.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("adapter requests = %d, want selection/rollup only", len(requests))
-	}
-	for _, request := range requests {
+	reviewerRequests := 0
+	for _, request := range adapter.Requests() {
 		if strings.Contains(request.Prompt, `"schema":"findings"`) {
-			t.Fatalf("unexpected reviewer request for deletion-only diff:\n%s", request.Prompt)
+			reviewerRequests++
 		}
+	}
+	if reviewerRequests != 1 {
+		t.Fatalf("reviewer requests = %d, want 1 for a deletion-only diff", reviewerRequests)
+	}
+}
+
+func TestDryRunDeletionOnlyDiffWithNoReviewerWithholdsApproval(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "rm", "main.go")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "delete main")
+	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
+	provider.diff.Raw = deletionDiff("main.go")
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", `{
+		"schema_version": 1,
+		"selected_agents": [],
+		"thread_actions": [],
+		"reasoning": "the diff only deletes files"
+	}`, 10, 2))
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-deletion-only-unreviewed" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.Selection.SelectedAgents) != 0 {
+		t.Fatalf("selected agents = %#v, want none", result.Selection.SelectedAgents)
+	}
+	if result.Plan.Outcome != reviewplan.OutcomeComment {
+		t.Fatalf("outcome = %q, want comment when no reviewer ran", result.Plan.Outcome)
+	}
+	if !strings.Contains(result.Plan.RollupMarkdown, "no reviewer ran for this change") {
+		t.Fatalf("rollup does not explain the withheld approval:\n%s", result.Plan.RollupMarkdown)
 	}
 }
 

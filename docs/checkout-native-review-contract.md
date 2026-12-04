@@ -497,6 +497,14 @@ coverage while preserving primary findings and primary tool evidence. A failed
 primary required tool remains a gate even if a later response reports broad
 coverage.
 
+Deleted files, empty added files and generated lockfiles carry no coverage
+obligation, but they do not let a change approve unreviewed. When a change has
+no other reviewable path, its deleted and empty added paths become the reviewer
+assignment, so a reviewer reads the removal against the head tree for callers,
+routes, tests and docs left behind. If no reviewer runs at all on a non-empty
+change, coverage records an `incomplete_unassigned` row naming every changed
+file, and approval is withheld.
+
 When incomplete coverage is what downgraded an approving review to a comment,
 the rollup says so under an **Approval Withheld** heading, naming the reviewers
 that produced no result, the coverage diagnostics behind any other incomplete
