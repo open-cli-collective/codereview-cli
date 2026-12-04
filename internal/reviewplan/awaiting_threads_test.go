@@ -110,3 +110,54 @@ func TestAwaitingThreadAnsweredThisRunIsNotClosedTwice(t *testing.T) {
 		t.Fatalf("resolves = %#v, want none", got)
 	}
 }
+
+// A withheld approval had no complete reviewer read of the head behind it, so
+// it must not close threads.
+func TestAwaitingThreadsStayOpenWhenApprovalIsWithheld(t *testing.T) {
+	for name, mutate := range map[string]func(*Request){
+		"reviewer failure": func(req *Request) {
+			req.RunSummary.ReviewerFailures = []ReviewerFailureSummary{{AgentID: "harness:reviewer", Error: "timed out"}}
+		},
+		"incomplete coverage": func(req *Request) {
+			req.RunSummary.ReviewerCoverage = []ReviewerCoverageSummary{{AgentID: "unassigned", Status: "incomplete_unassigned", SkippedFiles: []string{"main.go"}}}
+		},
+		"self approval": func(req *Request) {
+			req.EventOptions.PostingIdentityIsPRAuthor = true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := approvingRequest()
+			req.AwaitingThreads = []AwaitingThread{{ThreadID: "thread-9", Path: "docs/README.md", Body: "the README describes the old default"}}
+			mutate(&req)
+			plan, err := Build(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Outcome == OutcomeApproved {
+				t.Fatalf("outcome = approved, want the approval withheld")
+			}
+			if got := len(actionsOfKind(plan.Actions, ActionKindThreadReply)) + len(actionsOfKind(plan.Actions, ActionKindResolveThread)); got != 0 {
+				t.Fatalf("thread actions = %d, want none on a withheld approval", got)
+			}
+		})
+	}
+}
+
+// Closing a thread nobody is waiting on is housekeeping: a failed resolve
+// must not fail a run whose approval was already submitted.
+func TestApprovalClosesAreNotRequired(t *testing.T) {
+	req := approvingRequest()
+	req.AwaitingThreads = []AwaitingThread{{ThreadID: "thread-9", Path: "docs/README.md", Body: "the README describes the old default"}}
+	plan, err := Build(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range append(actionsOfKind(plan.Actions, ActionKindThreadReply), actionsOfKind(plan.Actions, ActionKindResolveThread)...) {
+		if action.Required {
+			t.Fatalf("action %s is required, want optional", action.ActionID)
+		}
+	}
+	if len(req.ThreadResponses) != 0 || len(req.ThreadActions) != 0 {
+		t.Fatalf("Build changed its input request")
+	}
+}

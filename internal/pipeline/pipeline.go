@@ -3163,32 +3163,17 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 	return out
 }
 
-// awaitingFindingThreads returns open finding threads where a human replied
-// and this identity answered last without resolving or summarizing. Thread
-// analysis only takes threads with a newer human reply, so these wait on a
-// pass that never comes.
+// awaitingFindingThreads maps the threads left waiting on the posting
+// identity to the opening finding, which the plan compares with this run's
+// findings.
 func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
 	var out []reviewplan.AwaitingThread
-	for _, thread := range threads {
-		if thread.Resolved || thread.Status.PendingHumanReply || thread.Status.HasCRSummary {
-			continue
+	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
+		awaiting := reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: thread.Anchor.Path}
+		if root, ok := currentPriorRoot(thread); ok {
+			awaiting.Path, awaiting.Body = root.FilePath, root.Body
 		}
-		root, ok := currentPriorRoot(thread)
-		if !ok {
-			continue
-		}
-		humanReplied := false
-		for _, comment := range thread.Comments[1:] {
-			if !comment.AuthoredByPostingIdentity {
-				humanReplied = true
-				break
-			}
-		}
-		last := thread.Comments[len(thread.Comments)-1]
-		if !humanReplied || !last.AuthoredByPostingIdentity || !last.HasThreadReplyMarker {
-			continue
-		}
-		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
+		out = append(out, awaiting)
 	}
 	return out
 }

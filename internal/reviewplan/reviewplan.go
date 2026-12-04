@@ -254,6 +254,9 @@ type builder struct {
 	maxInline    int
 	findingsByID map[review.FindingID]review.Finding
 	anchoredByID map[review.FindingID]AnchoredFinding
+	// approvalCloses are planner-decided closes of threads left waiting on
+	// this identity, set only when the review approves.
+	approvalCloses []review.ThreadAction
 }
 
 // Build turns validated review-domain values into a deterministic action plan.
@@ -520,11 +523,11 @@ func (b *builder) buildReview() (Plan, error) {
 	b.populateAnchoredFindings()
 	b.demoteFindingsAlreadyRaised()
 	if event == review.ReviewEventApprove {
-		b.req.ThreadResponses = append(b.req.ThreadResponses, b.approvalClosesAwaitingThreads()...)
+		b.approvalCloses = b.approvalClosesAwaitingThreads()
 	}
 
 	var actions []Action
-	threadReplies, resolves, err := b.threadActions()
+	threadReplies, resolves, err := b.threadActions(append(append([]review.ThreadAction(nil), b.req.ThreadActions...), b.approvalCloses...))
 	if err != nil {
 		return Plan{}, err
 	}
@@ -689,7 +692,7 @@ func (b *builder) demoteFindingsAlreadyRaised() {
 // thread until a human replies again. An approval is the reviewers' read of
 // the head: a thread they raised again by the same text stays open, and any
 // reworded repeat is reported by this review as its own finding.
-func (b *builder) approvalClosesAwaitingThreads() []review.ThreadResponseAction {
+func (b *builder) approvalClosesAwaitingThreads() []review.ThreadAction {
 	if len(b.req.AwaitingThreads) == 0 || !b.req.ProviderCaps.ThreadResolution {
 		return nil
 	}
@@ -699,15 +702,18 @@ func (b *builder) approvalClosesAwaitingThreads() []review.ThreadResponseAction 
 			raised[key] = struct{}{}
 		}
 	}
-	answered := make(map[string]struct{}, len(b.req.ThreadResponses))
+	answered := make(map[string]struct{}, len(b.req.ThreadResponses)+len(b.req.ThreadActions))
 	for _, response := range b.req.ThreadResponses {
 		answered[response.ThreadID] = struct{}{}
+	}
+	for _, action := range b.req.ThreadActions {
+		answered[action.ThreadID] = struct{}{}
 	}
 	body := "Resolving: this review approved the head with no blocking finding, and its reviewers did not raise this finding again."
 	if sha := prref.ShortSHA(b.req.HeadSHA); sha != "" {
 		body = "Resolving: this review approved `" + sha + "` with no blocking finding, and its reviewers did not raise this finding again."
 	}
-	var out []review.ThreadResponseAction
+	var out []review.ThreadAction
 	for _, thread := range b.req.AwaitingThreads {
 		if strings.TrimSpace(thread.ThreadID) == "" {
 			continue
@@ -720,12 +726,11 @@ func (b *builder) approvalClosesAwaitingThreads() []review.ThreadResponseAction 
 				continue
 			}
 		}
-		out = append(out, review.ThreadResponseAction{
-			Kind:      review.ThreadResponseSummaryReply,
-			ThreadID:  thread.ThreadID,
-			Body:      body,
-			Resolve:   true,
-			Rationale: "approving review closes a thread left waiting on this identity",
+		out = append(out, review.ThreadAction{
+			ThreadID:               thread.ThreadID,
+			Decision:               review.ThreadDecisionSummarizeAndResolve,
+			Summary:                body,
+			SafeToResolveRationale: "approving review closes a thread left waiting on this identity",
 		})
 	}
 	return out
@@ -864,10 +869,10 @@ func (b *builder) findDiffFile(path string) (DiffFile, bool) {
 	return DiffFile{}, false
 }
 
-func (b *builder) threadActions() ([]Action, []Action, error) {
+func (b *builder) threadActions(threadActions []review.ThreadAction) ([]Action, []Action, error) {
 	var replies []Action
 	var resolves []Action
-	for _, thread := range b.req.ThreadActions {
+	for _, thread := range threadActions {
 		switch thread.Decision {
 		case review.ThreadDecisionSkip:
 			continue
