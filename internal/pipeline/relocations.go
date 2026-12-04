@@ -343,6 +343,14 @@ func relocationReviewablePatchPaths(patches []FilePatch, moves []relocationMove)
 			seen[move.Path] = true
 		}
 	}
+	if len(paths) == 0 {
+		// A change made only of deletions or empty added files still needs a
+		// reviewer, so its contentless paths become the assignment. They stay
+		// exempt from coverage, since there is no head body to read.
+		for path := range contentless {
+			paths = append(paths, path)
+		}
+	}
 	return copySortedStrings(paths)
 }
 

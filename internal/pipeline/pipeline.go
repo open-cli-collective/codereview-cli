@@ -1400,7 +1400,8 @@ func runSelectionPhase(ctx context.Context, opts Options, req selectionPhaseRequ
 	}
 	model, effort := runtimeConfig.model, runtimeConfig.effort
 
-	// Deleted files remain visible in the manifest but are not reviewer obligations.
+	// Deleted files stay visible in the manifest. They are assigned only when
+	// nothing else in the change is reviewable.
 	reviewerFiles := relocationReviewablePatchPaths(req.ParsedDiff.Patches, req.RelocationMoves)
 	promptInput, promptDeps, err := selectionPromptInputFromArtifacts(req.Artifacts, req.Threads, reviewerFiles)
 	knownThreadIDs := knownThreads(req.Threads)
@@ -3664,7 +3665,8 @@ func mentionableExtraPaths(patches []FilePatch) []string {
 
 // reviewablePatchPaths returns changed paths that a reviewer can inspect at
 // the head. Deleted and empty added paths remain in ParsedDiff and the dossier,
-// but are not a reviewer assignment or coverage obligation.
+// but are not a coverage obligation. relocationReviewablePatchPaths assigns
+// them when a change has nothing else to review.
 func reviewablePatchPaths(patches []FilePatch) []string {
 	return excludeFiles(patchPaths(patches), contentlessPatchPaths(patches))
 }
@@ -3728,6 +3730,7 @@ func buildReviewerCoverageWithRelocations(selected []llm.SelectedAgent, results 
 	if len(selected) == 0 && len(changedFiles) == 0 {
 		return nil
 	}
+	allChanged := copySortedStrings(changedFiles)
 	// Generated lockfiles and contentless files (deleted, or added empty) are not
 	// a review obligation: exclude them so neither a reviewer that skips one nor
 	// an unassigned one blocks approval.
@@ -3814,6 +3817,17 @@ func buildReviewerCoverageWithRelocations(selected []llm.SelectedAgent, results 
 			Status:       reviewerCoverageIncompleteUnassigned,
 			SkippedFiles: copySortedStrings(unassigned),
 			Diagnostic:   "changed files were not assigned to a selected reviewer",
+		})
+	}
+	if len(out) == 0 && len(allChanged) > 0 {
+		// Every changed file was exempt and no reviewer ran. Exempt files carry
+		// no coverage obligation, but an approval still claims the change was
+		// reviewed, so the review is incomplete.
+		out = append(out, reviewplan.ReviewerCoverageSummary{
+			AgentID:      "unassigned",
+			Status:       reviewerCoverageIncompleteUnassigned,
+			SkippedFiles: allChanged,
+			Diagnostic:   "no reviewer ran for this change",
 		})
 	}
 	return out
