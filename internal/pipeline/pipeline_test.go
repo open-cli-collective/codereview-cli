@@ -6654,7 +6654,7 @@ func TestBuildReviewerCoverageExemptsEmptyAddedFiles(t *testing.T) {
 		[]llm.SelectedAgent{{AgentID: "harness:reviewer"}},
 		[]llm.Findings{{AgentID: "harness:reviewer", SkippedFiles: []string{"pkg/__init__.py"}}},
 		nil,
-		relocationReviewablePatchPaths(patches, nil),
+		reviewerAssignmentPaths(patches, nil),
 		contentlessPatchPaths(patches),
 	)
 	if len(got) != 1 || got[0].Status != reviewerCoverageCompleteBroad || len(got[0].SkippedFiles) != 0 {
@@ -6671,7 +6671,7 @@ func TestBuildReviewerCoverageWithholdsApprovalWhenNoReviewerRanOnExemptChange(t
 		"lockfile":    {{Path: "go.sum"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			changed := relocationReviewablePatchPaths(patches, nil)
+			changed := reviewerAssignmentPaths(patches, nil)
 			got := buildReviewerCoverage(nil, nil, nil, changed, contentlessPatchPaths(patches))
 			if len(got) != 1 || got[0].Status != reviewerCoverageIncompleteUnassigned {
 				t.Fatalf("coverage = %#v, want one incomplete_unassigned row", got)
@@ -6686,18 +6686,21 @@ func TestBuildReviewerCoverageWithholdsApprovalWhenNoReviewerRanOnExemptChange(t
 	}
 }
 
-func TestRelocationReviewablePatchPathsAssignsContentlessPathsWhenNothingElseIsReviewable(t *testing.T) {
+func TestReviewerAssignmentPathsAssignsContentlessPathsWhenNothingElseIsReviewable(t *testing.T) {
 	patches := []FilePatch{
 		{OldPath: "b.go", Path: "b.go", Deleted: true},
 		{OldPath: "a.go", Path: "a.go", Deleted: true},
 		{Path: "pkg/__init__.py", Added: true},
 	}
-	if got := relocationReviewablePatchPaths(patches, nil); !reflect.DeepEqual(got, []string{"a.go", "b.go", "pkg/__init__.py"}) {
-		t.Fatalf("reviewable = %#v, want every contentless path", got)
+	if got := reviewerAssignmentPaths(patches, nil); !reflect.DeepEqual(got, []string{"a.go", "b.go", "pkg/__init__.py"}) {
+		t.Fatalf("assignment = %#v, want every contentless path", got)
+	}
+	if got := relocationReviewablePatchPaths(patches, nil); len(got) != 0 {
+		t.Fatalf("reviewable = %#v, want none: nothing has a head body", got)
 	}
 	mixed := append(patches, FilePatch{Path: "main.go"})
-	if got := relocationReviewablePatchPaths(mixed, nil); !reflect.DeepEqual(got, []string{"main.go"}) {
-		t.Fatalf("reviewable = %#v, want only main.go beside other content", got)
+	if got := reviewerAssignmentPaths(mixed, nil); !reflect.DeepEqual(got, []string{"main.go"}) {
+		t.Fatalf("assignment = %#v, want only main.go beside other content", got)
 	}
 }
 

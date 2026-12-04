@@ -328,6 +328,25 @@ func relocationMovePaths(moves []relocationMove) map[string]bool {
 	return paths
 }
 
+// reviewerAssignmentPaths is the set reviewers are assigned and coverage is
+// measured against: the reviewable paths, or, when a change has none, its
+// deleted and empty added paths. Such a change still needs a reviewer to read
+// the removal against the head tree. Those paths stay exempt from per-file
+// coverage, since there is no head body to read.
+func reviewerAssignmentPaths(patches []FilePatch, moves []relocationMove) []string {
+	if paths := relocationReviewablePatchPaths(patches, moves); len(paths) > 0 {
+		return paths
+	}
+	contentless := relocationContentlessPaths(patches, moves)
+	paths := make([]string, 0, len(contentless))
+	for path := range contentless {
+		paths = append(paths, path)
+	}
+	return copySortedStrings(paths)
+}
+
+// relocationReviewablePatchPaths returns the changed paths with a head body to
+// review, plus verified relocation destinations.
 func relocationReviewablePatchPaths(patches []FilePatch, moves []relocationMove) []string {
 	contentless := contentlessPatchPaths(patches)
 	for _, patch := range patches {
@@ -341,14 +360,6 @@ func relocationReviewablePatchPaths(patches []FilePatch, moves []relocationMove)
 		if !seen[move.Path] {
 			paths = append(paths, move.Path)
 			seen[move.Path] = true
-		}
-	}
-	if len(paths) == 0 {
-		// A change made only of deletions or empty added files still needs a
-		// reviewer, so its contentless paths become the assignment. They stay
-		// exempt from coverage, since there is no head body to read.
-		for path := range contentless {
-			paths = append(paths, path)
 		}
 	}
 	return copySortedStrings(paths)
