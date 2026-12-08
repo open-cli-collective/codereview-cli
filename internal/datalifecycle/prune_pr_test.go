@@ -2,6 +2,7 @@ package datalifecycle
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,12 +17,13 @@ import (
 // prFakeStore adds per-PR state to fakeStore, recording DeletePR calls.
 type prFakeStore struct {
 	fakeStore
-	deletedPRs []string
+	deletedPRs  []string
+	deletePRErr error
 }
 
 func (s *prFakeStore) DeletePR(_ context.Context, prKey string) (bool, error) {
 	s.deletedPRs = append(s.deletedPRs, prKey)
-	return true, nil
+	return s.deletePRErr == nil, s.deletePRErr
 }
 
 // testRunForPR is testRun for another pull request.
@@ -103,6 +105,27 @@ func TestPruneByPRKeepsStateWhileARunIsInProgress(t *testing.T) {
 	}
 	if result.PRStateRemoved || len(store.deletedPRs) != 0 {
 		t.Fatalf("PR state removed while a run remains: %v, calls %#v", result.PRStateRemoved, store.deletedPRs)
+	}
+}
+
+// A failure to remove the PR's own state is a warning: the clones of its
+// deleted runs are still removed.
+func TestPruneByPRStillSweepsClonesWhenPRStateRemovalFails(t *testing.T) {
+	layout := testLayout(t)
+	run := testRun(layout, "merged", ledger.PostModeLive, testNow().Add(-time.Minute))
+	writeFile(t, filepath.Join(run.ArtifactPath, "rollup.md"), "x")
+	clone := writeWorkspace(t, layout.WorkspacesRoot(), "aaaaaaaaaaaa", run.ArtifactPath)
+	store := &prFakeStore{fakeStore: fakeStore{runs: []ledger.Run{run}}, deletePRErr: errors.New("database is locked")}
+
+	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: testNow}, PruneOptions{PRKey: "github_owner_repo_1"})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if result.PRStateRemoved || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "database is locked") {
+		t.Fatalf("PR state removed %v, warnings %#v; want one warning naming the error", result.PRStateRemoved, result.Warnings)
+	}
+	if _, err := os.Stat(clone); !os.IsNotExist(err) {
+		t.Fatalf("clone of the deleted run still exists: %v", err)
 	}
 }
 

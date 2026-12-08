@@ -320,9 +320,7 @@ func Prune(ctx context.Context, opts Options, prune PruneOptions) (PruneResult, 
 			return p.result, err
 		}
 		remainingSpan.End(nil)
-		if err := p.removePRState(remaining); err != nil {
-			return p.result, err
-		}
+		p.removePRState(remaining)
 	}
 	orphanSpan := startProgress(opts.Progress, orphanOp(prune.DryRun), "data-root")
 	if err := p.sweepOrphanArtifacts(remaining); err != nil {
