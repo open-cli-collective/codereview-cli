@@ -319,8 +319,35 @@ func TestRenderConfigRetentionJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
 	}
-	if got.MaxAgeDays != 0 || got.Enforcement != "at_write" {
+	if got.MaxAgeDays == nil || *got.MaxAgeDays != 0 || got.MaxAge != "0" || got.Enforcement != "at_write" {
 		t.Fatalf("retention JSON = %#v, want keep forever at_write", got)
+	}
+}
+
+// max_age_days stays in the output whenever the window is a whole number of
+// days, whichever key set it, so scripts reading it keep working.
+func TestConfigRetentionReportsWholeDaysWhicheverKeySetThem(t *testing.T) {
+	for _, tt := range []struct {
+		maxAge   string
+		wantDays *int
+		wantText string
+	}{
+		{maxAge: "7d", wantDays: intPtr(7), wantText: "  Max age days: 7\n"},
+		{maxAge: "48h", wantDays: intPtr(2), wantText: "  Max age days: 2\n"},
+		{maxAge: "0", wantDays: intPtr(0), wantText: "  Max age days: 0\n"},
+		{maxAge: "8h", wantText: "  Max age: 8h\n"},
+	} {
+		result := NewConfigRetention(config.RetentionConfig{MaxAge: tt.maxAge})
+		if (result.MaxAgeDays == nil) != (tt.wantDays == nil) || (result.MaxAgeDays != nil && *result.MaxAgeDays != *tt.wantDays) {
+			t.Errorf("max_age %q: MaxAgeDays = %v, want %v", tt.maxAge, result.MaxAgeDays, tt.wantDays)
+		}
+		var out bytes.Buffer
+		if err := RenderConfigRetentionText(&out, result); err != nil {
+			t.Fatalf("RenderConfigRetentionText: %v", err)
+		}
+		if !strings.Contains(out.String(), tt.wantText) {
+			t.Errorf("max_age %q: text = %q, want line %q", tt.maxAge, out.String(), tt.wantText)
+		}
 	}
 }
 

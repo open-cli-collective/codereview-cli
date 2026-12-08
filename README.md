@@ -691,7 +691,9 @@ Supported values:
 | `llm.reviewer_model_tier` | `small`, `medium`, `large` |
 | `review_policy.major_event` | `comment`, `request_changes`. Sets the review event when the highest severity is major. Blocking findings always request changes, a major finding never approves, and the rollup model's proposed event cannot override either rule. Under `request_changes`, the rollup model may soften a major-only review to a comment. |
 | `review_policy.resolve_threads` | `auto`, `never` |
-| `data.retention.enforcement` | `at_write` applies review-time pruning before each `cr review`; `manual_only` disables review-time pruning and leaves `cr data prune` as the explicit maintenance path. Review-time pruning runs only when no other cr instance is mid-run (it requires the data-root active-runs lock exclusively) and is skipped, not queued, on contention. |
+| `data.retention.max_age` | How long local run data is kept, as a duration: `8h`, `90m`, `7d`. At least `1h`; `0` keeps live runs forever. Use it or `max_age_days`, not both. The window covers live runs, dry runs (whose default is 7 days, shortened to a shorter window), and repository clones under the data root's `ws/` that sit idle past it. |
+| `data.retention.max_age_days` | The same window in whole days. Defaults to 90 when neither key is set; `0` keeps live runs forever. |
+| `data.retention.enforcement` | `at_write` applies the window at the start of each `cr review`; `manual_only` disables that and leaves `cr data prune` as the explicit maintenance path. Pruning runs while other reviews are running: it skips each run that is in progress (its run lock is held, or it has no outcome and wrote artifacts in the last hour, or the last 24 hours for a run started by a cr version without run locks) and removes the rest. Two prunes never run at once; a review whose start-of-run prune finds another one running skips its own. |
 | `data.keep_workbench` | `true` retains the run workbench (`workbench/` and its checkout under the data root's `ws/`) after a successful run. Failed and errored runs always retain it. |
 
 `subscription` LLM auth means the adapter owns its own credentials, such as a
@@ -962,7 +964,15 @@ cr data show
 cr data prune --dry-run
 cr data prune --keep-last 10
 cr data purge --dry-run
+cr config retention set --max-age 8h
 ```
+
+`cr data prune` with no selector applies `data.retention`; `--older-than` and
+`--keep-last` replace the window for that run. Every prune skips runs in
+progress and also removes ledger rows whose artifact directory is gone,
+artifact directories no row references, and repository clones under `ws/`
+that no running review holds once their run is gone or they have sat idle
+past the window. `cr data purge` still refuses while any review is running.
 
 Validate and run a benchmark suite:
 
@@ -1169,14 +1179,22 @@ cr cannot check it. The check never fails a review.
 
 ```text
 cr config retention get [--json]
-cr config retention set [--max-age-days <days>] [--enforcement <policy>]
+cr config retention set [--max-age <duration> | --max-age-days <days>] [--enforcement <policy>]
 cr config retention reset
 ```
 
-Inspects and updates global `data.retention`. `set` accepts a non-negative
-`--max-age-days` value where `0` means keep forever, and an `--enforcement`
-value of `at_write` or `manual_only`. `reset` restores the default `90` day
+Inspects and updates global `data.retention`. `set` accepts `--max-age` as a
+duration (`8h`, `90m`, `1h30m`, `7d`; at least `1h`) or a non-negative
+`--max-age-days`; in both, `0` means keep forever. The two flags are mutually
+exclusive, and each removes the key the other one writes. `--enforcement`
+takes `at_write` or `manual_only`. `reset` restores the default `90` day
 `at_write` policy.
+
+`get --json` always reports `max_age`, the effective window in `max_age`
+syntax (`"8h"`, `"90d"`, or `"0"` for keep forever). It reports
+`max_age_days` only when the window is a whole number of days. The text output
+prints `Max age days: <n>` for a whole number of days and `Max age: <duration>`
+otherwise.
 
 ### `cr config llm models`
 
@@ -1764,7 +1782,14 @@ cr data show [--json]
 
 Shows local durable data usage: data root, ledger path, runs root, run counts,
 live/dry-run counts, outcome counts in JSON, oldest/newest run timestamps,
-artifact bytes, and orphan artifact counts/bytes.
+artifact bytes, the count and bytes of repository clones under `ws/`
+(`workspace_count`, `workspace_bytes`; included in artifact bytes), and orphan
+counts/bytes. Orphans are data no run owns any more: artifact directories no
+ledger row references, and clones whose run directory is gone or that never
+recorded an owner. They are counted with the grace `cr data prune` uses under
+the configured `data.retention` window. Runs past the window, and clones idle
+past it, are not orphans; `cr data prune --dry-run` lists everything a prune
+would remove.
 
 ### `cr data prune`
 
@@ -1772,30 +1797,39 @@ artifact bytes, and orphan artifact counts/bytes.
 cr data prune [--older-than <duration> | --keep-last <n>] [--dry-run] [--json]
 ```
 
-Prunes selected ledger runs and their artifacts, then removes orphan artifact
-directories. The default with no selector applies built-in manual retention:
-live runs older than 90 days and dry-run runs older than 7 days. This manual
-default is independent from `data.retention.*` review-time pruning config.
+Prunes selected ledger runs and their artifacts, then removes ledger rows whose
+artifact directory is gone, orphan artifact directories, and repository clones
+under the data root's `ws/`. With no selector it applies the configured
+`data.retention` window (`max_age` or `max_age_days`; 90 days when neither is
+set) to live runs, and the same window or 7 days, whichever is shorter, to
+dry-run runs.
 
 Flags:
 
 | Flag | Semantics |
 |------|-----------|
-| `--older-than <duration>` | Prune runs older than the given positive duration. Mutually exclusive with `--keep-last`. |
-| `--keep-last <n>` | Keep the newest non-negative `n` runs per post mode and prune the rest. Mutually exclusive with `--older-than`. |
-| `--dry-run` | Report selected runs and orphans without deleting. |
-| `--json` | Emit JSON including selected/deleted runs, orphan removals, and warnings. |
+| `--older-than <duration>` | Prune runs older than the given positive duration, which replaces the configured window. Mutually exclusive with `--keep-last`. |
+| `--keep-last <n>` | Keep the newest non-negative `n` runs per post mode and prune the rest. Clones still follow the configured window. Mutually exclusive with `--older-than`. |
+| `--dry-run` | Report what would be removed without deleting. Creates no lock files. |
+| `--json` | Emit JSON with `selected_runs`, `deleted_runs`, `skipped_runs` (chosen but in progress), `missing_artifact_runs` (rows whose artifact directory is gone), `orphans_removed` (artifact directories and clones), and `warnings`. |
+
+Prune runs while other reviews are running and skips each run in progress: a
+run whose activity lock or (for a live run) resume-key lock another process
+holds, or a run with no outcome whose artifacts changed in the last hour (in
+the last 24 hours for a run that never took its activity lock, as runs from cr
+versions before it never did). Before deleting a run it holds that run's locks, so nothing can resume the run
+while its data goes. Only one prune runs at a time; a second `cr data prune`
+waits up to 2 minutes for the first.
 
 Prune deletes the ledger row first, then removes artifact directories best
 effort. Unsafe artifact paths and remove failures are reported as warnings after
-the ledger row is deleted. Orphan directories modified within the last 24 hours
-are exempt from the sweep: an unreferenced directory can belong to a run that is
-still being set up.
-
-A live (non-dry-run) prune refuses while any review or respond run on the
-machine holds the data-root active-runs lock, exiting with "another cr instance
-appears to be running; wait for it to finish and retry". `--dry-run` never takes
-the lock.
+the ledger row is deleted. A ledger row older than an hour whose artifact
+directory is gone is removed. Orphan directories modified within the last 24
+hours, or within the window when it is shorter (never less than an hour), are
+exempt from the sweep: an unreferenced directory can belong to a run that is
+still being set up. A clone under `ws/` is removed once its run directory is
+gone, or once it has sat idle past its run's window, but never while its run is
+in progress.
 
 When progress logging is enabled, `data prune` emits stderr brackets for layout
 resolution, optional legacy migration, ledger open, run selection, delete
@@ -1810,9 +1844,9 @@ cr data purge --dry-run [--json]
 
 Purges the whole local data root. `--yes` is required unless `--dry-run` is set.
 Purge does not open the ledger database, so it can remove a corrupt local data
-root. `--json` emits the data root, dry-run status, and removed status. Like a
-live prune, purge refuses while any review or respond run on the machine holds
-the data-root active-runs lock.
+root. `--json` emits the data root, dry-run status, and removed status. Unlike
+`cr data prune`, which runs beside active reviews, purge refuses while any
+review or respond run on the machine holds the data-root active-runs lock.
 
 `data purge` emits progress on stderr for layout resolution and the purge
 action itself.
@@ -1876,22 +1910,23 @@ the stored provider session.
 ### Retention
 
 `cr review` applies retention before fetching the PR or allocating the next run
-when `data.retention.enforcement` is `at_write`. `data.retention.max_age_days`
-controls live-run retention and defaults to 90 days. A value of `0` keeps live
-runs forever. Dry-run runs remain throwaway data and use a fixed 7-day
-review-time retention cap.
+when `data.retention.enforcement` is `at_write`, without waiting for other
+reviews: runs in progress are skipped. The window is `data.retention.max_age`,
+a duration such as `8h` or `7d` (at least `1h`), or `data.retention.max_age_days`
+in whole days; set one or the other. It defaults to 90 days, and `0` keeps live
+runs forever. Dry-run runs remain throwaway data: they are kept for the window
+or 7 days, whichever is shorter.
 
 Set `data.retention.enforcement: manual_only` to disable review-time pruning for
 both live and dry-run invocations. The explicit `cr data prune --dry-run`
 command remains the safe preview path for manual maintenance, and no-selector
-`cr data prune` uses its built-in live 90-day and dry-run 7-day windows
-independent from profile config.
+`cr data prune` applies the same configured window.
 
 Successful runs delete their run checkout (`workbench/`, plus the git checkout
 kept under the data root's `ws/` directory) once the run reaches a successful
 terminal state. Git checkouts live in `ws/` rather than inside the run directory
-so their `.git` paths fit Git for Windows' 220-character limit; `cr data prune`
-also removes any checkout whose run is gone. Failed and errored runs retain it for inspection, and
+so their `.git` paths fit Git for Windows' 220-character limit; retention also
+removes any checkout whose run is gone or that has sat idle past the window. Failed and errored runs retain it for inspection, and
 `data.keep_workbench: true` retains it for successful runs too. `cr review
 --keep-workbench` overrides the config for one invocation; an explicit
 `--keep-workbench=false` forces deletion even when `data.keep_workbench: true`.

@@ -502,28 +502,41 @@ func newRetentionCommand(opts *root.Options) *cobra.Command {
 	root.AddJSONFlag(getCmd, &getJSON)
 
 	var setMaxAgeDays int
+	var setMaxAge string
 	var setEnforcement string
 	setCmd := &cobra.Command{
 		Use:   "set",
 		Short: "Set data retention configuration",
 		Args:  exitcode.NoArgs("config retention set takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			maxAgeChanged := cmd.Flags().Changed("max-age-days")
+			maxAgeDaysChanged := cmd.Flags().Changed("max-age-days")
+			maxAgeChanged := cmd.Flags().Changed("max-age")
 			enforcementChanged := cmd.Flags().Changed("enforcement")
-			if !maxAgeChanged && !enforcementChanged {
-				return exitcode.Usage(fmt.Errorf("config retention set requires --max-age-days or --enforcement"))
+			if !maxAgeDaysChanged && !maxAgeChanged && !enforcementChanged {
+				return exitcode.Usage(fmt.Errorf("config retention set requires --max-age, --max-age-days or --enforcement"))
+			}
+			if maxAgeDaysChanged && maxAgeChanged {
+				return exitcode.Usage(fmt.Errorf("--max-age and --max-age-days are mutually exclusive"))
 			}
 			path, cfg, err := loadConfig(opts)
 			if err != nil {
 				return err
 			}
 			retention := cfg.Data.Retention
-			if maxAgeChanged {
+			if maxAgeDaysChanged {
 				maxAgeDays, err := parseRetentionMaxAgeDays(setMaxAgeDays)
 				if err != nil {
 					return err
 				}
 				retention.MaxAgeDays = &maxAgeDays
+				retention.MaxAge = ""
+			}
+			if maxAgeChanged {
+				if _, err := config.ParseRetentionMaxAge(setMaxAge); err != nil {
+					return exitcode.Usage(fmt.Errorf("--max-age: %w", err))
+				}
+				retention.MaxAge = strings.TrimSpace(setMaxAge)
+				retention.MaxAgeDays = nil
 			}
 			if enforcementChanged {
 				enforcement, err := parseRetentionEnforcement(setEnforcement)
@@ -542,6 +555,7 @@ func newRetentionCommand(opts *root.Options) *cobra.Command {
 			return view.RenderConfigRetentionText(opts.Stdout, view.NewConfigRetention(retention))
 		},
 	}
+	setCmd.Flags().StringVar(&setMaxAge, "max-age", "", "Maximum run-data age as a duration (8h, 90m, 7d); at least 1h, or 0 to keep data forever")
 	setCmd.Flags().IntVar(&setMaxAgeDays, "max-age-days", 0, "Maximum run-data age in days; 0 keeps data forever")
 	setCmd.Flags().StringVar(&setEnforcement, "enforcement", "", "Retention enforcement policy: at_write or manual_only")
 

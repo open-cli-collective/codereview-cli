@@ -501,6 +501,7 @@ func buildReviewRunner(ledgerStore *ledger.Store, repoProvider gitprovider.GitPr
 			WriteRetry:   writeRetry,
 			Layout:       layout,
 			TaskProgress: taskProgress,
+			Warnings:     warnings,
 			NewActionID:  pipelineOpts.NewActionID,
 		},
 		hooks:          dispatcher,

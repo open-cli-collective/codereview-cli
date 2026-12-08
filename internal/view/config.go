@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
@@ -258,7 +259,7 @@ func RenderConfigText(w io.Writer, show ConfigShow) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(show.Data.Retention.MaxAgeDaysValue())); err != nil {
+	if err := writeRetentionMaxAge(w, NewConfigRetention(show.Data.Retention)); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", string(show.Data.Retention.Enforcement))
@@ -334,8 +335,13 @@ func RenderConfigPathJSON(w io.Writer, result ConfigPath) error {
 }
 
 // ConfigRetention is the presentation model for `cr config retention`.
+// MaxAge is the effective window in max_age syntax ("8h", "90d", or "0" to
+// keep forever), whichever key set it. MaxAgeDays carries the same window
+// when it is a whole number of days (0 for keep forever) and is omitted
+// otherwise.
 type ConfigRetention struct {
-	MaxAgeDays  int    `json:"max_age_days"`
+	MaxAge      string `json:"max_age"`
+	MaxAgeDays  *int   `json:"max_age_days,omitempty"`
 	Enforcement string `json:"enforcement"`
 }
 
@@ -345,10 +351,20 @@ func NewConfigRetention(retention config.RetentionConfig) ConfigRetention {
 	if enforcement == "" {
 		enforcement = config.DefaultRetentionConfig().Enforcement
 	}
-	return ConfigRetention{
-		MaxAgeDays:  retention.MaxAgeDaysValue(),
+	maxAge, _, err := retention.MaxAgeValue()
+	if err != nil {
+		// Loaded configs are validated; show an invalid value as written.
+		return ConfigRetention{MaxAge: strings.TrimSpace(retention.MaxAge), Enforcement: string(enforcement)}
+	}
+	result := ConfigRetention{
+		MaxAge:      config.FormatRetentionMaxAge(maxAge),
 		Enforcement: string(enforcement),
 	}
+	if maxAge%(24*time.Hour) == 0 {
+		days := int(maxAge / (24 * time.Hour))
+		result.MaxAgeDays = &days
+	}
+	return result
 }
 
 // RenderConfigRetentionText writes a stable human-readable retention summary.
@@ -356,10 +372,19 @@ func RenderConfigRetentionText(w io.Writer, result ConfigRetention) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(result.MaxAgeDays)); err != nil {
+	if err := writeRetentionMaxAge(w, result); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", result.Enforcement)
+}
+
+// writeRetentionMaxAge prints "Max age days" for a whole number of days, as
+// before max_age existed, and "Max age" for any other window.
+func writeRetentionMaxAge(w io.Writer, result ConfigRetention) error {
+	if result.MaxAgeDays != nil {
+		return writeKV(w, "  Max age days", fmt.Sprint(*result.MaxAgeDays))
+	}
+	return writeKV(w, "  Max age", result.MaxAge)
 }
 
 // RenderConfigRetentionJSON writes the retention summary as indented JSON.

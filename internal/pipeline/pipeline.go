@@ -676,6 +676,27 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 	if !mode.live && strings.TrimSpace(runID) == "" {
 		runID = opts.newRunID()
 	}
+	// Hold the run's activity lock until the run returns, so retention in any
+	// process treats this run as in progress. Fail-open like the active-runs
+	// lock above.
+	releaseRun := datalifecycle.HoldRun(ctx, opts.Layout, runID, opts.emitWarning)
+	if resumedDryRun != nil {
+		// A prune may have deleted the dry run chosen above before the lock
+		// was held. Now that no prune can, look again, and start a fresh run
+		// if it is gone.
+		run, ok, err := findIncompleteDryRun(ctx, opts.Store, req, reviewCtx.reviewPR)
+		if err != nil {
+			releaseRun()
+			return Result{}, err
+		}
+		if !ok || run.RunID != runID {
+			releaseRun()
+			resumedDryRun = nil
+			runID = opts.newRunID()
+			releaseRun = datalifecycle.HoldRun(ctx, opts.Layout, runID, opts.emitWarning)
+		}
+	}
+	defer releaseRun()
 	if sameIdentity(reviewCtx.pr.Author, req.PostingIdentity) && req.Profile.ReviewerCredentials != nil && !req.AllowSelfReview {
 		return Result{}, fmt.Errorf("pipeline: reviewer credentials resolve to PR author %q; pass --allow-self-review to continue", req.PostingIdentity.Login)
 	}

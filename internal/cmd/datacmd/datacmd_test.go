@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
@@ -211,7 +213,7 @@ func TestDataPruneDryRunWarnsForStagedLegacyMigration(t *testing.T) {
 	}
 }
 
-func TestDataPruneDefaultIgnoresConfiguredRetention(t *testing.T) {
+func TestDataPruneDefaultAppliesConfiguredRetention(t *testing.T) {
 	statedirtest.Hermetic(t)
 	maxAgeDays := 30
 	configPath, err := config.Path()
@@ -261,8 +263,47 @@ func TestDataPruneDefaultIgnoresConfiguredRetention(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
 		t.Fatalf("Unmarshal: %v; stdout = %q", err, stdout.String())
 	}
-	if got, want := dataPruneRunIDs(decoded.SelectedRuns), []string{"dry-8d", "live-91d"}; !equalStrings(got, want) {
+	if got, want := dataPruneRunIDs(decoded.SelectedRuns), []string{"dry-8d", "live-31d", "live-91d"}; !equalStrings(got, want) {
 		t.Fatalf("selected run IDs = %#v, want %#v", got, want)
+	}
+}
+
+func TestDataPruneAppliesHourRetention(t *testing.T) {
+	statedirtest.Hermetic(t)
+	configPath, err := config.Path()
+	if err != nil {
+		t.Fatalf("config.Path: %v", err)
+	}
+	if err := config.Save(configPath, config.File{
+		Data: config.DataConfig{Retention: config.RetentionConfig{MaxAge: "8h"}},
+	}); err != nil {
+		t.Fatalf("Save config: %v", err)
+	}
+	layout := mustLayout(t)
+	store := openLedgerForTest(t, layout)
+	now := time.Now().UTC()
+	allocateRun(t, store, layout, "live-9h", ledger.PostModeLive, now.Add(-9*time.Hour))
+	allocateRun(t, store, layout, "live-7h", ledger.PostModeLive, now.Add(-7*time.Hour))
+	allocateRun(t, store, layout, "dry-9h", ledger.PostModeDryRun, now.Add(-9*time.Hour))
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+
+	if err := runDataCommand(&stdout, &stderr, "data", "prune", "--json"); err != nil {
+		t.Fatalf("runDataCommand: %v; stderr = %q", err, stderr.String())
+	}
+	var decoded view.DataPrune
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v; stdout = %q", err, stdout.String())
+	}
+	if got, want := dataPruneRunIDs(decoded.DeletedRuns), []string{"dry-9h", "live-9h"}; !equalStrings(got, want) {
+		t.Fatalf("deleted run IDs = %#v, want %#v", got, want)
+	}
+	store = openLedgerForTest(t, layout)
+	defer store.Close()
+	if _, err := store.GetRun(context.Background(), "live-7h"); err != nil {
+		t.Fatalf("GetRun(live-7h) inside the window: %v", err)
 	}
 }
 
@@ -542,6 +583,16 @@ func allocateRun(t *testing.T, store *ledger.Store, layout statepaths.Layout, ru
 	if err != nil {
 		t.Fatalf("AllocateRun: %v", err)
 	}
+	// A finished run: prune treats a run with no outcome whose artifacts just
+	// changed as in progress.
+	outcome := ledger.OutcomeApproved
+	if mode == ledger.PostModeDryRun {
+		outcome = ledger.OutcomeDryRun
+	}
+	if err := store.CompleteRun(context.Background(), runID, outcome, started); err != nil {
+		t.Fatalf("CompleteRun: %v", err)
+	}
+	run.Outcome = &outcome
 	return run
 }
 
@@ -565,62 +616,73 @@ func dataPruneRunIDs(runs []view.DataRunItem) []string {
 }
 
 func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(left, right)
 }
 
 func testNow() time.Time {
 	return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 }
 
-// The command-level enforcement: a live prune or purge refuses while any run
-// holds the active-runs lock, deletes nothing, and succeeds normally once
-// the lock is released.
-func TestDataPruneAndPurgeRefuseWhileActiveRunsLockHeld(t *testing.T) {
+// Other reviews running (the active-runs lock held shared) no longer stop a
+// prune: it deletes what is idle and skips the run whose activity lock is
+// held. Purge, which removes everything, still refuses.
+func TestDataPruneRunsBesideActiveReviewsAndPurgeStillRefuses(t *testing.T) {
 	statedirtest.Hermetic(t)
-	layout := seedRun(t, "old-live", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
-	held, err := runlock.AcquireShared(layout.ActiveRunsLock())
-	if err != nil {
-		t.Fatalf("AcquireShared: %v", err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	err = runDataCommand(&stdout, &stderr, "data", "prune", "--older-than", "24h")
-	if err == nil || !strings.Contains(err.Error(), "another cr instance appears to be running") {
-		t.Fatalf("prune while lock held: err = %v, want refusal", err)
-	}
-	err = runDataCommand(&stdout, &stderr, "data", "purge", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "another cr instance appears to be running") {
-		t.Fatalf("purge while lock held: err = %v, want refusal", err)
-	}
+	layout := mustLayout(t)
 	store := openLedgerForTest(t, layout)
-	if _, err := store.GetRun(context.Background(), "old-live"); err != nil {
-		t.Fatalf("run deleted by refused command: %v", err)
-	}
+	allocateRun(t, store, layout, "old-idle", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
+	allocateRun(t, store, layout, "old-running", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-
-	if err := held.Release(); err != nil {
-		t.Fatalf("Release: %v", err)
+	active, err := runlock.AcquireShared(layout.ActiveRunsLock())
+	if err != nil {
+		t.Fatalf("AcquireShared active-runs: %v", err)
 	}
-	stdout.Reset()
-	stderr.Reset()
+	defer func() { _ = active.Release() }()
+	running := datalifecycle.HoldRun(context.Background(), layout, "old-running", func(warning string) { t.Fatalf("HoldRun: %s", warning) })
+	defer running()
+
+	var stdout, stderr bytes.Buffer
 	if err := runDataCommand(&stdout, &stderr, "data", "prune", "--older-than", "24h", "--json"); err != nil {
-		t.Fatalf("prune after release: %v; stderr = %q", err, stderr.String())
+		t.Fatalf("prune beside active reviews: %v; stderr = %q", err, stderr.String())
 	}
 	var decoded view.DataPrune
 	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
 		t.Fatalf("Unmarshal: %v; stdout = %q", err, stdout.String())
 	}
-	if len(decoded.DeletedRuns) != 1 || decoded.DeletedRuns[0].RunID != "old-live" {
-		t.Fatalf("decoded = %#v, want old-live deleted after lock release", decoded)
+	if got := dataPruneRunIDs(decoded.DeletedRuns); !equalStrings(got, []string{"old-idle"}) {
+		t.Fatalf("deleted runs = %#v, want old-idle only", got)
+	}
+	if got := dataPruneRunIDs(decoded.SkippedRuns); !equalStrings(got, []string{"old-running"}) {
+		t.Fatalf("skipped runs = %#v, want old-running", got)
+	}
+
+	err = runDataCommand(&stdout, &stderr, "data", "purge", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "another cr instance appears to be running") {
+		t.Fatalf("purge while reviews run: err = %v, want refusal", err)
+	}
+	store = openLedgerForTest(t, layout)
+	defer store.Close()
+	if _, err := store.GetRun(context.Background(), "old-running"); err != nil {
+		t.Fatalf("running run deleted: %v", err)
+	}
+}
+
+// A second interactive prune waits for the one holding the prune lock and
+// gives up with a clear error rather than racing it.
+func TestDataPruneReportsAnotherPruneStillRunning(t *testing.T) {
+	statedirtest.Hermetic(t)
+	layout := seedRun(t, "old-live", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
+	held, err := runlock.Acquire(layout.PruneLock())
+	if err != nil {
+		t.Fatalf("Acquire prune lock: %v", err)
+	}
+	defer func() { _ = held.Release() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err = acquirePruneLock(ctx, layout)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquirePruneLock while held: err = %v, want it to wait until the context ends", err)
 	}
 }

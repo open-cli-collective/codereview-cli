@@ -6892,7 +6892,7 @@ func TestBubbleTeaInitRetentionEditorShowsLinearGlobalSettingsFlow(t *testing.T)
 		"Global settings",
 		"Configure behavior that applies across review profiles.",
 		"Run data",
-		"Maximum run-data age in days",
+		"Maximum run-data age",
 		"> 90",
 		"Global settings action",
 		"Stage global settings",
@@ -6916,7 +6916,7 @@ func TestBubbleTeaInitRetentionEditorShowsLinearGlobalSettingsFlow(t *testing.T)
 			previous = index
 		}
 	}
-	assertContentOrder("Global settings", "Run data", "Maximum run-data age in days", "Global settings action")
+	assertContentOrder("Global settings", "Run data", "Maximum run-data age", "Global settings action")
 }
 
 func TestBubbleTeaInitRetentionPrompterStagesEditedValue(t *testing.T) {
@@ -7029,8 +7029,8 @@ func TestBubbleTeaInitRetentionActionKeepsEditorOpenOnValidationError(t *testing
 		t.Fatalf("resultAction = %q, want empty", next.resultAction)
 	}
 	actionIndex := next.document.fieldIndexByID(initRetentionFieldAction)
-	if actionIndex < 0 || !strings.Contains(next.document[actionIndex].Error, "whole number") {
-		t.Fatalf("action error = %q, want whole-number validation", next.document[actionIndex].Error)
+	if actionIndex < 0 || !strings.Contains(next.document[actionIndex].Error, "whole days (90) or a duration") {
+		t.Fatalf("action error = %q, want days-or-duration validation", next.document[actionIndex].Error)
 	}
 }
 
@@ -7336,7 +7336,7 @@ func TestInitLinearEditorSelectMarkerWrapsAndMarksSelectedLines(t *testing.T) {
 	}
 }
 
-func TestValidateRetentionMaxAgeDaysUsesCurrentFieldCopy(t *testing.T) {
+func TestValidateRetentionMaxAgeUsesCurrentFieldCopy(t *testing.T) {
 	tests := []struct {
 		name  string
 		value string
@@ -7345,25 +7345,79 @@ func TestValidateRetentionMaxAgeDaysUsesCurrentFieldCopy(t *testing.T) {
 		{
 			name:  "non-number",
 			value: "abc",
-			want:  "maximum run-data age in days must be a whole number",
+			want:  "maximum run-data age must be whole days (90) or a duration of at least 1h (8h, 7d)",
 		},
 		{
-			name:  "negative",
+			name:  "negative days",
 			value: "-1",
-			want:  "maximum run-data age in days must be non-negative",
+			want:  "maximum run-data age must be non-negative",
+		},
+		{
+			name:  "negative duration",
+			value: "-8h",
+			want:  "maximum run-data age must be non-negative",
+		},
+		{
+			name:  "below the minimum",
+			value: "30m",
+			want:  "maximum run-data age must be whole days (90) or a duration of at least 1h (8h, 7d)",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateRetentionMaxAgeDays(tt.value)
+			err := validateRetentionMaxAge(tt.value)
 			if err == nil {
-				t.Fatalf("validateRetentionMaxAgeDays(%q) error = nil, want %q", tt.value, tt.want)
+				t.Fatalf("validateRetentionMaxAge(%q) error = nil, want %q", tt.value, tt.want)
 			}
 			if err.Error() != tt.want {
-				t.Fatalf("validateRetentionMaxAgeDays(%q) error = %q, want %q", tt.value, err.Error(), tt.want)
+				t.Fatalf("validateRetentionMaxAge(%q) error = %q, want %q", tt.value, err.Error(), tt.want)
 			}
 		})
+	}
+}
+
+func TestInitRetentionFieldStoresDaysOrDuration(t *testing.T) {
+	enforcement := config.RetentionManualOnly
+	tests := []struct {
+		name     string
+		value    string
+		wantDays *int
+		wantAge  string
+	}{
+		{name: "whole days stay max_age_days", value: "30", wantDays: intPtr(30)},
+		{name: "zero keeps forever as max_age_days", value: "0", wantDays: intPtr(0)},
+		{name: "hours become max_age", value: "8h", wantAge: "8h"},
+		{name: "day suffix becomes max_age", value: "7d", wantAge: "7d"},
+		{name: "blank resets to the default days", value: "", wantDays: intPtr(90)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			editor := initRetentionEditor(config.RetentionConfig{MaxAge: "8h", Enforcement: enforcement})
+			document := editor.Document
+			for index := range document {
+				if document[index].ID == initRetentionFieldMaxAge {
+					document[index].Value = tt.value
+				}
+			}
+			got, err := initRetentionFromDocument(config.RetentionConfig{MaxAge: "8h", Enforcement: enforcement}, document)
+			if err != nil {
+				t.Fatalf("initRetentionFromDocument(%q): %v", tt.value, err)
+			}
+			if got.MaxAge != tt.wantAge || !reflect.DeepEqual(got.MaxAgeDays, tt.wantDays) || got.Enforcement != enforcement {
+				t.Fatalf("retention = %#v (days %v), want max_age %q days %v", got, got.MaxAgeDays, tt.wantAge, tt.wantDays)
+			}
+			if err := config.ValidateRetention(got); err != nil {
+				t.Fatalf("ValidateRetention(%#v): %v", got, err)
+			}
+		})
+	}
+}
+
+func TestInitRetentionEditorPrefillsConfiguredDuration(t *testing.T) {
+	model := newInitLinearEditorModel(initRetentionEditor(config.RetentionConfig{MaxAge: "8h"}), 160, 24)
+	if view := model.View(); !strings.Contains(view, "> 8h") {
+		t.Fatalf("view missing the configured 8h window:\n%s", view)
 	}
 }
 

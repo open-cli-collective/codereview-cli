@@ -20,17 +20,26 @@ type DataShow struct {
 	OldestStarted *time.Time     `json:"oldest_started,omitempty"`
 	NewestStarted *time.Time     `json:"newest_started,omitempty"`
 	ArtifactBytes int64          `json:"artifact_bytes"`
-	OrphanCount   int            `json:"orphan_count"`
-	OrphanBytes   int64          `json:"orphan_bytes"`
+	// WorkspaceCount and WorkspaceBytes cover the git workspaces under ws/;
+	// ArtifactBytes includes WorkspaceBytes.
+	WorkspaceCount int   `json:"workspace_count"`
+	WorkspaceBytes int64 `json:"workspace_bytes"`
+	OrphanCount    int   `json:"orphan_count"`
+	OrphanBytes    int64 `json:"orphan_bytes"`
 }
 
 // DataPrune is the presentation model for `cr data prune`.
 type DataPrune struct {
-	DryRun         bool             `json:"dry_run"`
-	SelectedRuns   []DataRunItem    `json:"selected_runs"`
-	DeletedRuns    []DataRunItem    `json:"deleted_runs"`
-	OrphansRemoved []DataOrphanItem `json:"orphans_removed"`
-	Warnings       []string         `json:"warnings,omitempty"`
+	DryRun       bool          `json:"dry_run"`
+	SelectedRuns []DataRunItem `json:"selected_runs"`
+	DeletedRuns  []DataRunItem `json:"deleted_runs"`
+	// SkippedRuns are chosen runs left in place because they are in progress.
+	SkippedRuns []DataRunItem `json:"skipped_runs"`
+	// MissingArtifactRuns are ledger rows removed (or, in a dry run, to be
+	// removed) because their artifact directory is gone.
+	MissingArtifactRuns []DataRunItem    `json:"missing_artifact_runs"`
+	OrphansRemoved      []DataOrphanItem `json:"orphans_removed"`
+	Warnings            []string         `json:"warnings,omitempty"`
 }
 
 // DataPurge is the presentation model for `cr data purge`.
@@ -61,29 +70,33 @@ func NewDataShow(stats datalifecycle.Stats) DataShow {
 		outcomes[outcome.String()] = count
 	}
 	return DataShow{
-		DataRoot:      stats.DataRoot,
-		LedgerPath:    stats.LedgerPath,
-		RunsRoot:      stats.RunsRoot,
-		RunCount:      stats.RunCount,
-		LiveRuns:      stats.LiveRuns,
-		DryRunRuns:    stats.DryRunRuns,
-		OutcomeCounts: outcomes,
-		OldestStarted: stats.OldestStarted,
-		NewestStarted: stats.NewestStarted,
-		ArtifactBytes: stats.ArtifactBytes,
-		OrphanCount:   stats.OrphanCount,
-		OrphanBytes:   stats.OrphanBytes,
+		DataRoot:       stats.DataRoot,
+		LedgerPath:     stats.LedgerPath,
+		RunsRoot:       stats.RunsRoot,
+		RunCount:       stats.RunCount,
+		LiveRuns:       stats.LiveRuns,
+		DryRunRuns:     stats.DryRunRuns,
+		OutcomeCounts:  outcomes,
+		OldestStarted:  stats.OldestStarted,
+		NewestStarted:  stats.NewestStarted,
+		ArtifactBytes:  stats.ArtifactBytes,
+		WorkspaceCount: stats.WorkspaceCount,
+		WorkspaceBytes: stats.WorkspaceBytes,
+		OrphanCount:    stats.OrphanCount,
+		OrphanBytes:    stats.OrphanBytes,
 	}
 }
 
 // NewDataPrune builds a prune presentation model.
 func NewDataPrune(result datalifecycle.PruneResult) DataPrune {
 	return DataPrune{
-		DryRun:         result.DryRun,
-		SelectedRuns:   newDataRunItems(result.SelectedRuns),
-		DeletedRuns:    newDataRunItems(result.DeletedRuns),
-		OrphansRemoved: newDataOrphanItems(result.OrphansRemoved),
-		Warnings:       append([]string(nil), result.Warnings...),
+		DryRun:              result.DryRun,
+		SelectedRuns:        newDataRunItems(result.SelectedRuns),
+		DeletedRuns:         newDataRunItems(result.DeletedRuns),
+		SkippedRuns:         newDataRunItems(result.SkippedRuns),
+		MissingArtifactRuns: newDataRunItems(result.MissingArtifactRuns),
+		OrphansRemoved:      newDataOrphanItems(result.OrphansRemoved),
+		Warnings:            append([]string(nil), result.Warnings...),
 	}
 }
 
@@ -125,6 +138,12 @@ func RenderDataShowText(w io.Writer, result DataShow) error {
 	if err := writeKV(w, "Artifact bytes", fmt.Sprint(result.ArtifactBytes)); err != nil {
 		return err
 	}
+	if err := writeKV(w, "Workspaces", fmt.Sprint(result.WorkspaceCount)); err != nil {
+		return err
+	}
+	if err := writeKV(w, "Workspace bytes", fmt.Sprint(result.WorkspaceBytes)); err != nil {
+		return err
+	}
 	if err := writeKV(w, "Orphans", fmt.Sprint(result.OrphanCount)); err != nil {
 		return err
 	}
@@ -142,7 +161,7 @@ func RenderDataPruneText(w io.Writer, result DataPrune) error {
 	count := len(result.DeletedRuns)
 	if result.DryRun {
 		action = "Would delete runs"
-		count = len(result.SelectedRuns)
+		count = len(result.SelectedRuns) - countSkipped(result.SelectedRuns, result.SkippedRuns)
 	}
 	if err := writeKV(w, action, fmt.Sprint(count)); err != nil {
 		return err
@@ -153,6 +172,20 @@ func RenderDataPruneText(w io.Writer, result DataPrune) error {
 	}
 	if err := writeKV(w, orphanAction, fmt.Sprint(len(result.OrphansRemoved))); err != nil {
 		return err
+	}
+	if len(result.MissingArtifactRuns) > 0 {
+		missingAction := "Rows without artifacts removed"
+		if result.DryRun {
+			missingAction = "Would remove rows without artifacts"
+		}
+		if err := writeKV(w, missingAction, fmt.Sprint(len(result.MissingArtifactRuns))); err != nil {
+			return err
+		}
+	}
+	if len(result.SkippedRuns) > 0 {
+		if err := writeKV(w, "Skipped runs in progress", fmt.Sprint(len(result.SkippedRuns))); err != nil {
+			return err
+		}
 	}
 	if len(result.Warnings) == 0 {
 		return nil
@@ -186,6 +219,21 @@ func RenderDataPurgeText(w io.Writer, result DataPurge) error {
 // RenderDataPurgeJSON writes a purge summary as indented JSON.
 func RenderDataPurgeJSON(w io.Writer, result DataPurge) error {
 	return RenderJSON(w, result)
+}
+
+// countSkipped counts the selected runs a prune left in place.
+func countSkipped(selected, skipped []DataRunItem) int {
+	ids := make(map[string]bool, len(skipped))
+	for _, item := range skipped {
+		ids[item.RunID] = true
+	}
+	count := 0
+	for _, item := range selected {
+		if ids[item.RunID] {
+			count++
+		}
+	}
+	return count
 }
 
 func newDataRunItems(items []datalifecycle.RunItem) []DataRunItem {

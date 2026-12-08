@@ -1338,7 +1338,10 @@ func TestReviewKeepWorkbenchFlagOverridesConfig(t *testing.T) {
 }
 
 func TestRetentionPolicyFromConfigDefaultsWhenMaxAgeOmitted(t *testing.T) {
-	got := appruntime.RetentionPolicyFromConfig(config.RetentionConfig{})
+	got, err := appruntime.RetentionPolicyFromConfig(config.RetentionConfig{})
+	if err != nil {
+		t.Fatalf("RetentionPolicyFromConfig: %v", err)
+	}
 	if got.LiveForever || got.LiveMaxAge != 0 || got.DryRunMaxAge != 0 {
 		t.Fatalf("retention policy = %#v, want zero-value default policy", got)
 	}
