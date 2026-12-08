@@ -275,6 +275,10 @@ other reviews to finish; it skips each run in progress instead:
 - A repository clone is removed once its run is gone, or once it has sat idle
   past the window and its run is not in progress.
 - A ledger row older than an hour whose artifact directory is gone is removed.
+- `cr data prune --pr <PR URL>` selects every run of one pull request,
+  whatever its age, under the same skip rules. Once no run of it remains it
+  also removes the PR's ledger row, which cascades to its reviewer cohorts;
+  age-based prunes never do, since a PR still under review reuses its cohort.
 - The prune lock (`locks/prune.lock`) keeps two prunes from racing. The
   data-root active-runs lock is still held shared by every run; only
   `cr data purge` requires it exclusively.

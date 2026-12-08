@@ -318,6 +318,29 @@ func (p *pruner) sweepActivityLocks(remaining []ledger.Run) {
 	}
 }
 
+// removePRState removes the selected PR's own state once no run of it is
+// left in remaining, which a run skipped as in progress prevents.
+func (p *pruner) removePRState(remaining []ledger.Run) error {
+	if p.prune.PRKey == "" {
+		return nil
+	}
+	store, ok := p.opts.Store.(PRStore)
+	if !ok {
+		return nil
+	}
+	for _, run := range remaining {
+		if run.PRKey == p.prune.PRKey {
+			return nil
+		}
+	}
+	removed, err := store.DeletePR(p.ctx, p.prune.PRKey)
+	if err != nil {
+		return err
+	}
+	p.result.PRStateRemoved = removed
+	return nil
+}
+
 func (p *pruner) warn(format string, args ...any) {
 	p.result.Warnings = append(p.result.Warnings, fmt.Sprintf(format, args...))
 }

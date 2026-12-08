@@ -106,3 +106,16 @@ func TestRenderDataPurgeTextAndJSON(t *testing.T) {
 		t.Fatalf("decoded JSON = %#v", decoded)
 	}
 }
+
+// The PR state line appears only when --pr removed the PR's own state.
+func TestRenderDataPruneTextReportsPRStateRemoved(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		var out bytes.Buffer
+		if err := RenderDataPruneText(&out, DataPrune{PRStateRemoved: removed}); err != nil {
+			t.Fatalf("RenderDataPruneText: %v", err)
+		}
+		if got := strings.Contains(out.String(), "PR state removed: yes"); got != removed {
+			t.Errorf("PRStateRemoved %v: text = %q", removed, out.String())
+		}
+	}
+}

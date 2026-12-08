@@ -963,12 +963,15 @@ Inspect and clean local data:
 cr data show
 cr data prune --dry-run
 cr data prune --keep-last 10
+cr data prune --pr https://github.com/OWNER/REPO/pull/123
 cr data purge --dry-run
 cr config retention set --max-age 8h
 ```
 
 `cr data prune` with no selector applies `data.retention`; `--older-than` and
-`--keep-last` replace the window for that run. Every prune skips runs in
+`--keep-last` replace the window for that run. Once a pull request has merged
+or closed, `cr data prune --pr <PR URL>` removes all of its review data at
+once instead of waiting for the window. Every prune skips runs in
 progress and also removes ledger rows whose artifact directory is gone,
 artifact directories no row references, and repository clones under `ws/`
 that no running review holds once their run is gone or they have sat idle
@@ -1794,7 +1797,7 @@ would remove.
 ### `cr data prune`
 
 ```text
-cr data prune [--older-than <duration> | --keep-last <n>] [--dry-run] [--json]
+cr data prune [--older-than <duration> | --keep-last <n> | --pr <PR URL>] [--dry-run] [--json]
 ```
 
 Prunes selected ledger runs and their artifacts, then removes ledger rows whose
@@ -1810,8 +1813,9 @@ Flags:
 |------|-----------|
 | `--older-than <duration>` | Prune runs older than the given positive duration, which replaces the configured window. Mutually exclusive with `--keep-last`. |
 | `--keep-last <n>` | Keep the newest non-negative `n` runs per post mode and prune the rest. Clones still follow the configured window. Mutually exclusive with `--older-than`. |
+| `--pr <PR URL>` | Prune every run of one pull or merge request, whatever its age: for use once it has merged or closed. Its clones go with its runs, and once no run of it remains, its ledger row and reviewer cohorts too. A run of it still in progress is skipped and left to the configured window. Reads no remote state. Mutually exclusive with `--older-than` and `--keep-last`. |
 | `--dry-run` | Report what would be removed without deleting. Creates no lock files. |
-| `--json` | Emit JSON with `selected_runs`, `deleted_runs`, `skipped_runs` (chosen but in progress), `missing_artifact_runs` (rows whose artifact directory is gone), `orphans_removed` (artifact directories and clones), and `warnings`. |
+| `--json` | Emit JSON with `selected_runs`, `deleted_runs`, `skipped_runs` (chosen but in progress), `missing_artifact_runs` (rows whose artifact directory is gone), `orphans_removed` (artifact directories and clones), `pr_state_removed` (`--pr` removed the PR's ledger row and reviewer cohorts; never set by a dry run), and `warnings`. |
 
 Prune runs while other reviews are running and skips each run in progress: a
 run whose activity lock or (for a live run) resume-key lock another process

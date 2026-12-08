@@ -73,8 +73,21 @@ type Options struct {
 type PruneOptions struct {
 	OlderThan time.Duration
 	KeepLast  *int
+	// PRKey selects every run of one pull request, whatever its age, such as
+	// after the PR merged. Once no run of it remains, a store that keeps
+	// per-PR state (PRStore) has that removed too. Exclusive with OlderThan
+	// and KeepLast.
+	PRKey     string
 	DryRun    bool
 	Retention RetentionPolicy
+}
+
+// PRStore is implemented by stores that keep per-PR state beside runs, such
+// as the ledger's PR row and reviewer cohorts.
+type PRStore interface {
+	// DeletePR removes the PR's own state once no run of it remains and
+	// reports whether there was any.
+	DeletePR(ctx context.Context, prKey string) (bool, error)
 }
 
 // RetentionPolicy controls the built-in no-selector retention windows.
@@ -119,7 +132,10 @@ type PruneResult struct {
 	// directory no longer exists.
 	MissingArtifactRuns []RunItem
 	OrphansRemoved      []OrphanItem
-	Warnings            []string
+	// PRStateRemoved reports that a prune by PRKey removed the PR's own
+	// state. A dry run never sets it.
+	PRStateRemoved bool
+	Warnings       []string
 }
 
 // PurgeResult summarizes a whole data-root purge.
@@ -304,6 +320,9 @@ func Prune(ctx context.Context, opts Options, prune PruneOptions) (PruneResult, 
 			return p.result, err
 		}
 		remainingSpan.End(nil)
+		if err := p.removePRState(remaining); err != nil {
+			return p.result, err
+		}
 	}
 	orphanSpan := startProgress(opts.Progress, orphanOp(prune.DryRun), "data-root")
 	if err := p.sweepOrphanArtifacts(remaining); err != nil {
@@ -364,6 +383,9 @@ func validateOptions(opts Options) error {
 }
 
 func validatePruneOptions(opts PruneOptions) error {
+	if opts.PRKey != "" && (opts.OlderThan != 0 || opts.KeepLast != nil) {
+		return fmt.Errorf("datalifecycle: a PR selector excludes --older-than and --keep-last")
+	}
 	if opts.OlderThan < 0 {
 		return fmt.Errorf("datalifecycle: --older-than must be positive")
 	}
@@ -385,6 +407,15 @@ func validatePruneOptions(opts PruneOptions) error {
 }
 
 func selectRuns(runs []ledger.Run, opts PruneOptions, now time.Time) []ledger.Run {
+	if opts.PRKey != "" {
+		var selected []ledger.Run
+		for _, run := range runs {
+			if run.PRKey == opts.PRKey {
+				selected = append(selected, run)
+			}
+		}
+		return selected
+	}
 	if opts.KeepLast != nil {
 		return selectKeepLast(runs, *opts.KeepLast)
 	}

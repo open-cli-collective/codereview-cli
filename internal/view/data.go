@@ -39,7 +39,10 @@ type DataPrune struct {
 	// removed) because their artifact directory is gone.
 	MissingArtifactRuns []DataRunItem    `json:"missing_artifact_runs"`
 	OrphansRemoved      []DataOrphanItem `json:"orphans_removed"`
-	Warnings            []string         `json:"warnings,omitempty"`
+	// PRStateRemoved reports that `--pr` removed the PR's ledger row and
+	// reviewer cohorts after its last run.
+	PRStateRemoved bool     `json:"pr_state_removed"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
 
 // DataPurge is the presentation model for `cr data purge`.
@@ -96,6 +99,7 @@ func NewDataPrune(result datalifecycle.PruneResult) DataPrune {
 		SkippedRuns:         newDataRunItems(result.SkippedRuns),
 		MissingArtifactRuns: newDataRunItems(result.MissingArtifactRuns),
 		OrphansRemoved:      newDataOrphanItems(result.OrphansRemoved),
+		PRStateRemoved:      result.PRStateRemoved,
 		Warnings:            append([]string(nil), result.Warnings...),
 	}
 }
@@ -184,6 +188,11 @@ func RenderDataPruneText(w io.Writer, result DataPrune) error {
 	}
 	if len(result.SkippedRuns) > 0 {
 		if err := writeKV(w, "Skipped runs in progress", fmt.Sprint(len(result.SkippedRuns))); err != nil {
+			return err
+		}
+	}
+	if result.PRStateRemoved {
+		if err := writeKV(w, "PR state removed", "yes"); err != nil {
 			return err
 		}
 	}

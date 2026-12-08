@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
+	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -29,6 +31,7 @@ type commandFlags struct {
 	dryRun     bool
 	olderThan  time.Duration
 	keepLast   int
+	pr         string
 	yes        bool
 }
 
@@ -79,8 +82,10 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 		Short: "Prune old local review data",
 		Long: `Prune old local review data.
 
-Without --older-than or --keep-last, prune applies the configured
-data.retention window. Runs in progress are skipped, not waited for, so prune
+Without --older-than, --keep-last or --pr, prune applies the configured
+data.retention window. --pr removes every run of one pull request whatever
+its age, for use once the PR has merged or closed, and with its last run the
+PR's own ledger row and reviewer cohorts. Runs in progress are skipped, not waited for, so prune
 runs while other reviews are running. Prune also removes ledger rows whose
 artifact directory is gone, unreferenced artifact directories, and git
 workspaces that no running review holds once their run is gone or they have
@@ -90,8 +95,20 @@ sat idle past the window.`,
 			logger := root.NewProgressLogger(opts)
 			olderThanChanged := cmd.Flags().Changed("older-than")
 			keepLastChanged := cmd.Flags().Changed("keep-last")
+			prChanged := cmd.Flags().Changed("pr")
 			if flags.olderThan > 0 && keepLastChanged {
 				return exitcode.Usage(fmt.Errorf("--older-than and --keep-last are mutually exclusive"))
+			}
+			if prChanged && (olderThanChanged || keepLastChanged) {
+				return exitcode.Usage(fmt.Errorf("--pr excludes --older-than and --keep-last"))
+			}
+			var prKey string
+			if prChanged {
+				key, err := prKeyFromURL(flags.pr)
+				if err != nil {
+					return exitcode.Usage(err)
+				}
+				prKey = key
 			}
 			if olderThanChanged && flags.olderThan <= 0 {
 				return exitcode.Usage(fmt.Errorf("--older-than must be positive"))
@@ -103,7 +120,7 @@ sat idle past the window.`,
 			if keepLastChanged {
 				keepLast = &flags.keepLast
 			}
-			retention, err := configuredRetention(opts, olderThanChanged || keepLastChanged)
+			retention, err := configuredRetention(opts, olderThanChanged || keepLastChanged || prChanged)
 			if err != nil {
 				return err
 			}
@@ -127,6 +144,7 @@ sat idle past the window.`,
 			}, datalifecycle.PruneOptions{
 				OlderThan: flags.olderThan,
 				KeepLast:  keepLast,
+				PRKey:     prKey,
 				DryRun:    flags.dryRun,
 				Retention: retention,
 			})
@@ -155,7 +173,21 @@ sat idle past the window.`,
 	cmd.Flags().BoolVar(&flags.dryRun, "dry-run", false, "Report data that would be pruned without deleting")
 	cmd.Flags().DurationVar(&flags.olderThan, "older-than", 0, "Prune runs older than this duration")
 	cmd.Flags().IntVar(&flags.keepLast, "keep-last", -1, "Keep the newest N runs per post mode")
+	cmd.Flags().StringVar(&flags.pr, "pr", "", "Prune every run of this pull request (its URL), whatever its age")
 	return cmd
+}
+
+// prKeyFromURL returns the ledger key of the pull or merge request at raw.
+func prKeyFromURL(raw string) (string, error) {
+	ref, _, err := prref.ParsePullURL(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("--pr: %w", err)
+	}
+	key, err := statepaths.PRKey(ref.Host, ref.Owner, ref.Repo, ref.Number)
+	if err != nil {
+		return "", fmt.Errorf("--pr: %w", err)
+	}
+	return key, nil
 }
 
 func newPurgeCommand(opts *root.Options) *cobra.Command {
