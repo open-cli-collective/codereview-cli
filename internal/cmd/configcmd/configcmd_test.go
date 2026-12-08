@@ -1957,8 +1957,8 @@ func TestConfigRetentionSetMaxAgeReplacesMaxAgeDays(t *testing.T) {
 	if saved.Data.Retention.MaxAge != "8h" || saved.Data.Retention.MaxAgeDays != nil {
 		t.Fatalf("retention = %#v, want max_age 8h and no max_age_days", saved.Data.Retention)
 	}
-	if age, forever := saved.Data.Retention.MaxAgeValue(); age != 8*time.Hour || forever {
-		t.Fatalf("MaxAgeValue = %s forever=%t, want 8h", age, forever)
+	if age, forever, err := saved.Data.Retention.MaxAgeValue(); err != nil || age != 8*time.Hour || forever {
+		t.Fatalf("MaxAgeValue = %s forever=%t err=%v, want 8h", age, forever, err)
 	}
 	// #nosec G304 -- test path is controlled by t.TempDir via saveTestConfig.
 	raw, err := os.ReadFile(path)

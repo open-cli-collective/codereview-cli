@@ -34,6 +34,10 @@ const (
 	// artifact directory may not exist yet. It is also the shortest orphan
 	// grace a short retention window can impose.
 	ActivityGrace = time.Hour
+	// LegacyActivityGrace replaces ActivityGrace for an unfinished run that
+	// never took its activity lock, which a cr version from before activity
+	// locks may still be running.
+	LegacyActivityGrace = 24 * time.Hour
 )
 
 // Store is the ledger behavior required by data lifecycle operations.
@@ -94,8 +98,12 @@ type Stats struct {
 	OldestStarted *time.Time
 	NewestStarted *time.Time
 	ArtifactBytes int64
-	OrphanCount   int
-	OrphanBytes   int64
+	// ArtifactBytes includes WorkspaceBytes. WorkspaceCount and WorkspaceBytes
+	// cover every git workspace under ws/, orphaned or not.
+	WorkspaceCount int
+	WorkspaceBytes int64
+	OrphanCount    int
+	OrphanBytes    int64
 }
 
 // PruneResult summarizes one prune operation. A dry run fills the same
@@ -136,7 +144,7 @@ type OrphanItem struct {
 }
 
 // Show returns current data lifecycle stats.
-func Show(ctx context.Context, opts Options) (Stats, error) {
+func Show(ctx context.Context, opts Options, retention RetentionPolicy) (Stats, error) {
 	if err := validateOptions(opts); err != nil {
 		return Stats{}, err
 	}
@@ -144,21 +152,25 @@ func Show(ctx context.Context, opts Options) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	orphanItems, err := orphanItems(opts.Layout, runs, opts.now().Add(-OrphanGrace))
+	// Count orphans with the grace a prune under the same retention uses.
+	graceCutoff := opts.now().Add(-orphanGraceFor(retention.normalized().liveWindow()))
+	orphanItems, err := orphanItems(opts.Layout, runs, graceCutoff)
 	if err != nil {
 		return Stats{}, err
 	}
-	workspaceOrphans, err := orphanWorkspaces(opts.Layout, opts.now().Add(-OrphanGrace))
+	workspaceCount, workspaceBytes, workspaceOrphans, err := workspaceUsage(opts.Layout, graceCutoff)
 	if err != nil {
 		return Stats{}, err
 	}
 	orphanItems = append(orphanItems, workspaceOrphans...)
 	stats := Stats{
-		DataRoot:      opts.Layout.DataRoot,
-		LedgerPath:    opts.Layout.LedgerDB(),
-		RunsRoot:      runsRoot(opts.Layout),
-		RunCount:      len(runs),
-		OutcomeCounts: make(map[ledger.Outcome]int),
+		DataRoot:       opts.Layout.DataRoot,
+		LedgerPath:     opts.Layout.LedgerDB(),
+		RunsRoot:       runsRoot(opts.Layout),
+		RunCount:       len(runs),
+		WorkspaceCount: workspaceCount,
+		WorkspaceBytes: workspaceBytes,
+		OutcomeCounts:  make(map[ledger.Outcome]int),
 	}
 	for _, run := range runs {
 		switch run.PostMode {
@@ -180,10 +192,6 @@ func Show(ctx context.Context, opts Options) (Stats, error) {
 		}
 	}
 	stats.ArtifactBytes, err = dirBytes(runsRoot(opts.Layout))
-	if err != nil {
-		return Stats{}, err
-	}
-	workspaceBytes, err := dirBytes(opts.Layout.WorkspacesRoot())
 	if err != nil {
 		return Stats{}, err
 	}
@@ -234,29 +242,17 @@ func PruneGuarded(ctx context.Context, opts Options, prune PruneOptions, warn fu
 // to wait for a pass already running to finish. It returns ErrPruneRunning
 // when that pass still holds the lock at the deadline.
 func AcquirePruneLock(ctx context.Context, layout statepaths.Layout, wait time.Duration) (*runlock.Lock, error) {
-	deadline := time.Now().Add(wait)
-	for {
-		lock, err := runlock.Acquire(layout.PruneLock())
-		if err == nil {
-			return lock, nil
-		}
-		if !errors.Is(err, runlock.ErrHeld) {
-			return nil, err
-		}
-		if !time.Now().Before(deadline) {
-			return nil, ErrPruneRunning
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
+	lock, err := acquireWithin(ctx, func() (*runlock.Lock, error) { return runlock.Acquire(layout.PruneLock()) }, wait)
+	if errors.Is(err, runlock.ErrHeld) {
+		return nil, ErrPruneRunning
 	}
+	return lock, err
 }
 
 // Prune removes local run data past the selected window. Each selected run is
 // claimed first: a run whose activity or resume-key lock another process holds,
-// or that has no outcome and wrote artifacts within ActivityGrace, is in
+// or that has no outcome and wrote artifacts within ActivityGrace
+// (LegacyActivityGrace for a run that never took its activity lock), is in
 // progress and is reported in SkippedRuns instead. Claimed rows are deleted
 // before their artifacts, so a failed removal leaves an orphan the next pass
 // sweeps. Prune also removes ledger rows whose artifact directory is gone,
@@ -443,6 +439,13 @@ func (p RetentionPolicy) normalized() RetentionPolicy {
 		}
 	}
 	return p
+}
+
+// liveWindow returns the live retention window, and false when live runs are
+// kept forever.
+func (p RetentionPolicy) liveWindow() (time.Duration, bool) {
+	age, forever := p.retentionFor(ledger.PostModeLive)
+	return age, !forever
 }
 
 func (p RetentionPolicy) retentionFor(mode ledger.PostMode) (time.Duration, bool) {

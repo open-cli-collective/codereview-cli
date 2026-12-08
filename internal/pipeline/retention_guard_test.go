@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
+	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/gittest"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -53,10 +54,7 @@ func TestTryPruneRetentionSkipsOnlyRunsInProgress(t *testing.T) {
 		t.Fatalf("AcquireShared: %v", err)
 	}
 	defer func() { _ = others.Release() }()
-	held, err := datalifecycle.HoldRun(ctx, layout, running.RunID)
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
+	held := datalifecycle.HoldRun(ctx, layout, running.RunID, func(warning string) { t.Fatalf("HoldRun: %s", warning) })
 	if err := tryPruneRetention(ctx, opts); err != nil {
 		t.Fatalf("tryPruneRetention: %v", err)
 	}
@@ -66,9 +64,7 @@ func TestTryPruneRetentionSkipsOnlyRunsInProgress(t *testing.T) {
 	if _, err := store.GetRun(ctx, running.RunID); err != nil {
 		t.Fatalf("run in progress pruned: %v", err)
 	}
-	if err := held.Release(); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	held()
 
 	if err := tryPruneRetention(ctx, opts); err != nil {
 		t.Fatalf("tryPruneRetention after release: %v", err)
@@ -181,5 +177,56 @@ func TestExecuteHoldsRunActivityLockForRunDuration(t *testing.T) {
 	}
 	if err := released.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
+	}
+}
+
+// pruneAfterFirstLookup deletes runID right after the first head-scope lookup,
+// as a prune in another process would if it claimed the run before the
+// pipeline took its activity lock.
+type pruneAfterFirstLookup struct {
+	*ledger.Store
+	runID  string
+	pruned bool
+}
+
+func (s *pruneAfterFirstLookup) ListRunsForHeadScope(ctx context.Context, params ledger.ListRunsForHeadScopeParams) ([]ledger.Run, error) {
+	runs, err := s.Store.ListRunsForHeadScope(ctx, params)
+	if err == nil && !s.pruned {
+		s.pruned = true
+		if deleteErr := s.DeleteRun(ctx, s.runID); deleteErr != nil {
+			return nil, deleteErr
+		}
+	}
+	return runs, err
+}
+
+// A dry run chosen for resume but pruned before the pipeline held its lock is
+// not resumed: the pipeline looks again under the lock and starts fresh.
+func TestDryRunStartsFreshWhenResumedRunIsPrunedBeforeItsLock(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+	provider.diff = gitprovider.UnifiedDiff{}
+	layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
+	resume := allocateDryRunForProvider(t, store, layout, provider, req, "run-pruned", fixedNow().Add(-time.Minute))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         &llm.FakeAdapter{NameValue: "fake-llm"},
+		Store:           &pruneAfterFirstLookup{Store: store, runID: resume.RunID},
+		Layout:          layout,
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-fresh" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if result.Run.RunID != "run-fresh" {
+		t.Fatalf("result run = %q, want a fresh run after the resumed one was pruned", result.Run.RunID)
 	}
 }

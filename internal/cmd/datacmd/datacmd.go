@@ -54,7 +54,10 @@ func newShowCommand(opts *root.Options) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			stats, err := datalifecycle.Show(cmd.Context(), datalifecycle.Options{Layout: layout, Store: store})
+			// Orphans are counted with the grace the configured retention
+			// gives prune. Show still works when the config cannot be loaded.
+			retention, _ := configuredRetention(opts, true)
+			stats, err := datalifecycle.Show(cmd.Context(), datalifecycle.Options{Layout: layout, Store: store}, retention)
 			if err != nil {
 				return err
 			}
@@ -250,7 +253,7 @@ func configuredRetention(opts *root.Options, explicitSelector bool) (datalifecyc
 	if err != nil {
 		return datalifecycle.RetentionPolicy{}, err
 	}
-	return appruntime.RetentionPolicyFromConfig(cfg.Data.Retention), nil
+	return appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
 }
 
 // acquirePruneLock serializes this prune with any other. A missing data root

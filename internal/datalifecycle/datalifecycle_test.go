@@ -305,7 +305,7 @@ func TestShowSummarizesRunsAndOrphans(t *testing.T) {
 	backdate(t, orphan.ArtifactPath, now.Add(-2*OrphanGrace))
 	store := &fakeStore{runs: []ledger.Run{dry, live}}
 
-	stats, err := Show(context.Background(), Options{Layout: layout, Store: store, Now: testNow})
+	stats, err := Show(context.Background(), Options{Layout: layout, Store: store, Now: testNow}, RetentionPolicy{})
 	if err != nil {
 		t.Fatalf("Show: %v", err)
 	}

@@ -49,23 +49,27 @@ func ParseRetentionMaxAge(raw string) (time.Duration, error) {
 // maxRetentionDays keeps day counts inside time.Duration's range.
 const maxRetentionDays = int64(time.Duration(1<<63-1) / (24 * time.Hour))
 
-// MaxAgeValue returns the effective retention window. keepForever reports an
-// explicit zero, which keeps live run data indefinitely. It assumes the config
-// passed ValidateRetention; an unparseable max_age yields the default window.
-func (r RetentionConfig) MaxAgeValue() (maxAge time.Duration, keepForever bool) {
+// MaxAgeValue returns the effective retention window, from max_age or
+// max_age_days, with the default when neither is set. keepForever reports an
+// explicit zero, which keeps live run data indefinitely. A value that does not
+// parse is an error rather than a fallback to some other window.
+func (r RetentionConfig) MaxAgeValue() (maxAge time.Duration, keepForever bool, err error) {
 	r = r.normalized()
 	if r.MaxAge != "" {
 		age, err := ParseRetentionMaxAge(r.MaxAge)
 		if err != nil {
-			return defaultRetentionMaxAgeDays * 24 * time.Hour, false
+			return 0, false, invalid("data.retention.max_age %v", err)
 		}
-		return age, age == 0
+		return age, age == 0, nil
 	}
 	days := r.MaxAgeDaysValue()
-	if days <= 0 {
-		return 0, true
+	if days < 0 {
+		return 0, false, invalid("data.retention.max_age_days %d is invalid", days)
 	}
-	return time.Duration(days) * 24 * time.Hour, false
+	if days == 0 {
+		return 0, true, nil
+	}
+	return time.Duration(days) * 24 * time.Hour, false, nil
 }
 
 // FormatRetentionMaxAge renders a window the way max_age accepts it: whole

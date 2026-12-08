@@ -3,9 +3,11 @@ package datalifecycle
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,11 +54,8 @@ func TestPruneSkipsRunWhoseActivityLockIsHeld(t *testing.T) {
 		t.Fatalf("AcquireShared: %v", err)
 	}
 	defer func() { _ = others.Release() }()
-	held, err := HoldRun(context.Background(), layout, running.RunID)
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
-	defer func() { _ = held.Release() }()
+	held := HoldRun(context.Background(), layout, running.RunID, func(warning string) { t.Fatalf("HoldRun: %s", warning) })
+	defer held()
 
 	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: testNow}, PruneOptions{})
 	if err != nil {
@@ -128,6 +127,9 @@ func TestPruneSkipsUnfinishedRunWithRecentArtifacts(t *testing.T) {
 	for _, path := range []string{crashedLog, filepath.Dir(crashedLog), crashed.ArtifactPath} {
 		backdate(t, path, now.Add(-2*ActivityGrace))
 	}
+	// The crashed run took its activity lock and exited without releasing
+	// the file.
+	HoldRun(context.Background(), layout, crashed.RunID, func(warning string) { t.Fatalf("HoldRun: %s", warning) })()
 	store := &fakeStore{runs: []ledger.Run{active, crashed}}
 
 	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: func() time.Time { return now }}, PruneOptions{
@@ -144,6 +146,50 @@ func TestPruneSkipsUnfinishedRunWithRecentArtifacts(t *testing.T) {
 	}
 }
 
+// An unfinished run that never took its activity lock may belong to an older
+// cr still working on it, so it counts as in progress until its artifacts
+// have been quiet for LegacyActivityGrace. Probing it leaves no lock file
+// behind, so the next pass still sees it as never locked.
+func TestPruneGivesNeverLockedUnfinishedRunsLegacyGrace(t *testing.T) {
+	layout := testLayout(t)
+	now := time.Now().UTC()
+	quietHours := func(id string, quiet time.Duration) ledger.Run {
+		run := testRun(layout, id, ledger.PostModeDryRun, now.Add(-30*time.Hour))
+		run.Outcome = nil
+		log := filepath.Join(run.ArtifactPath, "agent-logs", "reviewer.log")
+		writeFile(t, log, "working")
+		for _, path := range []string{log, filepath.Dir(log), run.ArtifactPath} {
+			backdate(t, path, now.Add(-quiet))
+		}
+		return run
+	}
+	older := quietHours("older-cr", 2*time.Hour)
+	abandoned := quietHours("abandoned", LegacyActivityGrace+time.Hour)
+	store := &fakeStore{runs: []ledger.Run{older, abandoned}}
+	opts := Options{Layout: layout, Store: store, Now: func() time.Time { return now }}
+	prune := PruneOptions{Retention: RetentionPolicy{LiveMaxAge: 8 * time.Hour}}
+
+	for pass := 1; pass <= 2; pass++ {
+		result, err := Prune(context.Background(), opts, prune)
+		if err != nil {
+			t.Fatalf("Prune pass %d: %v", pass, err)
+		}
+		if got := runItemIDs(result.SkippedRuns); !reflect.DeepEqual(got, []string{"older-cr"}) {
+			t.Fatalf("pass %d skipped runs = %#v, want older-cr", pass, got)
+		}
+		if pass == 1 && !reflect.DeepEqual(runItemIDs(result.DeletedRuns), []string{"abandoned"}) {
+			t.Fatalf("pass 1 deleted runs = %#v, want abandoned", runItemIDs(result.DeletedRuns))
+		}
+		path, err := layout.RunActivityLock(older.RunID)
+		if err != nil {
+			t.Fatalf("RunActivityLock: %v", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("pass %d left an activity lock file for the never-locked run: %v", pass, err)
+		}
+	}
+}
+
 func TestPruneRemovesRowsWhoseArtifactsAreGone(t *testing.T) {
 	layout := testLayout(t)
 	now := testNow()
@@ -155,11 +201,8 @@ func TestPruneRemovesRowsWhoseArtifactsAreGone(t *testing.T) {
 	unsafe.ArtifactPath = filepath.Join(t.TempDir(), "outside", "run-unsafe")
 	writeFile(t, filepath.Join(present.ArtifactPath, "rollup.md"), "present")
 	store := &fakeStore{runs: []ledger.Run{gone, young, present, running, unsafe}}
-	held, err := HoldRun(context.Background(), layout, running.RunID)
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
-	defer func() { _ = held.Release() }()
+	held := HoldRun(context.Background(), layout, running.RunID, func(warning string) { t.Fatalf("HoldRun: %s", warning) })
+	defer held()
 	opts := Options{Layout: layout, Store: store, Now: testNow}
 
 	dry, err := Prune(context.Background(), opts, PruneOptions{DryRun: true})
@@ -230,11 +273,8 @@ func TestPruneRemovesWorkspacesIdlePastWindow(t *testing.T) {
 	backdateWorkspace(t, recent, now.Add(-time.Hour))
 	backdateWorkspace(t, heldIdle, now.Add(-9*time.Hour))
 	store := &fakeStore{runs: []ledger.Run{kept, held}}
-	lock, err := HoldRun(context.Background(), layout, held.RunID)
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
-	defer func() { _ = lock.Release() }()
+	lock := HoldRun(context.Background(), layout, held.RunID, func(warning string) { t.Fatalf("HoldRun: %s", warning) })
+	defer lock()
 	keep := 1
 
 	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: testNow}, PruneOptions{
@@ -264,10 +304,7 @@ func TestPruneKeepsOrphanedWorkspaceOfHeldRun(t *testing.T) {
 	runDir := filepath.Join(layout.DataRoot, "runs", "github_owner_repo_1", "a", "b", "s", "run-starting")
 	workspace := writeWorkspace(t, layout.WorkspacesRoot(), "dddddddddddd", runDir)
 	store := &fakeStore{}
-	lock, err := HoldRun(context.Background(), layout, "starting")
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
+	lock := HoldRun(context.Background(), layout, "starting", func(warning string) { t.Fatalf("HoldRun: %s", warning) })
 	opts := Options{Layout: layout, Store: store, Now: testNow}
 
 	if _, err := Prune(context.Background(), opts, PruneOptions{}); err != nil {
@@ -276,9 +313,7 @@ func TestPruneKeepsOrphanedWorkspaceOfHeldRun(t *testing.T) {
 	if _, err := os.Stat(workspace); err != nil {
 		t.Fatalf("workspace of a held run removed: %v", err)
 	}
-	if err := lock.Release(); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	lock()
 	result, err := Prune(context.Background(), opts, PruneOptions{})
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
@@ -294,10 +329,7 @@ func TestPruneKeepsOrphanArtifactsOfHeldRun(t *testing.T) {
 	writeFile(t, filepath.Join(orphan.ArtifactPath, "rollup.md"), "orphan")
 	backdate(t, orphan.ArtifactPath, testNow().Add(-2*OrphanGrace))
 	store := &fakeStore{}
-	lock, err := HoldRun(context.Background(), layout, "abc")
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
+	lock := HoldRun(context.Background(), layout, "abc", func(warning string) { t.Fatalf("HoldRun: %s", warning) })
 	opts := Options{Layout: layout, Store: store, Now: testNow}
 
 	result, err := Prune(context.Background(), opts, PruneOptions{})
@@ -307,9 +339,7 @@ func TestPruneKeepsOrphanArtifactsOfHeldRun(t *testing.T) {
 	if len(result.OrphansRemoved) != 0 {
 		t.Fatalf("orphans removed = %#v, want the held run's directory kept", result.OrphansRemoved)
 	}
-	if err := lock.Release(); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	lock()
 	result, err = Prune(context.Background(), opts, PruneOptions{})
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
@@ -455,9 +485,32 @@ func TestPruneDryRunCreatesNoLockFiles(t *testing.T) {
 }
 
 func TestHoldRunWithoutDataRootIsNoop(t *testing.T) {
-	lock, err := HoldRun(context.Background(), statepaths.Layout{}, "run")
-	if err != nil || lock != nil {
-		t.Fatalf("HoldRun without data root = %v, %v; want nil, nil", lock, err)
+	release := HoldRun(context.Background(), statepaths.Layout{}, "run", func(warning string) {
+		t.Fatalf("HoldRun without data root warned: %s", warning)
+	})
+	release()
+}
+
+// HoldRun fails open: a lock a prune keeps holding past the wait is reported
+// through warn, and the run proceeds with a release that does nothing.
+func TestHoldRunWarnsWhenPruneKeepsTheLock(t *testing.T) {
+	layout := testLayout(t)
+	path, err := layout.RunActivityLock("claimed")
+	if err != nil {
+		t.Fatalf("RunActivityLock: %v", err)
+	}
+	prune, err := runlock.Acquire(path)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer func() { _ = prune.Release() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	var warnings []string
+	release := HoldRun(ctx, layout, "claimed", func(warning string) { warnings = append(warnings, warning) })
+	release()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "proceeding without the run activity lock") {
+		t.Fatalf("warnings = %#v, want one fail-open warning", warnings)
 	}
 }
 

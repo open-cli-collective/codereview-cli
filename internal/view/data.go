@@ -20,8 +20,12 @@ type DataShow struct {
 	OldestStarted *time.Time     `json:"oldest_started,omitempty"`
 	NewestStarted *time.Time     `json:"newest_started,omitempty"`
 	ArtifactBytes int64          `json:"artifact_bytes"`
-	OrphanCount   int            `json:"orphan_count"`
-	OrphanBytes   int64          `json:"orphan_bytes"`
+	// WorkspaceCount and WorkspaceBytes cover the git workspaces under ws/;
+	// ArtifactBytes includes WorkspaceBytes.
+	WorkspaceCount int   `json:"workspace_count"`
+	WorkspaceBytes int64 `json:"workspace_bytes"`
+	OrphanCount    int   `json:"orphan_count"`
+	OrphanBytes    int64 `json:"orphan_bytes"`
 }
 
 // DataPrune is the presentation model for `cr data prune`.
@@ -66,18 +70,20 @@ func NewDataShow(stats datalifecycle.Stats) DataShow {
 		outcomes[outcome.String()] = count
 	}
 	return DataShow{
-		DataRoot:      stats.DataRoot,
-		LedgerPath:    stats.LedgerPath,
-		RunsRoot:      stats.RunsRoot,
-		RunCount:      stats.RunCount,
-		LiveRuns:      stats.LiveRuns,
-		DryRunRuns:    stats.DryRunRuns,
-		OutcomeCounts: outcomes,
-		OldestStarted: stats.OldestStarted,
-		NewestStarted: stats.NewestStarted,
-		ArtifactBytes: stats.ArtifactBytes,
-		OrphanCount:   stats.OrphanCount,
-		OrphanBytes:   stats.OrphanBytes,
+		DataRoot:       stats.DataRoot,
+		LedgerPath:     stats.LedgerPath,
+		RunsRoot:       stats.RunsRoot,
+		RunCount:       stats.RunCount,
+		LiveRuns:       stats.LiveRuns,
+		DryRunRuns:     stats.DryRunRuns,
+		OutcomeCounts:  outcomes,
+		OldestStarted:  stats.OldestStarted,
+		NewestStarted:  stats.NewestStarted,
+		ArtifactBytes:  stats.ArtifactBytes,
+		WorkspaceCount: stats.WorkspaceCount,
+		WorkspaceBytes: stats.WorkspaceBytes,
+		OrphanCount:    stats.OrphanCount,
+		OrphanBytes:    stats.OrphanBytes,
 	}
 }
 
@@ -130,6 +136,12 @@ func RenderDataShowText(w io.Writer, result DataShow) error {
 		}
 	}
 	if err := writeKV(w, "Artifact bytes", fmt.Sprint(result.ArtifactBytes)); err != nil {
+		return err
+	}
+	if err := writeKV(w, "Workspaces", fmt.Sprint(result.WorkspaceCount)); err != nil {
+		return err
+	}
+	if err := writeKV(w, "Workspace bytes", fmt.Sprint(result.WorkspaceBytes)); err != nil {
 		return err
 	}
 	if err := writeKV(w, "Orphans", fmt.Sprint(result.OrphanCount)); err != nil {

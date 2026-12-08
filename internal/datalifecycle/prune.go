@@ -13,7 +13,6 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/runartifact"
-	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
@@ -49,12 +48,16 @@ func (p *pruner) window(mode ledger.PostMode) (time.Duration, bool) {
 	return age, !forever
 }
 
-// orphanGrace shortens OrphanGrace to a shorter retention window, but never
-// below ActivityGrace, which is how long a run may take to record what it owns.
 func (p *pruner) orphanGrace() time.Duration {
-	window, ok := p.window(ledger.PostModeLive)
+	return orphanGraceFor(p.window(ledger.PostModeLive))
+}
+
+// orphanGraceFor shortens OrphanGrace to a shorter live retention window, but
+// never below ActivityGrace, which is how long a run may take to record what
+// it owns. keep is false when live runs are kept forever.
+func orphanGraceFor(window time.Duration, keep bool) time.Duration {
 	switch {
-	case !ok || window >= OrphanGrace:
+	case !keep || window >= OrphanGrace:
 		return OrphanGrace
 	case window < ActivityGrace:
 		return ActivityGrace
@@ -231,25 +234,19 @@ func (p *pruner) sweepWorkspaces(remaining []ledger.Run) error {
 // claimWorkspace decides whether one workspace goes and, when it does,
 // returns the claim on its owning run that must be held while it is removed.
 func (p *pruner) claimWorkspace(path string, entry fs.DirEntry, graceCutoff time.Time, byDir map[string]ledger.Run) (*runClaim, bool, error) {
-	owner, err := runartifact.ReadWorkspaceOwner(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			return nil, false, infoErr
-		}
-		return &runClaim{}, !info.ModTime().After(graceCutoff), nil
-	}
+	state, err := readWorkspace(path, entry)
 	if err != nil {
 		return nil, false, err
 	}
-	runDir := filepath.Clean(owner.RunDir)
+	if !state.owned {
+		return &runClaim{}, state.orphaned(graceCutoff), nil
+	}
+	runDir := state.runDir
 	if p.removing[runDir] {
 		return &runClaim{}, true, nil
 	}
 	run, known := byDir[runDir]
-	if _, err := os.Stat(runDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, false, err
-	} else if err == nil {
+	if !state.orphaned(graceCutoff) {
 		mode := ledger.PostModeLive
 		if known {
 			mode = run.PostMode
@@ -324,86 +321,6 @@ func (p *pruner) warn(format string, args ...any) {
 	p.result.Warnings = append(p.result.Warnings, fmt.Sprintf(format, args...))
 }
 
-// runClaim holds a run's locks exclusively, so no process can start or
-// resume work on the run while prune removes its data.
-type runClaim struct {
-	activity     *runlock.Lock
-	activityPath string
-	key          *runlock.Lock
-}
-
-// claimRun claims run unless it is in progress, which busy reports: another
-// process holds its activity lock or (for a live run) its resume-key lock, or
-// it has no outcome and its artifacts changed within ActivityGrace. That last
-// check covers runs started by cr versions that took no activity lock; it
-// walks only a validated run artifact directory. probe only inspects: a lock
-// file that does not exist is not held, and is not created.
-func claimRun(layout statepaths.Layout, run ledger.Run, now time.Time, probe bool) (*runClaim, bool, error) {
-	claim, busy, err := claimRunID(layout, run.RunID, probe)
-	if err != nil || busy {
-		return nil, busy, err
-	}
-	if run.PostMode == ledger.PostModeLive {
-		if path, pathErr := layout.RunKeyLockFile(run.PRKey, run.SHA, run.BaseSHA, run.Profile, run.PostingIdentity); pathErr == nil && (!probe || !lockFileMissing(path)) {
-			lock, err := runlock.Acquire(path)
-			if errors.Is(err, runlock.ErrHeld) {
-				claim.release(false)
-				return nil, true, nil
-			}
-			if err != nil {
-				claim.release(false)
-				return nil, false, fmt.Errorf("%w: %w", ErrLockUnavailable, err)
-			}
-			claim.key = lock
-		}
-	}
-	if run.Outcome == nil && validateArtifactPath(layout, run.ArtifactPath) == nil && modifiedSince(run.ArtifactPath, now.Add(-ActivityGrace)) {
-		claim.release(false)
-		return nil, true, nil
-	}
-	return claim, false, nil
-}
-
-// claimRunID takes runID's activity lock exclusively. An ID that cannot name
-// a lock file was never locked by any run, so it yields an empty claim, as
-// does a probe of a lock file that does not exist.
-func claimRunID(layout statepaths.Layout, runID string, probe bool) (*runClaim, bool, error) {
-	path, err := layout.RunActivityLock(runID)
-	if err != nil || (probe && lockFileMissing(path)) {
-		return &runClaim{}, false, nil
-	}
-	lock, err := runlock.Acquire(path)
-	if errors.Is(err, runlock.ErrHeld) {
-		return nil, true, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: %w", ErrLockUnavailable, err)
-	}
-	return &runClaim{activity: lock, activityPath: path}, false, nil
-}
-
-func lockFileMissing(path string) bool {
-	_, err := os.Lstat(path)
-	return errors.Is(err, fs.ErrNotExist)
-}
-
-// release drops the claim. forget also removes the activity lock file, for a
-// run whose data is gone and that no process will lock again.
-func (c *runClaim) release(forget bool) {
-	if c == nil {
-		return
-	}
-	if c.key != nil {
-		_ = c.key.Release()
-	}
-	if c.activity != nil {
-		if forget {
-			_ = os.Remove(c.activityPath)
-		}
-		_ = c.activity.Release()
-	}
-}
-
 // modifiedSince reports whether anything under dir changed after cutoff. A
 // walk error other than a missing directory counts as recent, since it
 // leaves the question open.
@@ -459,46 +376,85 @@ func runIDFromDir(dir string) string {
 	return strings.TrimPrefix(filepath.Base(dir), "run-")
 }
 
-// orphanWorkspaces lists, without claiming anything, the workspaces whose
-// owning run directory is gone and the unowned ones older than graceCutoff.
-func orphanWorkspaces(layout statepaths.Layout, graceCutoff time.Time) ([]OrphanItem, error) {
+// workspaceState is what the workspace sweep and Show read about one
+// workspace directory before deciding anything.
+type workspaceState struct {
+	// owned is false when the workspace has no owner record.
+	owned bool
+	// runDir is the owning run's artifact directory, when owned.
+	runDir string
+	// runDirGone reports that the owning run's directory no longer exists.
+	runDirGone bool
+	// modTime is the workspace directory's own modification time.
+	modTime time.Time
+}
+
+// readWorkspace reads a workspace's owner record and whether its run
+// directory still exists. An owner record that exists but cannot be read is
+// an error: it proves nothing about ownership.
+func readWorkspace(path string, entry fs.DirEntry) (workspaceState, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return workspaceState{}, err
+	}
+	state := workspaceState{modTime: info.ModTime()}
+	owner, err := runartifact.ReadWorkspaceOwner(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return workspaceState{}, err
+	}
+	state.owned = true
+	state.runDir = filepath.Clean(owner.RunDir)
+	if _, err := os.Stat(state.runDir); errors.Is(err, fs.ErrNotExist) {
+		state.runDirGone = true
+	} else if err != nil {
+		return workspaceState{}, err
+	}
+	return state, nil
+}
+
+// orphaned reports whether no run can use the workspace any more: its run
+// directory is gone, or it has no owner record and is older than graceCutoff
+// (a run that stopped between creating it and recording its owner).
+func (w workspaceState) orphaned(graceCutoff time.Time) bool {
+	if w.owned {
+		return w.runDirGone
+	}
+	return !w.modTime.After(graceCutoff)
+}
+
+// workspaceUsage totals every workspace directory and lists, without claiming
+// anything, the orphaned ones. Unreadable owner records are left out of the
+// orphans, as the sweep keeps them.
+func workspaceUsage(layout statepaths.Layout, graceCutoff time.Time) (count int, bytes int64, orphans []OrphanItem, err error) {
 	root := layout.WorkspacesRoot()
 	if err := rejectSymlink(root); err != nil {
-		return nil, err
+		return 0, 0, nil, err
 	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return 0, 0, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return 0, 0, nil, err
 	}
-	var items []OrphanItem
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
-		owner, err := runartifact.ReadWorkspaceOwner(path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			info, infoErr := entry.Info()
-			if infoErr != nil || info.ModTime().After(graceCutoff) {
-				continue
-			}
-		case err != nil:
-			continue
-		default:
-			if _, statErr := os.Stat(filepath.Clean(owner.RunDir)); !errors.Is(statErr, fs.ErrNotExist) {
-				continue
-			}
-		}
-		bytes, err := dirBytes(path)
+		size, err := dirBytes(path)
 		if err != nil {
-			return nil, err
+			return 0, 0, nil, err
 		}
-		items = append(items, OrphanItem{Path: path, Bytes: bytes})
+		count++
+		bytes += size
+		if state, err := readWorkspace(path, entry); err == nil && state.orphaned(graceCutoff) {
+			orphans = append(orphans, OrphanItem{Path: path, Bytes: size})
+		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Path < items[j].Path })
-	return items, nil
+	sort.Slice(orphans, func(i, j int) bool { return orphans[i].Path < orphans[j].Path })
+	return count, bytes, orphans, nil
 }

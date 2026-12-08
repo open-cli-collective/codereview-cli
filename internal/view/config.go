@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
@@ -335,8 +336,9 @@ func RenderConfigPathJSON(w io.Writer, result ConfigPath) error {
 
 // ConfigRetention is the presentation model for `cr config retention`.
 // MaxAge is the effective window in max_age syntax ("8h", "90d", or "0" to
-// keep forever) whichever key set it; MaxAgeDays is present only when the
-// window came from max_age_days.
+// keep forever), whichever key set it. MaxAgeDays carries the same window
+// when it is a whole number of days (0 for keep forever) and is omitted
+// otherwise.
 type ConfigRetention struct {
 	MaxAge      string `json:"max_age"`
 	MaxAgeDays  *int   `json:"max_age_days,omitempty"`
@@ -349,13 +351,17 @@ func NewConfigRetention(retention config.RetentionConfig) ConfigRetention {
 	if enforcement == "" {
 		enforcement = config.DefaultRetentionConfig().Enforcement
 	}
-	maxAge, _ := retention.MaxAgeValue()
+	maxAge, _, err := retention.MaxAgeValue()
+	if err != nil {
+		// Loaded configs are validated; show an invalid value as written.
+		return ConfigRetention{MaxAge: strings.TrimSpace(retention.MaxAge), Enforcement: string(enforcement)}
+	}
 	result := ConfigRetention{
 		MaxAge:      config.FormatRetentionMaxAge(maxAge),
 		Enforcement: string(enforcement),
 	}
-	if strings.TrimSpace(retention.MaxAge) == "" {
-		days := retention.MaxAgeDaysValue()
+	if maxAge%(24*time.Hour) == 0 {
+		days := int(maxAge / (24 * time.Hour))
 		result.MaxAgeDays = &days
 	}
 	return result
@@ -372,14 +378,11 @@ func RenderConfigRetentionText(w io.Writer, result ConfigRetention) error {
 	return writeKV(w, "  Enforcement", result.Enforcement)
 }
 
-// writeRetentionMaxAge keeps the "Max age days" line for a days-based window
-// and prints "Max age" for one set with max_age.
+// writeRetentionMaxAge prints "Max age days" for a whole number of days, as
+// before max_age existed, and "Max age" for any other window.
 func writeRetentionMaxAge(w io.Writer, result ConfigRetention) error {
 	if result.MaxAgeDays != nil {
 		return writeKV(w, "  Max age days", fmt.Sprint(*result.MaxAgeDays))
-	}
-	if result.MaxAge == "0" {
-		return writeKV(w, "  Max age", "0 (keep forever)")
 	}
 	return writeKV(w, "  Max age", result.MaxAge)
 }

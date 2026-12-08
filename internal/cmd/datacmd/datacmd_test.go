@@ -640,11 +640,8 @@ func TestDataPruneRunsBesideActiveReviewsAndPurgeStillRefuses(t *testing.T) {
 		t.Fatalf("AcquireShared active-runs: %v", err)
 	}
 	defer func() { _ = active.Release() }()
-	running, err := datalifecycle.HoldRun(context.Background(), layout, "old-running")
-	if err != nil {
-		t.Fatalf("HoldRun: %v", err)
-	}
-	defer func() { _ = running.Release() }()
+	running := datalifecycle.HoldRun(context.Background(), layout, "old-running", func(warning string) { t.Fatalf("HoldRun: %s", warning) })
+	defer running()
 
 	var stdout, stderr bytes.Buffer
 	if err := runDataCommand(&stdout, &stderr, "data", "prune", "--older-than", "24h", "--json"); err != nil {

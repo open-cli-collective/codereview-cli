@@ -378,6 +378,10 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 			}
 		}
 	}
+	retention, err := appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
+	if err != nil {
+		return cmderr.Config(err)
+	}
 	keepWorkbench := cfg.Data.KeepWorkbench
 	if cmd.Flags().Changed("keep-workbench") {
 		keepWorkbench = flags.keepWorkbench
@@ -402,7 +406,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		IdentityShadowConfigPath:          flags.identityShadowConfigPath,
 		JudgeConfigPath:                   flags.judgeConfigPath,
 		CheckAgentSourceFreshness:         true,
-		Retention:                         appruntime.RetentionPolicyFromConfig(cfg.Data.Retention),
+		Retention:                         retention,
 		RetentionManualOnly:               cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
 		KeepWorkbench:                     keepWorkbench,
 	}

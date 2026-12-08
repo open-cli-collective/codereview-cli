@@ -137,6 +137,10 @@ func (e inProcessExecutor) Execute(ctx context.Context, req reviewExecutionReque
 		return inProcessReviewFailure(exitcode.Usage(err), &stderr)
 	}
 
+	retention, err := appruntime.RetentionPolicyFromConfig(e.cfg.Data.Retention)
+	if err != nil {
+		return inProcessReviewFailure(exitcode.Usage(err), &stderr)
+	}
 	open := e.open
 	if open == nil {
 		open = app.Open
@@ -156,7 +160,7 @@ func (e inProcessExecutor) Execute(ctx context.Context, req reviewExecutionReque
 		PRRef:               ref,
 		MaxAgents:           req.Candidate.MaxAgents,
 		MaxConcurrency:      req.Candidate.MaxConcurrency,
-		Retention:           appruntime.RetentionPolicyFromConfig(e.cfg.Data.Retention),
+		Retention:           retention,
 		RetentionManualOnly: e.cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
 		KeepWorkbench:       e.cfg.Data.KeepWorkbench,
 	})

@@ -74,11 +74,23 @@ func TestRetentionMaxAgeValue(t *testing.T) {
 		{name: "zero duration keeps forever", retention: RetentionConfig{MaxAge: "0"}, wantForever: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			age, forever := tt.retention.MaxAgeValue()
+			age, forever, err := tt.retention.MaxAgeValue()
+			if err != nil {
+				t.Fatalf("MaxAgeValue: %v", err)
+			}
 			if age != tt.wantAge || forever != tt.wantForever {
 				t.Fatalf("MaxAgeValue = %s forever=%t, want %s forever=%t", age, forever, tt.wantAge, tt.wantForever)
 			}
 		})
+	}
+}
+
+// An unparseable window is an error, never a silent fallback to the default.
+func TestRetentionMaxAgeValueRejectsInvalidValues(t *testing.T) {
+	for _, retention := range []RetentionConfig{{MaxAge: "8x"}, {MaxAge: "30m"}, {MaxAge: "-1h"}, {MaxAgeDays: intPtr(-1)}} {
+		if age, forever, err := retention.MaxAgeValue(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("MaxAgeValue(%#v) = %s forever=%t err=%v, want ErrInvalid", retention, age, forever, err)
+		}
 	}
 }
 

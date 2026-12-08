@@ -11,15 +11,20 @@ import (
 )
 
 // RetentionPolicyFromConfig maps config retention settings to runtime policy.
-func RetentionPolicyFromConfig(retention config.RetentionConfig) datalifecycle.RetentionPolicy {
+// An invalid window is an error, so retention never runs with a window other
+// than the one configured.
+func RetentionPolicyFromConfig(retention config.RetentionConfig) (datalifecycle.RetentionPolicy, error) {
 	if strings.TrimSpace(retention.MaxAge) == "" && retention.MaxAgeDays == nil {
-		return datalifecycle.RetentionPolicy{}
+		return datalifecycle.RetentionPolicy{}, nil
 	}
-	maxAge, keepForever := retention.MaxAgeValue()
+	maxAge, keepForever, err := retention.MaxAgeValue()
+	if err != nil {
+		return datalifecycle.RetentionPolicy{}, err
+	}
 	if keepForever {
-		return datalifecycle.RetentionPolicy{LiveForever: true}
+		return datalifecycle.RetentionPolicy{LiveForever: true}, nil
 	}
-	return datalifecycle.RetentionPolicy{LiveMaxAge: maxAge}
+	return datalifecycle.RetentionPolicy{LiveMaxAge: maxAge}, nil
 }
 
 // ResolveRepoRoot returns the current invocation worktree root or

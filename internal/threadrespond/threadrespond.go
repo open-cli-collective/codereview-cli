@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -75,7 +76,10 @@ type Options struct {
 	// run's duration. Defaults to runlock.AcquireShared.
 	AcquireShared AcquireFunc
 	TaskProgress  llmlifecycle.Progress
-	Now           func() time.Time
+	// Warnings receives non-fatal warnings, such as running without the run
+	// activity lock. Nil discards them.
+	Warnings io.Writer
+	Now      func() time.Time
 
 	NewRunID       func() string
 	NewActionID    func(reviewplan.ActionKind) (string, error)
@@ -161,13 +165,11 @@ func fresh(ctx context.Context, opts Options, req Request) (res Result, err erro
 	eligible := threadcontext.PendingCRAuthoredFindingThreads(threads)
 
 	mode := postMode(req)
-	run, artifacts, err := allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+	run, artifacts, release, err := allocateOrResumeHeldRun(ctx, opts, req, pr, prKey, mode)
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
-	if release := holdRun(ctx, opts, run.RunID); release != nil {
-		defer release()
-	}
+	defer release()
 	if err := ensureArtifactDirs(artifacts); err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
@@ -286,9 +288,7 @@ func retry(ctx context.Context, opts Options, req Request) (Result, error) {
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, ExitCode: exitFailed}, err
 	}
-	if release := holdRun(ctx, opts, run.RunID); release != nil {
-		defer release()
-	}
+	defer datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)()
 	result := Result{Run: run, PR: pr, PRKey: prKey, Artifacts: runartifact.FromDir(run.ArtifactPath), ExitCode: exitOK}
 	if err := validateRetryRun(req, pr, prKey, run); err != nil {
 		result.ExitCode = exitFailed
@@ -687,15 +687,35 @@ func effectiveCaps(caps gitprovider.ProviderCaps, req Request) reviewplan.Provid
 	}
 }
 
-// holdRun takes the run's activity lock so retention treats the response run
-// as in progress, and returns its release. Like the active-runs lock it fails
-// open: without the lock the run proceeds unguarded.
-func holdRun(ctx context.Context, opts Options, runID string) func() {
-	held, err := datalifecycle.HoldRun(ctx, opts.Layout, runID)
-	if err != nil || held == nil {
-		return nil
+// allocateOrResumeHeldRun returns the run to respond in with its activity
+// lock held, so retention treats it as in progress until release. A prune may
+// delete a run chosen for resume up to the moment the lock is held, so a
+// resumed run is read again under the lock and replaced by a fresh one if it
+// is gone.
+func allocateOrResumeHeldRun(ctx context.Context, opts Options, req Request, pr gitprovider.PR, prKey string, mode ledger.PostMode) (ledger.Run, runartifact.Paths, func(), error) {
+	run, artifacts, err := allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+	if err != nil {
+		return run, artifacts, func() {}, err
 	}
-	return func() { _ = held.Release() }
+	release := datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)
+	if _, err := opts.Store.GetRun(ctx, run.RunID); errors.Is(err, ledger.ErrNotFound) {
+		release()
+		run, artifacts, err = allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+		if err != nil {
+			return run, artifacts, func() {}, err
+		}
+		release = datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)
+	} else if err != nil {
+		release()
+		return run, artifacts, func() {}, err
+	}
+	return run, artifacts, release, nil
+}
+
+func (opts Options) warn(warning string) {
+	if opts.Warnings != nil {
+		_, _ = fmt.Fprintln(opts.Warnings, warning)
+	}
 }
 
 func lockPath(layout statepaths.Layout, req Request, pr gitprovider.PR) (string, error) {

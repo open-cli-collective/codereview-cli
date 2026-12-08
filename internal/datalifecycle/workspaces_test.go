@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/runartifact"
@@ -121,7 +122,7 @@ func TestShowCountsWorkspaceBytesAndOrphans(t *testing.T) {
 		t.Fatalf("dirBytes: %v", err)
 	}
 
-	stats, err := Show(context.Background(), Options{Layout: layout, Store: &fakeStore{runs: []ledger.Run{live}}, Now: testNow})
+	stats, err := Show(context.Background(), Options{Layout: layout, Store: &fakeStore{runs: []ledger.Run{live}}, Now: testNow}, RetentionPolicy{})
 	if err != nil {
 		t.Fatalf("Show: %v", err)
 	}
@@ -130,6 +131,50 @@ func TestShowCountsWorkspaceBytesAndOrphans(t *testing.T) {
 	}
 	if want := 5 + ownedBytes + orphanBytes; stats.ArtifactBytes != want {
 		t.Fatalf("ArtifactBytes = %d, want run artifacts plus workspaces = %d", stats.ArtifactBytes, want)
+	}
+	if stats.WorkspaceCount != 2 || stats.WorkspaceBytes != ownedBytes+orphanBytes {
+		t.Fatalf("workspaces = %d (%d bytes), want 2 (%d bytes)", stats.WorkspaceCount, stats.WorkspaceBytes, ownedBytes+orphanBytes)
+	}
+}
+
+// Show and a dry-run prune share one rule for orphaned workspaces and, under
+// the same retention, one orphan grace: an unowned workspace older than an
+// 8h window but younger than OrphanGrace is an orphan to both.
+func TestShowAndDryRunPruneAgreeOnOrphanWorkspaces(t *testing.T) {
+	layout := testLayout(t)
+	live := testRun(layout, "live", ledger.PostModeLive, testNow())
+	writeFile(t, filepath.Join(live.ArtifactPath, "rollup.md"), "x")
+	root := layout.WorkspacesRoot()
+	writeWorkspace(t, root, "aaaaaaaaaaaa", live.ArtifactPath)
+	backdateWorkspace(t, writeWorkspace(t, root, "bbbbbbbbbbbb", live.ArtifactPath), testNow().Add(-time.Minute))
+	gone := writeWorkspace(t, root, "cccccccccccc", filepath.Join(layout.DataRoot, "runs", "gone"))
+	unownedOld := filepath.Join(root, "dddddddddddd")
+	writeFile(t, filepath.Join(unownedOld, "r", "main.go"), "package main\n")
+	backdate(t, unownedOld, testNow().Add(-10*time.Hour))
+	unownedNew := filepath.Join(root, "eeeeeeeeeeee")
+	writeFile(t, filepath.Join(unownedNew, "r", "main.go"), "package main\n")
+	backdate(t, unownedNew, testNow().Add(-30*time.Minute))
+	retention := RetentionPolicy{LiveMaxAge: 8 * time.Hour}
+	opts := Options{Layout: layout, Store: &fakeStore{runs: []ledger.Run{live}}, Now: testNow}
+
+	stats, err := Show(context.Background(), opts, retention)
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	result, err := Prune(context.Background(), opts, PruneOptions{DryRun: true, Retention: retention})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	var pruned []string
+	for _, item := range result.OrphansRemoved {
+		pruned = append(pruned, item.Path)
+	}
+	want := []string{gone, unownedOld}
+	if !reflect.DeepEqual(pruned, want) {
+		t.Fatalf("dry-run prune orphans = %#v, want %#v", pruned, want)
+	}
+	if stats.OrphanCount != len(want) {
+		t.Fatalf("Show orphans = %d, want %d (the dry-run prune's set)", stats.OrphanCount, len(want))
 	}
 }
 

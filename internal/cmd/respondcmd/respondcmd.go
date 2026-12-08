@@ -98,6 +98,10 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 	if err := prref.MatchProvider(urlProvider, string(profile.Git.ProviderKind())); err != nil {
 		return exitcode.Usage(err)
 	}
+	retention, err := appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
+	if err != nil {
+		return cmderr.Config(err)
+	}
 	runtime, err := factory(ctx, app.OpenRequest{
 		Config:              cfg,
 		Profile:             profile,
@@ -109,7 +113,7 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 		Warnings:            opts.Stderr,
 		PRRef:               ref,
 		PRURL:               prArg,
-		Retention:           appruntime.RetentionPolicyFromConfig(cfg.Data.Retention),
+		Retention:           retention,
 		RetentionManualOnly: cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
 	})
 	if err != nil {

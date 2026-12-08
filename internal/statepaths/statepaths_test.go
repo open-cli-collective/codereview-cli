@@ -252,6 +252,15 @@ func TestRunPaths(t *testing.T) {
 	if lockFile != paths.LockFile {
 		t.Fatalf("LockFile() = %q, want Run().LockFile %q", lockFile, paths.LockFile)
 	}
+	// Retention finds a live run's lock from its ledger row, so the path from
+	// the row's fields must be the one the run itself holds.
+	keyLock, err := layout.RunKeyLockFile(prKey, spec.HeadSHA, spec.BaseSHA, spec.Profile, spec.PostingIdentity)
+	if err != nil {
+		t.Fatalf("RunKeyLockFile: %v", err)
+	}
+	if keyLock != lockFile {
+		t.Fatalf("RunKeyLockFile() = %q, want LockFile() %q", keyLock, lockFile)
+	}
 	if got := layout.HTTPCacheDir(); got != filepath.Join("cache", "http") {
 		t.Fatalf("HTTPCacheDir = %q", got)
 	}
@@ -665,6 +674,24 @@ func assertDir0700(t *testing.T, dir string) {
 	if runtime.GOOS != "windows" {
 		if perm := info.Mode().Perm(); perm != 0o700 {
 			t.Fatalf("%s mode = %o, want 0700", dir, perm)
+		}
+	}
+}
+
+func TestLockPathsRejectUnsafeSegments(t *testing.T) {
+	layout := NewLayout("data", "cache")
+	for _, runID := range []string{"", "  ", ".", "..", "a/b", `a\b`} {
+		if path, err := layout.RunActivityLock(runID); err == nil {
+			t.Errorf("RunActivityLock(%q) = %q, want error", runID, path)
+		}
+	}
+	if path, err := layout.RunActivityLock("run-1"); err != nil || path != filepath.Join("data", "locks", "runs", "run-1.lock") {
+		t.Errorf("RunActivityLock(run-1) = %q, %v", path, err)
+	}
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, prKey := range []string{"", "..", "a/b"} {
+		if path, err := layout.RunKeyLockFile(prKey, sha, sha, "default", "bot"); err == nil {
+			t.Errorf("RunKeyLockFile(%q) = %q, want error", prKey, path)
 		}
 	}
 }
