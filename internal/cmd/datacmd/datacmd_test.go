@@ -669,8 +669,6 @@ func TestDataPruneRunsBesideActiveReviewsAndPurgeStillRefuses(t *testing.T) {
 	}
 }
 
-// A second interactive prune waits for the one holding the prune lock and
-// gives up with a clear error rather than racing it.
 // A prune started while another holds the prune lock waits for it, then
 // prunes once the lock is released.
 func TestDataPruneWaitsForAnotherPruneThenRuns(t *testing.T) {
