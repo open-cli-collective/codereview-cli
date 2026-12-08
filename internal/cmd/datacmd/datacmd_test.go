@@ -671,18 +671,58 @@ func TestDataPruneRunsBesideActiveReviewsAndPurgeStillRefuses(t *testing.T) {
 
 // A second interactive prune waits for the one holding the prune lock and
 // gives up with a clear error rather than racing it.
+// A prune started while another holds the prune lock waits for it, then
+// prunes once the lock is released.
+func TestDataPruneWaitsForAnotherPruneThenRuns(t *testing.T) {
+	statedirtest.Hermetic(t)
+	layout := seedRun(t, "old-live", ledger.PostModeLive, time.Now().UTC().Add(-91*24*time.Hour))
+	held, err := runlock.Acquire(layout.PruneLock())
+	if err != nil {
+		t.Fatalf("Acquire prune lock: %v", err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = held.Release()
+		close(released)
+	}()
+	var stdout, stderr bytes.Buffer
+
+	err = runDataCommand(&stdout, &stderr, "data", "prune", "--json")
+	<-released
+	if err != nil {
+		t.Fatalf("data prune after the other prune finished: %v; stderr = %q", err, stderr.String())
+	}
+	var decoded view.DataPrune
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v; stdout = %q", err, stdout.String())
+	}
+	if got := dataPruneRunIDs(decoded.DeletedRuns); !equalStrings(got, []string{"old-live"}) {
+		t.Fatalf("deleted run IDs = %#v, want old-live", got)
+	}
+}
+
+// A prune that waited pruneLockWait for another prune gives up with a message
+// that says so, and deletes nothing.
 func TestDataPruneReportsAnotherPruneStillRunning(t *testing.T) {
 	statedirtest.Hermetic(t)
-	layout := seedRun(t, "old-live", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
+	defer func(wait time.Duration) { pruneLockWait = wait }(pruneLockWait)
+	pruneLockWait = 100 * time.Millisecond
+	layout := seedRun(t, "old-live", ledger.PostModeLive, time.Now().UTC().Add(-91*24*time.Hour))
 	held, err := runlock.Acquire(layout.PruneLock())
 	if err != nil {
 		t.Fatalf("Acquire prune lock: %v", err)
 	}
 	defer func() { _ = held.Release() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	_, err = acquirePruneLock(ctx, layout)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("acquirePruneLock while held: err = %v, want it to wait until the context ends", err)
+	var stdout, stderr bytes.Buffer
+
+	err = runDataCommand(&stdout, &stderr, "data", "prune", "--json")
+	if err == nil || !strings.Contains(err.Error(), "another prune was still running after 100ms; retry later") {
+		t.Fatalf("data prune while another prune runs: err = %v, want the still-running message", err)
+	}
+	store := openLedgerForTest(t, layout)
+	defer store.Close()
+	if _, err := store.GetRun(context.Background(), "old-live"); err != nil {
+		t.Fatalf("GetRun old-live after the refused prune: %v, want the run kept", err)
 	}
 }

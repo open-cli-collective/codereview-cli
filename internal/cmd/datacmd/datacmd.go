@@ -239,8 +239,9 @@ func (emptyLifecycleStore) DeleteRun(context.Context, string) error {
 }
 
 // pruneLockWait bounds how long an interactive prune waits for another prune,
-// usually the automatic pass at the start of a review, to finish.
-const pruneLockWait = 2 * time.Minute
+// usually the automatic pass at the start of a review, to finish. Tests
+// shorten it.
+var pruneLockWait = 2 * time.Minute
 
 // configuredRetention returns the data.retention policy. With an explicit
 // selector the window only bounds idle workspaces, so a config that cannot be
