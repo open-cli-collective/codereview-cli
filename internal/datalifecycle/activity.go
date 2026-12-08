@@ -53,11 +53,18 @@ func HoldRun(ctx context.Context, layout statepaths.Layout, runID string, warn f
 	return release
 }
 
+// Seams for tests of the lock-file races; production code never replaces
+// them.
+var (
+	acquireSharedLock = runlock.AcquireShared
+	removeLockFile    = os.Remove
+)
+
 // acquireCurrentShared takes path's lock shared, and reports it as held when
 // the file it locked is no longer the one at path: a prune unlinked it between
 // the open and the lock, and the next attempt opens the file now there.
 func acquireCurrentShared(path string) (*runlock.Lock, error) {
-	lock, err := runlock.AcquireShared(path)
+	lock, err := acquireSharedLock(path)
 	if err != nil {
 		return nil, err
 	}
@@ -185,10 +192,10 @@ func (c *runClaim) release(forget bool) {
 	}
 	remove := forget || c.neverLocked
 	if remove && runtime.GOOS != "windows" {
-		_ = os.Remove(c.activityPath)
+		_ = removeLockFile(c.activityPath)
 	}
 	_ = c.activity.Release()
 	if remove && runtime.GOOS == "windows" {
-		_ = os.Remove(c.activityPath)
+		_ = removeLockFile(c.activityPath)
 	}
 }
