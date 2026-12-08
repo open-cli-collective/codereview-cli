@@ -457,8 +457,11 @@ type DataConfig struct {
 	KeepWorkbench bool            `yaml:"keep_workbench,omitempty" json:"keep_workbench,omitempty"`
 }
 
-// RetentionConfig controls run-data lifecycle behavior.
+// RetentionConfig controls run-data lifecycle behavior. MaxAge and MaxAgeDays
+// are two spellings of one window; at most one may be set.
 type RetentionConfig struct {
+	// MaxAge is the retention window as a duration such as "8h" or "7d".
+	MaxAge      string               `yaml:"max_age,omitempty" json:"max_age,omitempty"`
 	MaxAgeDays  *int                 `yaml:"max_age_days,omitempty" json:"max_age_days"`
 	Enforcement RetentionEnforcement `yaml:"enforcement,omitempty" json:"enforcement"`
 }
@@ -1171,6 +1174,7 @@ func fileHasNoExplicitContent(cfg File) bool {
 		cfg.ReviewerEntities == nil &&
 		cfg.RepositoryProfiles == nil &&
 		cfg.Profiles == nil &&
+		cfg.Data.Retention.MaxAge == "" &&
 		cfg.Data.Retention.MaxAgeDays == nil &&
 		cfg.Data.Retention.Enforcement == "" &&
 		!cfg.Data.KeepWorkbench
@@ -2026,8 +2030,15 @@ func DefaultRetentionConfig() RetentionConfig {
 
 // ValidateRetention checks retention after applying omitted-field defaults.
 func ValidateRetention(retention RetentionConfig) error {
+	if strings.TrimSpace(retention.MaxAge) != "" && retention.MaxAgeDays != nil {
+		return invalid("data.retention.max_age and data.retention.max_age_days are mutually exclusive; set one")
+	}
 	retention = retention.normalized()
-	if retention.MaxAgeDaysValue() < 0 {
+	if retention.MaxAge != "" {
+		if _, err := ParseRetentionMaxAge(retention.MaxAge); err != nil {
+			return invalid("data.retention.max_age %q is invalid: %v", retention.MaxAge, err)
+		}
+	} else if retention.MaxAgeDaysValue() < 0 {
 		return invalid("data.retention.max_age_days %d is invalid", retention.MaxAgeDaysValue())
 	}
 	if !retention.Enforcement.Valid() {
@@ -2592,7 +2603,8 @@ func (p ReviewPolicy) normalized() ReviewPolicy {
 }
 
 func (r RetentionConfig) normalized() RetentionConfig {
-	if r.MaxAgeDays == nil {
+	r.MaxAge = strings.TrimSpace(r.MaxAge)
+	if r.MaxAgeDays == nil && r.MaxAge == "" {
 		maxAgeDays := defaultRetentionMaxAgeDays
 		r.MaxAgeDays = &maxAgeDays
 	}
@@ -2602,8 +2614,9 @@ func (r RetentionConfig) normalized() RetentionConfig {
 	return r
 }
 
-// MaxAgeDaysValue returns the configured max age, applying the default when
-// max_age_days was omitted. A configured zero still means keep forever.
+// MaxAgeDaysValue returns the configured max_age_days, applying the default
+// when it was omitted. A configured zero still means keep forever. It does not
+// reflect max_age; use MaxAgeValue for the effective window.
 func (r RetentionConfig) MaxAgeDaysValue() int {
 	if r.MaxAgeDays == nil {
 		return defaultRetentionMaxAgeDays

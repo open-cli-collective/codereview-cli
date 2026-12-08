@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -164,6 +165,9 @@ func fresh(ctx context.Context, opts Options, req Request) (res Result, err erro
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
+	if release := holdRun(ctx, opts, run.RunID); release != nil {
+		defer release()
+	}
 	if err := ensureArtifactDirs(artifacts); err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
@@ -281,6 +285,9 @@ func retry(ctx context.Context, opts Options, req Request) (Result, error) {
 	run, err := opts.Store.GetRun(ctx, strings.TrimSpace(req.RetryRunID))
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, ExitCode: exitFailed}, err
+	}
+	if release := holdRun(ctx, opts, run.RunID); release != nil {
+		defer release()
 	}
 	result := Result{Run: run, PR: pr, PRKey: prKey, Artifacts: runartifact.FromDir(run.ArtifactPath), ExitCode: exitOK}
 	if err := validateRetryRun(req, pr, prKey, run); err != nil {
@@ -678,6 +685,17 @@ func effectiveCaps(caps gitprovider.ProviderCaps, req Request) reviewplan.Provid
 		NativeFileLevelComments: caps.NativeFileLevelComments,
 		ThreadResolution:        caps.ThreadResolution && !req.NoResolveThreads,
 	}
+}
+
+// holdRun takes the run's activity lock so retention treats the response run
+// as in progress, and returns its release. Like the active-runs lock it fails
+// open: without the lock the run proceeds unguarded.
+func holdRun(ctx context.Context, opts Options, runID string) func() {
+	held, err := datalifecycle.HoldRun(ctx, opts.Layout, runID)
+	if err != nil || held == nil {
+		return nil
+	}
+	return func() { _ = held.Release() }
 }
 
 func lockPath(layout statepaths.Layout, req Request, pr gitprovider.PR) (string, error) {

@@ -676,6 +676,14 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 	if !mode.live && strings.TrimSpace(runID) == "" {
 		runID = opts.newRunID()
 	}
+	// Hold the run's activity lock until the run returns, so retention in any
+	// process treats this run as in progress. Fail-open like the active-runs
+	// lock above.
+	if held, holdErr := datalifecycle.HoldRun(ctx, opts.Layout, runID); holdErr != nil {
+		opts.emitWarning(fmt.Sprintf("proceeding without the run activity lock (a concurrent prune may remove this run): %v", holdErr))
+	} else if held != nil {
+		defer func() { _ = held.Release() }()
+	}
 	if sameIdentity(reviewCtx.pr.Author, req.PostingIdentity) && req.Profile.ReviewerCredentials != nil && !req.AllowSelfReview {
 		return Result{}, fmt.Errorf("pipeline: reviewer credentials resolve to PR author %q; pass --allow-self-review to continue", req.PostingIdentity.Login)
 	}

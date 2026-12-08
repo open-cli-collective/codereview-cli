@@ -252,6 +252,27 @@ results along with the rest of the run. If a user deletes retained state, a
 future review may need to spend time and tokens recreating it; that is the
 expected tradeoff for user-controlled local data retention.
 
+The retention window is `data.retention.max_age` (a duration) or
+`max_age_days`. It is applied at the start of each review
+and by `cr data prune`, and covers ledger rows, run artifact directories,
+repository clones under `ws/`, and per-run lock files. Pruning never waits for
+other reviews to finish; it skips each run in progress instead:
+
+- Every review and response run holds its run activity lock
+  (`locks/runs/<run-id>.lock`) shared for its duration. Prune takes it
+  exclusively, together with a live run's resume-key lock, before deleting the
+  run, so a run is either in progress (and skipped) or claimed (and no process
+  can resume it while its data goes).
+- A run with no outcome whose artifacts changed within the last hour counts as
+  in progress even without a lock, which covers runs started by cr versions
+  that predate the activity lock.
+- A repository clone is removed once its run is gone, or once it has sat idle
+  past the window and its run is not in progress.
+- A ledger row older than an hour whose artifact directory is gone is removed.
+- The prune lock (`locks/prune.lock`) keeps two prunes from racing. The
+  data-root active-runs lock is still held shared by every run; only
+  `cr data purge` requires it exclusively.
+
 Caller-owned no-run task artifacts must live under the configured data root or
 an explicit caller artifact root. If no run is eventually allocated for that
 artifact root, the directory is treated as orphaned local data and must be safe

@@ -26,6 +26,20 @@ func TestRetentionPolicyFromConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("max_age maps to its duration", func(t *testing.T) {
+		got := RetentionPolicyFromConfig(config.RetentionConfig{MaxAge: "8h"})
+		if got.LiveForever || got.LiveMaxAge != 8*time.Hour || got.DryRunMaxAge != 0 {
+			t.Fatalf("retention policy = %#v, want 8-hour live retention", got)
+		}
+	})
+
+	t.Run("zero max_age keeps live runs forever", func(t *testing.T) {
+		got := RetentionPolicyFromConfig(config.RetentionConfig{MaxAge: "0"})
+		if !got.LiveForever || got.LiveMaxAge != 0 {
+			t.Fatalf("retention policy = %#v, want live forever", got)
+		}
+	})
+
 	t.Run("positive max age maps to day duration", func(t *testing.T) {
 		maxAgeDays := 30
 		got := RetentionPolicyFromConfig(config.RetentionConfig{MaxAgeDays: &maxAgeDays})

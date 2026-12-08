@@ -258,7 +258,7 @@ func RenderConfigText(w io.Writer, show ConfigShow) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(show.Data.Retention.MaxAgeDaysValue())); err != nil {
+	if err := writeRetentionMaxAge(w, NewConfigRetention(show.Data.Retention)); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", string(show.Data.Retention.Enforcement))
@@ -334,8 +334,12 @@ func RenderConfigPathJSON(w io.Writer, result ConfigPath) error {
 }
 
 // ConfigRetention is the presentation model for `cr config retention`.
+// MaxAge is the effective window in max_age syntax ("8h", "90d", or "0" to
+// keep forever) whichever key set it; MaxAgeDays is present only when the
+// window came from max_age_days.
 type ConfigRetention struct {
-	MaxAgeDays  int    `json:"max_age_days"`
+	MaxAge      string `json:"max_age"`
+	MaxAgeDays  *int   `json:"max_age_days,omitempty"`
 	Enforcement string `json:"enforcement"`
 }
 
@@ -345,10 +349,16 @@ func NewConfigRetention(retention config.RetentionConfig) ConfigRetention {
 	if enforcement == "" {
 		enforcement = config.DefaultRetentionConfig().Enforcement
 	}
-	return ConfigRetention{
-		MaxAgeDays:  retention.MaxAgeDaysValue(),
+	maxAge, _ := retention.MaxAgeValue()
+	result := ConfigRetention{
+		MaxAge:      config.FormatRetentionMaxAge(maxAge),
 		Enforcement: string(enforcement),
 	}
+	if strings.TrimSpace(retention.MaxAge) == "" {
+		days := retention.MaxAgeDaysValue()
+		result.MaxAgeDays = &days
+	}
+	return result
 }
 
 // RenderConfigRetentionText writes a stable human-readable retention summary.
@@ -356,10 +366,22 @@ func RenderConfigRetentionText(w io.Writer, result ConfigRetention) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(result.MaxAgeDays)); err != nil {
+	if err := writeRetentionMaxAge(w, result); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", result.Enforcement)
+}
+
+// writeRetentionMaxAge keeps the "Max age days" line for a days-based window
+// and prints "Max age" for one set with max_age.
+func writeRetentionMaxAge(w io.Writer, result ConfigRetention) error {
+	if result.MaxAgeDays != nil {
+		return writeKV(w, "  Max age days", fmt.Sprint(*result.MaxAgeDays))
+	}
+	if result.MaxAge == "0" {
+		return writeKV(w, "  Max age", "0 (keep forever)")
+	}
+	return writeKV(w, "  Max age", result.MaxAge)
 }
 
 // RenderConfigRetentionJSON writes the retention summary as indented JSON.

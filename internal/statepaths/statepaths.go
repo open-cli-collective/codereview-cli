@@ -170,8 +170,57 @@ func (l Layout) LockFile(spec LockSpec) (string, error) {
 	if _, err := ResumeScope(spec.Profile, spec.PostingIdentity); err != nil {
 		return "", err
 	}
-	keyHash := KeyHash(prKey, spec.HeadSHA, spec.BaseSHA, spec.Profile, spec.PostingIdentity)
-	return filepath.Join(l.DataRoot, "locks", prKey+"__"+spec.HeadSHA[:7]+"__"+keyHash+".lock"), nil
+	return l.resumeKeyLockFile(prKey, spec.HeadSHA, spec.BaseSHA, spec.Profile, spec.PostingIdentity), nil
+}
+
+// RunKeyLockFile returns the resume-key lock path for a run recorded in the
+// ledger, which stores the encoded PR key rather than its parts. It is the
+// path LockFile returns for the same PR, SHAs, profile and posting identity.
+func (l Layout) RunKeyLockFile(prKey, headSHA, baseSHA, profile, postingIdentity string) (string, error) {
+	if err := validatePathSegment("PR key", prKey); err != nil {
+		return "", err
+	}
+	if err := validateSHA("head SHA", headSHA); err != nil {
+		return "", err
+	}
+	if err := validateSHA("base SHA", baseSHA); err != nil {
+		return "", err
+	}
+	if _, err := ResumeScope(profile, postingIdentity); err != nil {
+		return "", err
+	}
+	return l.resumeKeyLockFile(prKey, headSHA, baseSHA, profile, postingIdentity), nil
+}
+
+func (l Layout) resumeKeyLockFile(prKey, headSHA, baseSHA, profile, postingIdentity string) string {
+	keyHash := KeyHash(prKey, headSHA, baseSHA, profile, postingIdentity)
+	return filepath.Join(l.LocksRoot(), prKey+"__"+headSHA[:7]+"__"+keyHash+".lock")
+}
+
+// LocksRoot returns the data-root directory holding advisory lock files.
+func (l Layout) LocksRoot() string {
+	return filepath.Join(l.DataRoot, "locks")
+}
+
+// RunActivityLocksRoot returns the directory holding per-run activity locks.
+func (l Layout) RunActivityLocksRoot() string {
+	return filepath.Join(l.LocksRoot(), "runs")
+}
+
+// RunActivityLock returns the advisory lock path a process holds shared for
+// as long as it works on runID. Retention takes it exclusively before deleting
+// the run, so a held lock marks the run as in progress.
+func (l Layout) RunActivityLock(runID string) (string, error) {
+	if err := validatePathSegment("run ID", runID); err != nil {
+		return "", err
+	}
+	return filepath.Join(l.RunActivityLocksRoot(), runID+".lock"), nil
+}
+
+// PruneLock returns the lock that serializes retention passes, so concurrent
+// prunes never race to remove the same tree.
+func (l Layout) PruneLock() string {
+	return filepath.Join(l.LocksRoot(), "prune.lock")
 }
 
 // WorkspacesDirName is the data-root child holding git workspaces.
@@ -188,7 +237,7 @@ func (l Layout) WorkspacesRoot() string {
 // serializes destructive retention against live runs: every review run holds
 // it shared for its duration, and pruning requires it exclusively.
 func (l Layout) ActiveRunsLock() string {
-	return filepath.Join(l.DataRoot, "locks", "active-runs.lock")
+	return filepath.Join(l.LocksRoot(), "active-runs.lock")
 }
 
 // SlicePatch returns the artifact path for an agent/file diff slice.
@@ -455,6 +504,16 @@ func validateSHA(name, value string) error {
 		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return fmt.Errorf("statepaths: %s must be full 40-character lowercase hex", name)
 		}
+	}
+	return nil
+}
+
+func validatePathSegment(name, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("statepaths: %s must not be empty", name)
+	}
+	if value == "." || value == ".." || strings.ContainsAny(value, `/\`) {
+		return fmt.Errorf("statepaths: %s %q is not a single path segment", name, value)
 	}
 	return nil
 }

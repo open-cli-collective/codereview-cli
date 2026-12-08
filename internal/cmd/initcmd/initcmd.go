@@ -3072,31 +3072,39 @@ func validateOptionalDecimalID(label string) func(string) error {
 	}
 }
 
-func validateRetentionMaxAgeDays(value string) error {
-	_, err := parseInteractiveRetentionMaxAgeDays(value)
+func validateRetentionMaxAge(value string) error {
+	_, _, err := parseInteractiveRetentionMaxAge(value)
 	return err
 }
 
-func validateInteractiveRetentionMaxAgeDaysField(value string) error {
+func validateInteractiveRetentionMaxAgeField(value string) error {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
-	return validateRetentionMaxAgeDays(value)
+	return validateRetentionMaxAge(value)
 }
 
-func parseInteractiveRetentionMaxAgeDays(value string) (int, error) {
+// parseInteractiveRetentionMaxAge reads the run-data age field: a whole number
+// of days, stored as max_age_days, or a duration such as 8h or 7d, stored as
+// max_age. Exactly one of the results is set.
+func parseInteractiveRetentionMaxAge(value string) (*int, string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
-		return 0, fmt.Errorf("maximum run-data age in days is required")
+		return nil, "", fmt.Errorf("maximum run-data age is required")
 	}
-	days, err := strconv.Atoi(trimmed)
-	if err != nil {
-		return 0, fmt.Errorf("maximum run-data age in days must be a whole number")
+	if days, err := strconv.Atoi(trimmed); err == nil {
+		if days < 0 {
+			return nil, "", fmt.Errorf("maximum run-data age must be non-negative")
+		}
+		return &days, "", nil
 	}
-	if days < 0 {
-		return 0, fmt.Errorf("maximum run-data age in days must be non-negative")
+	if strings.HasPrefix(trimmed, "-") {
+		return nil, "", fmt.Errorf("maximum run-data age must be non-negative")
 	}
-	return days, nil
+	if _, err := config.ParseRetentionMaxAge(trimmed); err != nil {
+		return nil, "", fmt.Errorf("maximum run-data age must be whole days (90) or a duration of at least %s (8h, 7d)", config.FormatRetentionMaxAge(config.MinRetentionMaxAge))
+	}
+	return nil, trimmed, nil
 }
 
 func validateInteractiveInitFlags(cmd *cobra.Command, flags initOptions) error {

@@ -319,7 +319,7 @@ func TestRenderConfigRetentionJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
 	}
-	if got.MaxAgeDays != 0 || got.Enforcement != "at_write" {
+	if got.MaxAgeDays == nil || *got.MaxAgeDays != 0 || got.MaxAge != "0" || got.Enforcement != "at_write" {
 		t.Fatalf("retention JSON = %#v, want keep forever at_write", got)
 	}
 }

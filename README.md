@@ -691,7 +691,9 @@ Supported values:
 | `llm.reviewer_model_tier` | `small`, `medium`, `large` |
 | `review_policy.major_event` | `comment`, `request_changes`. Sets the review event when the highest severity is major. Blocking findings always request changes, a major finding never approves, and the rollup model's proposed event cannot override either rule. Under `request_changes`, the rollup model may soften a major-only review to a comment. |
 | `review_policy.resolve_threads` | `auto`, `never` |
-| `data.retention.enforcement` | `at_write` applies review-time pruning before each `cr review`; `manual_only` disables review-time pruning and leaves `cr data prune` as the explicit maintenance path. Review-time pruning runs only when no other cr instance is mid-run (it requires the data-root active-runs lock exclusively) and is skipped, not queued, on contention. |
+| `data.retention.max_age` | How long local run data is kept, as a duration: `8h`, `90m`, `7d`. At least `1h`; `0` keeps live runs forever. Use it or `max_age_days`, not both. The window covers live runs, dry runs (whose default is 7 days, shortened to a shorter window), and repository clones under the data root's `ws/` that sit idle past it. |
+| `data.retention.max_age_days` | The same window in whole days. Defaults to 90 when neither key is set; `0` keeps live runs forever. |
+| `data.retention.enforcement` | `at_write` applies the window at the start of each `cr review`; `manual_only` disables that and leaves `cr data prune` as the explicit maintenance path. Pruning runs while other reviews are running: it skips each run that is in progress (its run lock is held, or it has no outcome and wrote artifacts in the last hour) and removes the rest. Two prunes never run at once; a review whose start-of-run prune finds another one running skips its own. |
 | `data.keep_workbench` | `true` retains the run workbench (`workbench/` and its checkout under the data root's `ws/`) after a successful run. Failed and errored runs always retain it. |
 
 `subscription` LLM auth means the adapter owns its own credentials, such as a
@@ -962,7 +964,15 @@ cr data show
 cr data prune --dry-run
 cr data prune --keep-last 10
 cr data purge --dry-run
+cr config retention set --max-age 8h
 ```
+
+`cr data prune` with no selector applies `data.retention`; `--older-than` and
+`--keep-last` replace the window for that run. Every prune skips runs in
+progress and also removes ledger rows whose artifact directory is gone,
+artifact directories no row references, and repository clones under `ws/`
+that no running review holds once their run is gone or they have sat idle
+past the window. `cr data purge` still refuses while any review is running.
 
 Validate and run a benchmark suite:
 

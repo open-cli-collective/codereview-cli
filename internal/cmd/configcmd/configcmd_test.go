@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
 	"github.com/open-cli-collective/cli-common/statedirtest"
@@ -1934,8 +1935,53 @@ func TestConfigRetentionGetTextAndJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
 	}
-	if got.MaxAgeDays != 0 || got.Enforcement != "manual_only" {
+	if got.MaxAgeDays == nil || *got.MaxAgeDays != 0 || got.MaxAge != "0" || got.Enforcement != "manual_only" {
 		t.Fatalf("retention JSON = %#v, want keep forever manual_only", got)
+	}
+}
+
+func TestConfigRetentionSetMaxAgeReplacesMaxAgeDays(t *testing.T) {
+	path := saveTestConfig(t, config.File{Data: config.DataConfig{Retention: config.RetentionConfig{MaxAgeDays: intPtr(90)}}})
+	cmd, out := newTestCommand(path)
+
+	if err := root.Execute(cmd, []string{"config", "retention", "set", "--max-age", "8h"}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := out.String(); got != "Data retention:\n  Max age: 8h\n  Enforcement: at_write\n" {
+		t.Fatalf("stdout = %q, want 8h retention text", got)
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if saved.Data.Retention.MaxAge != "8h" || saved.Data.Retention.MaxAgeDays != nil {
+		t.Fatalf("retention = %#v, want max_age 8h and no max_age_days", saved.Data.Retention)
+	}
+	if age, forever := saved.Data.Retention.MaxAgeValue(); age != 8*time.Hour || forever {
+		t.Fatalf("MaxAgeValue = %s forever=%t, want 8h", age, forever)
+	}
+	// #nosec G304 -- test path is controlled by t.TempDir via saveTestConfig.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if !strings.Contains(string(raw), "max_age: 8h") || strings.Contains(string(raw), "max_age_days") {
+		t.Fatalf("saved config = %s, want max_age: 8h only", raw)
+	}
+
+	cmd, out = newTestCommand(path)
+	if err := root.Execute(cmd, []string{"config", "retention", "set", "--max-age-days", "30"}); err != nil {
+		t.Fatalf("Execute days: %v", err)
+	}
+	saved, err = config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if saved.Data.Retention.MaxAge != "" || saved.Data.Retention.MaxAgeDaysValue() != 30 {
+		t.Fatalf("retention = %#v, want max_age_days 30 and no max_age", saved.Data.Retention)
+	}
+	if got := out.String(); got != "Data retention:\n  Max age days: 30\n  Enforcement: at_write\n" {
+		t.Fatalf("stdout = %q, want 30-day retention text", got)
 	}
 }
 
@@ -1954,7 +2000,7 @@ func TestConfigRetentionGetReadsSavedMutation(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
 	}
-	if got.MaxAgeDays != 12 || got.Enforcement != "manual_only" {
+	if got.MaxAgeDays == nil || *got.MaxAgeDays != 12 || got.MaxAge != "12d" || got.Enforcement != "manual_only" {
 		t.Fatalf("retention JSON = %#v, want saved mutation", got)
 	}
 }
@@ -2061,7 +2107,10 @@ func TestConfigRetentionSetRejectsInvalidInputs(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "no flags", args: []string{"config", "retention", "set"}, want: "requires --max-age-days or --enforcement"},
+		{name: "no flags", args: []string{"config", "retention", "set"}, want: "requires --max-age, --max-age-days or --enforcement"},
+		{name: "both max age flags", args: []string{"config", "retention", "set", "--max-age", "8h", "--max-age-days", "1"}, want: "--max-age and --max-age-days are mutually exclusive"},
+		{name: "max age below minimum", args: []string{"config", "retention", "set", "--max-age", "30m"}, want: "shorter than the 1h minimum"},
+		{name: "max age without unit", args: []string{"config", "retention", "set", "--max-age", "8"}, want: "use a duration such as 8h"},
 		{name: "negative max age", args: []string{"config", "retention", "set", "--max-age-days", "-1"}, want: "--max-age-days must be non-negative"},
 		{name: "bad enforcement", args: []string{"config", "retention", "set", "--enforcement", "sometimes"}, want: "--enforcement must be one of at_write, manual_only"},
 	}

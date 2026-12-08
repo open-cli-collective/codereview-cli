@@ -396,8 +396,13 @@ func testLayout(t *testing.T) statepaths.Layout {
 	return layout
 }
 
+// testRun returns a finished run. Tests of a run in progress clear Outcome:
+// the fixed test clock predates real file mtimes, so an unfinished run with
+// artifacts on disk always looks recently active.
 func testRun(layout statepaths.Layout, id string, mode ledger.PostMode, started time.Time) ledger.Run {
+	outcome := ledger.OutcomeApproved
 	return ledger.Run{
+		Outcome:         &outcome,
 		RunID:           id,
 		PRKey:           "github_owner_repo_1",
 		SHA:             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

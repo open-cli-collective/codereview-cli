@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gittest"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -16,50 +17,64 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
-// A run older than the live retention window is the discriminator: while
-// the active-runs lock is held the prune must skip and the run survives;
-// once the lock is free the same call deletes it.
-func TestTryPruneRetentionSkipsWhileActiveRunsLockHeld(t *testing.T) {
+// Other reviews running (the active-runs lock held shared) no longer stop
+// automatic retention. A run older than the live window survives while its
+// activity lock is held, and the same call deletes it once the lock is free.
+func TestTryPruneRetentionSkipsOnlyRunsInProgress(t *testing.T) {
 	ctx := context.Background()
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
-	stale, err := store.AllocateRun(ctx, ledger.AllocateRunParams{
-		PRKey:           "github.com_owner_repo_1",
-		PRURL:           "https://github.com/owner/repo/pull/1",
-		RunID:           "stale-live-run",
-		SHA:             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		BaseSHA:         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		Profile:         "home",
-		PostingIdentity: "review-bot",
-		PostMode:        ledger.PostModeLive,
-		StartedAt:       fixedNow().Add(-100 * 24 * time.Hour),
-		ArtifactPath:    filepath.Join(layout.DataRoot, "runs", "github.com_owner_repo_1", "a", "b", "home", "run-stale"),
-	})
-	if err != nil {
-		t.Fatalf("AllocateRun: %v", err)
+	allocate := func(runID string) ledger.Run {
+		t.Helper()
+		run, err := store.AllocateRun(ctx, ledger.AllocateRunParams{
+			PRKey:           "github.com_owner_repo_1",
+			PRURL:           "https://github.com/owner/repo/pull/1",
+			RunID:           runID,
+			SHA:             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			BaseSHA:         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			Profile:         "home",
+			PostingIdentity: "review-bot",
+			PostMode:        ledger.PostModeDryRun,
+			StartedAt:       fixedNow().Add(-100 * 24 * time.Hour),
+			ArtifactPath:    filepath.Join(layout.DataRoot, "runs", "github.com_owner_repo_1", "a", "b", "home", "run-"+runID),
+		})
+		if err != nil {
+			t.Fatalf("AllocateRun: %v", err)
+		}
+		return run
 	}
+	idle := allocate("stale-idle")
+	running := allocate("stale-running")
 	opts := Options{Layout: layout, Store: store, Now: fixedNow}
 
-	held, err := runlock.AcquireShared(layout.ActiveRunsLock())
+	others, err := runlock.AcquireShared(layout.ActiveRunsLock())
 	if err != nil {
 		t.Fatalf("AcquireShared: %v", err)
 	}
-	if err := tryPruneRetention(context.Background(), opts); err != nil {
-		t.Fatalf("tryPruneRetention while lock held: %v, want skip", err)
+	defer func() { _ = others.Release() }()
+	held, err := datalifecycle.HoldRun(ctx, layout, running.RunID)
+	if err != nil {
+		t.Fatalf("HoldRun: %v", err)
 	}
-	if _, err := store.GetRun(ctx, stale.RunID); err != nil {
-		t.Fatalf("stale run pruned while the lock was held: %v", err)
+	if err := tryPruneRetention(ctx, opts); err != nil {
+		t.Fatalf("tryPruneRetention: %v", err)
+	}
+	if _, err := store.GetRun(ctx, idle.RunID); err == nil {
+		t.Fatalf("idle stale run survived while other reviews ran, want deletion")
+	}
+	if _, err := store.GetRun(ctx, running.RunID); err != nil {
+		t.Fatalf("run in progress pruned: %v", err)
 	}
 	if err := held.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	if err := tryPruneRetention(context.Background(), opts); err != nil {
-		t.Fatalf("tryPruneRetention with lock free: %v", err)
+	if err := tryPruneRetention(ctx, opts); err != nil {
+		t.Fatalf("tryPruneRetention after release: %v", err)
 	}
-	if _, err := store.GetRun(ctx, stale.RunID); err == nil {
-		t.Fatalf("stale run survived an unguarded prune, want deletion")
+	if _, err := store.GetRun(ctx, running.RunID); err == nil {
+		t.Fatalf("stale run survived once its activity lock was free, want deletion")
 	}
 }
 
@@ -111,6 +126,56 @@ func TestExecuteHoldsActiveRunsLockForRunDuration(t *testing.T) {
 		t.Fatalf("Acquire during execute = %v, want ErrHeld", probed)
 	}
 	released, err := runlock.Acquire(layout.ActiveRunsLock())
+	if err != nil {
+		t.Fatalf("Acquire after execute returned: %v", err)
+	}
+	if err := released.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+}
+
+// execute holds the run's activity lock for the whole run: an exclusive
+// Acquire, which is what prune takes, is refused mid-run and succeeds once
+// the run returns.
+func TestExecuteHoldsRunActivityLockForRunDuration(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+	layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
+	const runID = "activity-probe-run"
+	lockPath, err := layout.RunActivityLock(runID)
+	if err != nil {
+		t.Fatalf("RunActivityLock: %v", err)
+	}
+	probed := errors.New("probe never fired")
+	probeFired := false
+	_, runErr := DryRun(ctx, Options{
+		Provider: provider,
+		Adapter:  &llm.FakeAdapter{NameValue: "fake-llm"},
+		Store:    store,
+		Layout:   layout,
+		NewRunID: func() string { return runID },
+		GitCommand: func(gitCtx context.Context, dir string, args ...string) ([]byte, error) {
+			if !probeFired && len(args) > 0 && args[0] == "init" {
+				probeFired = true
+				_, probed = runlock.Acquire(lockPath)
+				return nil, errors.New("probe abort")
+			}
+			// #nosec G204 -- test passthrough of the pipeline's own git args.
+			cmd := exec.CommandContext(gitCtx, "git", args...)
+			cmd.Env = gittest.Env()
+			cmd.Dir = dir
+			return cmd.CombinedOutput()
+		},
+	}, req)
+	if !probeFired {
+		t.Fatalf("git probe never fired; DryRun err = %v", runErr)
+	}
+	if !errors.Is(probed, runlock.ErrHeld) {
+		t.Fatalf("Acquire during execute = %v, want ErrHeld", probed)
+	}
+	released, err := runlock.Acquire(lockPath)
 	if err != nil {
 		t.Fatalf("Acquire after execute returned: %v", err)
 	}
