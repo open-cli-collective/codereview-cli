@@ -278,8 +278,10 @@ other reviews to finish; it skips each run in progress instead:
 - The prune lock (`locks/prune.lock`) keeps two prunes from racing. The
   data-root active-runs lock is still held shared by every run; only
   `cr data purge` requires it exclusively.
-- `cr data show` counts orphans with the same rule and grace as prune under
-  the configured window, and reports every clone under `ws/` separately.
+- `cr data show` counts orphans (data no run owns) with the same rule and grace
+  as prune under the configured window, and reports every clone under `ws/`
+  separately. Runs and clones past the window are not orphans; a dry-run prune
+  previews them.
 
 Caller-owned no-run task artifacts must live under the configured data root or
 an explicit caller artifact root. If no run is eventually allocated for that

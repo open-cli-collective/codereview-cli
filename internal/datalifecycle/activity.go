@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ func HoldRun(ctx context.Context, layout statepaths.Layout, runID string, warn f
 	path, err := layout.RunActivityLock(runID)
 	if err == nil {
 		var lock *runlock.Lock
-		lock, err = acquireWithin(ctx, func() (*runlock.Lock, error) { return runlock.AcquireShared(path) }, holdRunWait)
+		lock, err = acquireWithin(ctx, func() (*runlock.Lock, error) { return acquireCurrentShared(path) }, holdRunWait)
 		if err == nil {
 			return func() { _ = lock.Release() }
 		}
@@ -50,6 +51,21 @@ func HoldRun(ctx context.Context, layout statepaths.Layout, runID string, warn f
 		warn(fmt.Sprintf("proceeding without the run activity lock (a concurrent prune may remove this run): %v", err))
 	}
 	return release
+}
+
+// acquireCurrentShared takes path's lock shared, and reports it as held when
+// the file it locked is no longer the one at path: a prune unlinked it between
+// the open and the lock, and the next attempt opens the file now there.
+func acquireCurrentShared(path string) (*runlock.Lock, error) {
+	lock, err := runlock.AcquireShared(path)
+	if err != nil {
+		return nil, err
+	}
+	if !lock.Current(path) {
+		_ = lock.Release()
+		return nil, runlock.ErrHeld
+	}
+	return lock, nil
 }
 
 // acquireWithin retries acquire while another process holds the lock, for up
@@ -150,8 +166,13 @@ func lockFileMissing(path string) bool {
 
 // release drops the claim. forget also removes the activity lock file, for a
 // run whose data is gone and that no process will lock again; a file this
-// claim created goes in any case. The file goes after the lock is released:
-// Windows refuses to delete a file held open.
+// claim created goes in any case.
+//
+// On Unix the file is unlinked while the lock is still held: a process that
+// opened it before the unlink cannot lock it until the release, and then
+// HoldRun sees that the path no longer names that file and retries on the
+// path. Windows refuses to delete a file held open, so there it goes after the
+// release, and the delete fails if another process has opened it meanwhile.
 func (c *runClaim) release(forget bool) {
 	if c == nil {
 		return
@@ -159,10 +180,15 @@ func (c *runClaim) release(forget bool) {
 	if c.key != nil {
 		_ = c.key.Release()
 	}
-	if c.activity != nil {
-		_ = c.activity.Release()
-		if forget || c.neverLocked {
-			_ = os.Remove(c.activityPath)
-		}
+	if c.activity == nil {
+		return
+	}
+	remove := forget || c.neverLocked
+	if remove && runtime.GOOS != "windows" {
+		_ = os.Remove(c.activityPath)
+	}
+	_ = c.activity.Release()
+	if remove && runtime.GOOS == "windows" {
+		_ = os.Remove(c.activityPath)
 	}
 }

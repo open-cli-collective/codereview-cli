@@ -246,15 +246,16 @@ func (p *pruner) claimWorkspace(path string, entry fs.DirEntry, graceCutoff time
 		return &runClaim{}, true, nil
 	}
 	run, known := byDir[runDir]
-	if !state.orphaned(graceCutoff) {
-		mode := ledger.PostModeLive
-		if known {
-			mode = run.PostMode
-		}
-		window, ok := p.window(mode)
-		if !ok || workspaceLastActivity(path).After(p.now.Add(-window)) {
-			return nil, false, nil
-		}
+	mode := ledger.PostModeLive
+	if known {
+		mode = run.PostMode
+	}
+	var idleCutoff time.Time
+	if window, ok := p.window(mode); ok {
+		idleCutoff = p.now.Add(-window)
+	}
+	if !state.reclaimable(graceCutoff, idleCutoff) {
+		return nil, false, nil
 	}
 	var claim *runClaim
 	var busy bool
@@ -387,6 +388,9 @@ type workspaceState struct {
 	runDirGone bool
 	// modTime is the workspace directory's own modification time.
 	modTime time.Time
+	// lastActivity is the newest change time among the files git and cr
+	// touch when the workspace is created, fetched or checked out.
+	lastActivity time.Time
 }
 
 // readWorkspace reads a workspace's owner record and whether its run
@@ -397,7 +401,7 @@ func readWorkspace(path string, entry fs.DirEntry) (workspaceState, error) {
 	if err != nil {
 		return workspaceState{}, err
 	}
-	state := workspaceState{modTime: info.ModTime()}
+	state := workspaceState{modTime: info.ModTime(), lastActivity: workspaceLastActivity(path)}
 	owner, err := runartifact.ReadWorkspaceOwner(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return state, nil
@@ -425,9 +429,22 @@ func (w workspaceState) orphaned(graceCutoff time.Time) bool {
 	return !w.modTime.After(graceCutoff)
 }
 
+// reclaimable reports whether prune removes the workspace, provided no run in
+// progress holds it: it is orphaned, or it has an owner and has sat idle since
+// idleCutoff, the start of its run's retention window. A zero idleCutoff
+// (the run's data is kept forever) never makes a workspace idle.
+func (w workspaceState) reclaimable(graceCutoff, idleCutoff time.Time) bool {
+	if w.orphaned(graceCutoff) {
+		return true
+	}
+	return w.owned && !idleCutoff.IsZero() && !w.lastActivity.After(idleCutoff)
+}
+
 // workspaceUsage totals every workspace directory and lists, without claiming
-// anything, the orphaned ones. Unreadable owner records are left out of the
-// orphans, as the sweep keeps them.
+// anything, the orphaned ones. It leaves out workspaces that are only idle
+// past their run's window: those belong to a run that still has data, and a
+// dry-run prune is the preview of everything a prune removes. Unreadable
+// owner records are left out of the orphans, as the sweep keeps them.
 func workspaceUsage(layout statepaths.Layout, graceCutoff time.Time) (count int, bytes int64, orphans []OrphanItem, err error) {
 	root := layout.WorkspacesRoot()
 	if err := rejectSymlink(root); err != nil {

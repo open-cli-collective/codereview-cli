@@ -139,7 +139,9 @@ func TestShowCountsWorkspaceBytesAndOrphans(t *testing.T) {
 
 // Show and a dry-run prune share one rule for orphaned workspaces and, under
 // the same retention, one orphan grace: an unowned workspace older than an
-// 8h window but younger than OrphanGrace is an orphan to both.
+// 8h window but younger than OrphanGrace is an orphan to both. A clone idle
+// past the window whose run directory remains is removed by prune but is not
+// an orphan.
 func TestShowAndDryRunPruneAgreeOnOrphanWorkspaces(t *testing.T) {
 	layout := testLayout(t)
 	live := testRun(layout, "live", ledger.PostModeLive, testNow())
@@ -154,6 +156,8 @@ func TestShowAndDryRunPruneAgreeOnOrphanWorkspaces(t *testing.T) {
 	unownedNew := filepath.Join(root, "eeeeeeeeeeee")
 	writeFile(t, filepath.Join(unownedNew, "r", "main.go"), "package main\n")
 	backdate(t, unownedNew, testNow().Add(-30*time.Minute))
+	idle := writeWorkspace(t, root, "ffffffffffff", live.ArtifactPath)
+	backdateWorkspace(t, idle, testNow().Add(-9*time.Hour))
 	retention := RetentionPolicy{LiveMaxAge: 8 * time.Hour}
 	opts := Options{Layout: layout, Store: &fakeStore{runs: []ledger.Run{live}}, Now: testNow}
 
@@ -169,12 +173,14 @@ func TestShowAndDryRunPruneAgreeOnOrphanWorkspaces(t *testing.T) {
 	for _, item := range result.OrphansRemoved {
 		pruned = append(pruned, item.Path)
 	}
-	want := []string{gone, unownedOld}
-	if !reflect.DeepEqual(pruned, want) {
-		t.Fatalf("dry-run prune orphans = %#v, want %#v", pruned, want)
+	if want := []string{gone, unownedOld, idle}; !reflect.DeepEqual(pruned, want) {
+		t.Fatalf("dry-run prune workspaces = %#v, want %#v", pruned, want)
 	}
-	if stats.OrphanCount != len(want) {
-		t.Fatalf("Show orphans = %d, want %d (the dry-run prune's set)", stats.OrphanCount, len(want))
+	if stats.OrphanCount != 2 {
+		t.Fatalf("Show orphans = %d, want 2 (the dry-run prune's set less the idle clone)", stats.OrphanCount)
+	}
+	if stats.WorkspaceCount != 6 {
+		t.Fatalf("Show workspaces = %d, want 6", stats.WorkspaceCount)
 	}
 }
 

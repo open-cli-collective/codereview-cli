@@ -1784,8 +1784,12 @@ Shows local durable data usage: data root, ledger path, runs root, run counts,
 live/dry-run counts, outcome counts in JSON, oldest/newest run timestamps,
 artifact bytes, the count and bytes of repository clones under `ws/`
 (`workspace_count`, `workspace_bytes`; included in artifact bytes), and orphan
-counts/bytes. Orphans are counted with the rule and grace `cr data prune` uses
-under the configured `data.retention` window.
+counts/bytes. Orphans are data no run owns any more: artifact directories no
+ledger row references, and clones whose run directory is gone or that never
+recorded an owner. They are counted with the grace `cr data prune` uses under
+the configured `data.retention` window. Runs past the window, and clones idle
+past it, are not orphans; `cr data prune --dry-run` lists everything a prune
+would remove.
 
 ### `cr data prune`
 
@@ -1840,9 +1844,9 @@ cr data purge --dry-run [--json]
 
 Purges the whole local data root. `--yes` is required unless `--dry-run` is set.
 Purge does not open the ledger database, so it can remove a corrupt local data
-root. `--json` emits the data root, dry-run status, and removed status. Like a
-live prune, purge refuses while any review or respond run on the machine holds
-the data-root active-runs lock.
+root. `--json` emits the data root, dry-run status, and removed status. Unlike
+`cr data prune`, which runs beside active reviews, purge refuses while any
+review or respond run on the machine holds the data-root active-runs lock.
 
 `data purge` emits progress on stderr for layout resolution and the purge
 action itself.
