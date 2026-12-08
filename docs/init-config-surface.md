@@ -262,7 +262,7 @@ The following flags are intentionally not durable init configuration.
 | `cr config route` | `--host`, `--namespace`, `--repo` | Command arguments for route mutation. The durable result is `repository_profiles`. |
 | `cr config llm models reset` | `--provider` | Safety guard for reset, not stored config. |
 | `cr config clear` | `--all`, `--dry-run`, `--json` | Cleanup command behavior, not config. |
-| `cr data prune` | `--dry-run`, `--older-than`, `--keep-last`, `--json` | Manual maintenance operation. Durable automatic retention uses `data.retention`. |
+| `cr data prune` | `--dry-run`, `--older-than`, `--keep-last`, `--pr`, `--json` | Manual maintenance operation. Durable automatic retention uses `data.retention`. |
 | `cr data purge` | `--dry-run`, `--yes`, `--json` | Manual destructive operation. |
 | `cr data show` | `--json` | Presentation only. |
 | `cr agents` | `--agents-dir`, `--json` | Per-run inspection inputs and output. Durable trusted sources use `agent_sources`. |

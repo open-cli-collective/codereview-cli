@@ -318,6 +318,30 @@ func (p *pruner) sweepActivityLocks(remaining []ledger.Run) {
 	}
 }
 
+// removePRState removes the selected PR's own state once no run of it is
+// left in remaining, which a run skipped as in progress prevents. A failure
+// is a warning: the sweeps that follow still free the PR's clones.
+func (p *pruner) removePRState(remaining []ledger.Run) {
+	if p.prune.PRKey == "" {
+		return
+	}
+	store, ok := p.opts.Store.(PRStore)
+	if !ok {
+		return
+	}
+	for _, run := range remaining {
+		if run.PRKey == p.prune.PRKey {
+			return
+		}
+	}
+	removed, err := store.DeletePR(p.ctx, p.prune.PRKey)
+	if err != nil {
+		p.warn("kept the ledger state of %s: %v", p.prune.PRKey, err)
+		return
+	}
+	p.result.PRStateRemoved = removed
+}
+
 func (p *pruner) warn(format string, args ...any) {
 	p.result.Warnings = append(p.result.Warnings, fmt.Sprintf(format, args...))
 }
