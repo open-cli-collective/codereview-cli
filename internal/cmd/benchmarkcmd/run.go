@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +21,12 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmderr"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdruntime"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -332,6 +336,16 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 		return benchmarkSuiteSummary{}, selectSpan.End(err)
 	}
 	_ = selectSpan.End(nil)
+	if flags.inProcess {
+		// A child review holds its profile itself.
+		lockSpan := logger.Start("benchmark.run", "hold_profiles", suite.Suite.ID)
+		release, err := holdCandidateProfiles(ctx, cmd, opts, cfg, selectedCandidates)
+		if err != nil {
+			return benchmarkSuiteSummary{}, lockSpan.End(err)
+		}
+		defer release()
+		_ = lockSpan.End(nil)
+	}
 	crBin := benchmarkInProcessCRBin
 	executor := ReviewExecutor(inProcessExecutor{
 		opts:               opts,
@@ -426,6 +440,45 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	}
 	_ = compareSpan.End(nil)
 	return summary, nil
+}
+
+// holdCandidateProfiles keeps the candidates' profiles from being renamed until
+// release is called. It fails when cfg is no longer the saved config once the
+// locks are held, as after a rename it waited for.
+func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.Options, cfg config.File, candidates []benchmark.Candidate) (release func(), err error) {
+	var held []func()
+	releaseAll := func() {
+		for _, releaseOne := range held {
+			releaseOne()
+		}
+	}
+	defer func() {
+		if err != nil {
+			releaseAll()
+		}
+	}()
+	names := map[string]bool{}
+	for _, candidate := range candidates {
+		names[strings.TrimSpace(candidate.Profile)] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		releaseOne, err := datalifecycle.HoldProfile(ctx, name, opts.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		held = append(held, releaseOne)
+	}
+	if err := root.RequireProfile(cmd, nil, opts); err != nil {
+		return nil, err
+	}
+	path, err := cmdruntime.ConfigPath(opts)
+	if err != nil {
+		return nil, exitcode.AuthConfig(err)
+	}
+	if err := config.CheckCurrent(path, cfg); err != nil {
+		return nil, cmderr.Config(err)
+	}
+	return releaseAll, nil
 }
 
 // checkCandidateProfiles refuses, before anything runs, a candidate whose

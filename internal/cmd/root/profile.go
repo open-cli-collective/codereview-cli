@@ -40,10 +40,11 @@ func (o *Options) ResolveConfigPath() (string, error) {
 	return config.Path()
 }
 
-// requireProfile refuses a command that touches an account without a
-// configured --profile, before the command does anything. It reads config.yml
-// only, never a credential.
-func requireProfile(cmd *cobra.Command, args []string, opts *Options) error {
+// RequireProfile refuses a command that touches an account without a
+// configured --profile. It runs before every command, and again in a command
+// that waited for its profile lock, during which a rename may have finished. It
+// reads config.yml only, never a credential.
+func RequireProfile(cmd *cobra.Command, args []string, opts *Options) error {
 	// cr's command groups do nothing but print their help.
 	if cmd.HasSubCommands() {
 		return nil

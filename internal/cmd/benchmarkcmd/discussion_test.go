@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
+
 	"github.com/open-cli-collective/codereview-cli/internal/app"
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -117,6 +119,7 @@ func TestBenchmarkDiscussionIsolationCompatibility(t *testing.T) {
 }
 
 func TestRunCountsUnverifiedIsolationAsFailureAndPreservesProvenance(t *testing.T) {
+	statedirtest.Hermetic(t)
 	cmd, out := newTestCommand(t)
 	suitePath := writeBenchmarkSuite(t, validBenchmarkSuite(t))
 	withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(context.Context, string, []string) reviewCommandResult {

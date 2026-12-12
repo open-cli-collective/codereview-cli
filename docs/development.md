@@ -119,7 +119,8 @@ table with a profile column that is not there.
 
 A command that records review state under a profile takes the profile's lock with
 `datalifecycle.HoldProfile` before it loads the profile, and keeps it until it
-exits. A rename holds the locks of its old and new names exclusively while it
+exits. It then calls `root.RequireProfile` again, because it may have waited for
+a rename. A rename holds the locks of its old and new names exclusively while it
 checks the config, moves the records, and saves.
 
 ## Author preflight
