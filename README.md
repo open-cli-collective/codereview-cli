@@ -1094,7 +1094,8 @@ review that was partly posted under the old name continues under the new one.
 The credentials keep their names, so nothing is entered again. A rename is
 refused while a `review`, `preflight`, `respond`, or `benchmark run --in-process`
 under the old or the new name is running. One of these started during a rename
-may fail; run it again with the new name. If a rename is interrupted, run the same command again
+may fail; run it again with the new name, after changing it in a benchmark suite
+that names the old one. If a rename is interrupted, run the same command again
 to finish it. If it cannot save the config, the review state goes back to what it
 was.
 

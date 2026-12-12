@@ -316,7 +316,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return lockSpan.End(err)
 	}
 	defer releaseProfile()
-	if err := root.RequireProfile(cmd, nil, opts); err != nil {
+	if err := root.RecheckProfile(opts); err != nil {
 		return lockSpan.End(err)
 	}
 	_ = lockSpan.End(nil)

@@ -119,15 +119,16 @@ table with a profile column that is not there.
 
 A command that records review state under a profile takes the profile's lock with
 `datalifecycle.HoldProfile` before it loads the profile, and keeps it until it
-exits. It then calls `root.RequireProfile` again, because it may have waited for
+exits. It then calls `root.RecheckProfile`, because it may have waited for
 a rename. A rename holds the locks of its old and new names exclusively while it
 checks the config, moves the records, and saves.
 
 A command that must load the config before it knows which profiles to lock, such
 as `benchmark run --in-process`, locks them in name order and then also calls
-`config.CheckCurrent`. If the config changed while it waited, the command fails:
-with a usage error that names each locked profile that is gone, or else with
-`config.ErrChanged`.
+`config.CheckCurrent`. If the config changed while it waited, the command fails.
+A benchmark first checks the profile of every candidate in the suite, then
+`--profile`, and returns a usage error for one that is gone. Otherwise it returns
+`config.ErrChanged`, and running the same command again works.
 
 ## Author preflight
 

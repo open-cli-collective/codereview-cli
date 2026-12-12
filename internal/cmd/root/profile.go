@@ -40,11 +40,10 @@ func (o *Options) ResolveConfigPath() (string, error) {
 	return config.Path()
 }
 
-// RequireProfile refuses a command that touches an account without a
-// configured --profile. It runs before every command, and again in a command
-// that waited for its profile lock, during which a rename may have finished. It
-// reads config.yml only, never a credential.
-func RequireProfile(cmd *cobra.Command, args []string, opts *Options) error {
+// requireProfile refuses a command that touches an account without a
+// configured --profile, before the command does anything. It reads config.yml
+// only, never a credential.
+func requireProfile(cmd *cobra.Command, args []string, opts *Options) error {
 	// cr's command groups do nothing but print their help.
 	if cmd.HasSubCommands() {
 		return nil
@@ -81,6 +80,30 @@ func RequireProfile(cmd *cobra.Command, args []string, opts *Options) error {
 			Msg:    usage.Msg,
 			Remedy: fmt.Sprintf("rename it with `%s profiles rename %q <name>`; its credentials keep their names", Bin, given),
 		}
+	}
+	return err
+}
+
+// RecheckProfile fails when the --profile that the guard accepted is gone. A
+// command calls it after waiting for its profile lock: a rename or removal may
+// have finished meanwhile.
+func RecheckProfile(opts *Options) error {
+	path, err := opts.ResolveConfigPath()
+	if err != nil {
+		return exitcode.AuthConfig(err)
+	}
+	index, err := config.LoadProfileIndex(path)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	if slices.Contains(index.Names, opts.Profile) {
+		return nil
+	}
+	err = profile.Unknown(opts.Profile, index.Names, Bin)
+	var usage *profile.UsageError
+	if len(index.Names) > 0 && errors.As(err, &usage) {
+		// Not profiles add: that would make a new profile with the old name.
+		usage.Remedy = "it was renamed or removed while this command was starting; pass the new name, or another profile, to --profile"
 	}
 	return err
 }

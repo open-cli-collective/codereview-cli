@@ -67,7 +67,7 @@ func NewCommandWithOptions(opts *Options) (*cobra.Command, *Options) {
 		},
 	}
 	cmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		return RequireProfile(cmd, args, opts)
+		return requireProfile(cmd, args, opts)
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.SetIn(opts.Stdin)

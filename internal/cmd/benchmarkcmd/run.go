@@ -341,7 +341,7 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	if flags.inProcess {
 		// A child review holds its profile itself.
 		lockSpan := logger.Start("benchmark.run", "hold_profiles", suite.Suite.ID)
-		release, err := holdCandidateProfiles(ctx, cmd, opts, cfg, selectedCandidates)
+		release, err := holdCandidateProfiles(ctx, opts, cfg, suite.Candidates, selectedCandidates)
 		if err != nil {
 			return benchmarkSuiteSummary{}, lockSpan.End(err)
 		}
@@ -444,10 +444,10 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	return summary, nil
 }
 
-// holdCandidateProfiles keeps the candidates' profiles from being renamed until
-// release is called. It fails when cfg is no longer the saved config once the
-// locks are held, as after a rename it waited for.
-func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.Options, cfg config.File, candidates []benchmark.Candidate) (release func(), err error) {
+// holdCandidateProfiles keeps the profiles of the selected candidates from being
+// renamed until release is called. It fails when cfg is no longer the saved
+// config once the locks are held, as after a rename it waited for.
+func holdCandidateProfiles(ctx context.Context, opts *root.Options, cfg config.File, all, selected []benchmark.Candidate) (release func(), err error) {
 	var held []func()
 	releaseAll := func() {
 		for _, releaseOne := range held {
@@ -460,7 +460,7 @@ func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.O
 		}
 	}()
 	names := map[string]bool{}
-	for _, candidate := range candidates {
+	for _, candidate := range selected {
 		names[strings.TrimSpace(candidate.Profile)] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
@@ -470,16 +470,17 @@ func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.O
 		}
 		held = append(held, releaseOne)
 	}
-	if err := root.RequireProfile(cmd, nil, opts); err != nil {
-		return nil, err
-	}
 	path, err := cmdruntime.ConfigPath(opts)
 	if err != nil {
 		return nil, exitcode.AuthConfig(err)
 	}
 	if err := config.CheckCurrent(path, cfg); err != nil {
 		if errors.Is(err, config.ErrChanged) {
-			if err := checkCandidateProfilesExist(path, candidates); err != nil {
+			// Candidates first: their error covers a gone --profile too.
+			if err := checkCandidateProfilesExist(path, opts.Profile, all); err != nil {
+				return nil, err
+			}
+			if err := root.RecheckProfile(opts); err != nil {
 				return nil, err
 			}
 		}
@@ -490,8 +491,10 @@ func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.O
 
 // checkCandidateProfilesExist returns a usage error when config.yml no longer
 // has the profile of a candidate. The suite names it, so running the same
-// command again cannot help.
-func checkCandidateProfilesExist(path string, candidates []benchmark.Candidate) error {
+// command again cannot help. candidates are all those of the suite, selected or
+// not: the next run validates them all. With no profile left it returns nil;
+// RecheckProfile reports that.
+func checkCandidateProfilesExist(path, profileName string, candidates []benchmark.Candidate) error {
 	index, err := config.LoadProfileIndex(path)
 	if err != nil {
 		return cmderr.Config(err)
@@ -502,12 +505,16 @@ func checkCandidateProfilesExist(path string, candidates []benchmark.Candidate) 
 			gone = append(gone, fmt.Sprintf("candidate %s names profile %q", candidate.ID, name))
 		}
 	}
-	if len(gone) == 0 {
+	if len(gone) == 0 || len(index.Names) == 0 {
 		return nil
+	}
+	remedy := "a rename or removal finished while this command was starting; update the suite file with the new name, or another profile"
+	if !slices.Contains(index.Names, profileName) {
+		remedy += fmt.Sprintf("; %q is gone too, so pass its new name, or another profile, to --profile", profileName)
 	}
 	return &profile.UsageError{
 		Msg:    fmt.Sprintf("%s, which is no longer configured; profiles: %s", strings.Join(gone, "; "), strings.Join(slices.Sorted(slices.Values(index.Names)), ", ")),
-		Remedy: "a rename or removal finished while this command was starting; update the suite file",
+		Remedy: remedy,
 	}
 }
 

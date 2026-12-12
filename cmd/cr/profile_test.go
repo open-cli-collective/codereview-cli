@@ -287,8 +287,8 @@ func TestReviewStartedDuringARenameListsTheNewName(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got := <-done; got.code != exitcode.UsageError || !strings.Contains(got.stderr, `"default"`) || !strings.Contains(got.stderr, "work") {
-				t.Errorf("command after the rename = %d, %q; want exit 2 naming default and listing work", got.code, got.stderr)
+			if got := <-done; got.code != exitcode.UsageError || !strings.Contains(got.stderr, `"default"`) || !strings.Contains(got.stderr, "profiles: work") || !strings.Contains(got.stderr, "pass the new name, or another profile, to --profile") {
+				t.Errorf("command after the rename = %d, %q; want exit 2 naming default, listing work and pointing to --profile", got.code, got.stderr)
 			}
 		})
 	}
