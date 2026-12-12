@@ -123,6 +123,12 @@ exits. It then calls `root.RequireProfile` again, because it may have waited for
 a rename. A rename holds the locks of its old and new names exclusively while it
 checks the config, moves the records, and saves.
 
+A command that must load the config before it knows which profiles to lock, such
+as `benchmark run --in-process`, locks them in name order and then also calls
+`config.CheckCurrent`. If the config changed while it waited, the command fails:
+with a usage error that names each locked profile that is gone, or else with
+`config.ErrChanged`.
+
 ## Author preflight
 
 `cr preflight` uses the normal dry-run pipeline against the current PR. Runtime

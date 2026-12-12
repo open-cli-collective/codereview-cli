@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
@@ -476,9 +478,37 @@ func holdCandidateProfiles(ctx context.Context, cmd *cobra.Command, opts *root.O
 		return nil, exitcode.AuthConfig(err)
 	}
 	if err := config.CheckCurrent(path, cfg); err != nil {
+		if errors.Is(err, config.ErrChanged) {
+			if err := checkCandidateProfilesExist(path, candidates); err != nil {
+				return nil, err
+			}
+		}
 		return nil, cmderr.Config(err)
 	}
 	return releaseAll, nil
+}
+
+// checkCandidateProfilesExist returns a usage error when config.yml no longer
+// has the profile of a candidate. The suite names it, so running the same
+// command again cannot help.
+func checkCandidateProfilesExist(path string, candidates []benchmark.Candidate) error {
+	index, err := config.LoadProfileIndex(path)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	var gone []string
+	for _, candidate := range candidates {
+		if name := strings.TrimSpace(candidate.Profile); !slices.Contains(index.Names, name) {
+			gone = append(gone, fmt.Sprintf("candidate %s names profile %q", candidate.ID, name))
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	return &profile.UsageError{
+		Msg:    fmt.Sprintf("%s, which is no longer configured; profiles: %s", strings.Join(gone, "; "), strings.Join(slices.Sorted(slices.Values(index.Names)), ", ")),
+		Remedy: "a rename or removal finished while this command was starting; update the suite file",
+	}
 }
 
 // checkCandidateProfiles refuses, before anything runs, a candidate whose

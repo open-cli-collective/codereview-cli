@@ -150,17 +150,25 @@ func TestRunInProcessHoldsEveryCandidatesProfile(t *testing.T) {
 	}
 }
 
-func TestRunInProcessStopsAfterARenameItWaitedFor(t *testing.T) {
+func TestRunInProcessStopsWhenTheConfigChangedWhileItWaited(t *testing.T) {
 	for _, tc := range []struct {
-		from, to string
-		check    func(error) bool
+		name, from, to string
+		save           func(path string) error // nil saves the rename
+		exit           int
+		want           []string
 	}{
-		{"home", "house", func(err error) bool {
-			return exitcode.FromError(err) == exitcode.UsageError && strings.Contains(err.Error(), "house")
-		}},
-		{"team", "staff", func(err error) bool { return errors.Is(err, config.ErrChanged) }},
+		{name: "the --profile one", from: "home", to: "house", exit: exitcode.UsageError, want: []string{`no profile "home"; profiles: house, team`}},
+		{name: "another candidate's", from: "team", to: "staff", exit: exitcode.UsageError,
+			want: []string{`candidate second names profile "team", which is no longer configured; profiles: home, staff`, "update the suite file"}},
+		{name: "unrelated edit", from: "team", to: "staff", exit: exitcode.Failure, want: []string{config.ErrChanged.Error()},
+			save: func(path string) error {
+				return config.Edit(path, nil, func(cfg *config.File) error {
+					cfg.Data.KeepWorkbench = !cfg.Data.KeepWorkbench
+					return nil
+				})
+			}},
 	} {
-		t.Run(tc.from, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			path := saveTeamConfig(t)
 			withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(context.Context, string, []string) reviewCommandResult {
 				t.Error("benchmark ran with the config from before the rename")
@@ -170,6 +178,9 @@ func TestRunInProcessStopsAfterARenameItWaitedFor(t *testing.T) {
 			args, resultsDir := inProcessRunArgs(t)
 			done := make(chan error, 1)
 			save := renameProfile(path, tc.from, tc.to)
+			if tc.save != nil {
+				save = func() error { return tc.save(path) }
+			}
 			if err := datalifecycle.RenameProfiles(context.Background(), nil, map[string]string{tc.from: tc.to}, func() error { return nil }, func() error {
 				go func() { done <- root.Execute(cmd, args) }()
 				select {
@@ -182,8 +193,14 @@ func TestRunInProcessStopsAfterARenameItWaitedFor(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-done; !tc.check(err) {
-				t.Errorf("benchmark after renaming %s = %v (exit %d)", tc.from, err, exitcode.FromError(err))
+			err := <-done
+			if exitcode.FromError(err) != tc.exit {
+				t.Fatalf("benchmark = %v (exit %d), want exit %d", err, exitcode.FromError(err), tc.exit)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("benchmark = %q, want it to contain %q", err, want)
+				}
 			}
 			if _, err := os.Stat(resultsDir); !os.IsNotExist(err) {
 				t.Errorf("results dir = %v, want not created", err)
