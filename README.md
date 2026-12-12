@@ -99,7 +99,7 @@ instead of editing Git credentials inline.
 
 Interactive `cr init` discovers available secrets backends by default so it can
 offer local 1Password account/vault choices and passive backend availability
-checks. Use `cr init --secret-backend-discovery=safe` to skip active inventory
+checks. Use `cr --profile <name> init --secret-backend-discovery=safe` to skip active inventory
 probes, or `--secret-backend-discovery=off` to skip backend discovery entirely.
 The `CR_SECRET_BACKEND_DISCOVERY` environment variable accepts the same
 `full`, `safe`, and `off` values when the flag is not supplied.
@@ -150,9 +150,9 @@ Upgrading from a version that chose a profile for you:
 - `cr init` without `--profile` used to write a profile named `default`. It is
   an ordinary profile now: `--profile default`, or rename it with
   `cr profiles rename default <name>`.
-- Profile names are 1-64 letters, digits, `-`, or `_`, starting with a letter
-  or digit. Rename any other name with `cr profiles rename <old> <new>`;
-  renaming keeps the credentials.
+- Profile names are 1-64 ASCII letters, digits, `-`, or `_`. Rename any other
+  name with `cr profiles rename <old> <new>`; renaming keeps the credentials
+  and the local review state.
 - `cr --profile <name> me --all` refreshes the identities of that profile, not
   of every profile. Run it once per profile.
 
@@ -236,9 +236,9 @@ cr --profile work init --non-interactive \
   --agent-source ~/.config/codereview/agents
 ```
 
-For scripted installs, use `cr init --non-interactive` for the core profile and
-then layer narrow config mutations with the dedicated config commands. A typical
-sequence looks like:
+For scripted installs, use `cr --profile <name> init --non-interactive` for the
+core profile and then layer narrow config mutations with the dedicated config
+commands. A typical sequence looks like:
 
 ```bash
 cr --profile work init --non-interactive \
@@ -361,13 +361,13 @@ profiles:
 ```
 
 ```bash
-printf '%s' "$GITLAB_TOKEN" | cr --profile work set-credential \
+printf '%s' "$GITLAB_TOKEN" | cr --profile gitlab-work set-credential \
   --store local-os \
   --name codereview/gitlab-work \
   --key git_token \
   --stdin
 
-cr --profile work review https://gitlab.example.com/group/subgroup/project/-/merge_requests/42
+cr --profile gitlab-work review https://gitlab.example.com/group/subgroup/project/-/merge_requests/42
 ```
 
 `git.provider` defaults to `github` when omitted, so existing configs are
@@ -383,7 +383,7 @@ unaffected. GitLab specifics worth knowing:
   equivalent.
 - The `cr init` wizard does not offer GitLab yet — add the profile to
   `config.yml` directly (validated on load) and store the token with
-  `cr set-credential`.
+  `cr --profile <name> set-credential`.
 - Reading merge-request diffs requires GitLab 15.7 or newer for the raw diff
   endpoint; older instances fall back to per-file diff reconstruction.
 
@@ -571,9 +571,9 @@ allowed with provenance warnings. Symlinked sources are accepted, and `cr`
 records the canonical path plus fingerprints of the resolved files.
 
 When deploying a profile without the interactive wizard, run
-`cr init --non-interactive` first to write the core non-secret profile shape,
-then use `set-credential` only for secrets that you are intentionally staging
-outside init. Example:
+`cr --profile <name> init --non-interactive` first to write the core non-secret
+profile shape, then use `set-credential` only for secrets that you are
+intentionally staging outside init. Example:
 
 GitHub App reviewer credentials store the App ID and private key only. The
 review profile stores installation routing: `discover_from_repository` for PR
@@ -1086,12 +1086,26 @@ instead of `--profile`.
 
 `list` prints the profile names. `add` writes a profile with the `init`
 defaults and prints the `set-credential` command that gives it a token; use
-`cr --profile <name> init` to choose the settings. `rename` renames the profile
-and its `repository_profiles` routes. Its credentials stay where they are, so
-nothing is entered again; the next review under the new name starts new local
-run and session state. `remove` deletes the profile, its routes, and the stored
-credentials no other profile uses. It asks for confirmation unless `--force` is
-given. If a credential cannot be deleted, the profile stays configured.
+`cr --profile <name> init` to choose the settings.
+
+`rename` renames the profile, its `repository_profiles` routes, and the local
+review state recorded under it: runs, reviewer cohorts, and named sessions. A
+review that was partly posted under the old name continues under the new one.
+The credentials keep their names, so nothing is entered again. A rename is
+refused while a review under that profile is running. If one is interrupted, run
+the same command again to finish it.
+
+`remove` deletes the profile, its routes, and the stored credentials nothing else
+in the config uses. It names each credential it keeps. It asks for confirmation
+unless `--force` is given. If a credential cannot be deleted, the profile stays
+configured.
+
+Two store ids can lead to one storage: two `keychain` stores, `local-os` and a
+store with the same OS backend, or two 1Password stores on one vault. `cr`
+compares the storage and the credential name, not the store ids. When the config
+does not say whether two 1Password stores share a vault, because one has no
+`vault_id`, `cr` assumes they do: `remove` and `config clear` keep the credential,
+and `set-credential` and `init` refuse to write it.
 
 ### `cr init`
 
@@ -1101,9 +1115,10 @@ cr --profile <name> init [flags]
 
 Creates or updates the profile named by `--profile`, which does not have to
 exist yet. If it exists, pass `--replace-profile` to replace the profile config.
-A new profile cannot take over the default credential name of another profile;
-name a different one with `--git-credential-ref`, `--reviewer-credential-ref`,
-or `--llm-credential-ref`.
+A credential name that `init` derives from the profile name is refused when
+another profile uses that credential, as after `cr profiles rename`. Name a
+different one with `--git-credential-ref`, `--reviewer-credential-ref`, or
+`--llm-credential-ref`, or type one in the interactive editor.
 
 Without `--non-interactive`, `cr init` opens an interactive workspace builder.
 The main menu stages changes in reusable areas before a final commit:
@@ -1166,7 +1181,9 @@ cr --profile <name> set-credential --store <id> --name <credential-name> --key <
 Writes one secret value to the selected credential store. The profile must be
 configured first, with `cr init` or `cr profiles add`. A credential that only
 other profiles declare is refused; one that no profile declares, such as a
-judge or identity-benchmark credential, is accepted. Globally allowed keys are
+judge or identity-benchmark credential, is accepted. A credential that the
+config also reaches through another store id is refused; see
+[`cr profiles`](#cr-profiles). Globally allowed keys are
 `git_token`, `github_app_private_key`, `anthropic_api_key`, `openai_api_key`,
 `system_one_api_key`, and `cloudflare_api_key`. When
 `config.yml` declares the target credential location, `set-credential` narrows
@@ -1296,7 +1313,9 @@ must match the selected profile provider.
 cr --profile <name> config clear [--all] [--dry-run] [--json]
 ```
 
-Deletes stored credentials declared by the selected profile.
+Deletes the stored credentials only the selected profile uses, each from its own
+store. A credential that another profile or an unselected definition may also use
+stays, and the result lists it under `kept`.
 
 Flags:
 

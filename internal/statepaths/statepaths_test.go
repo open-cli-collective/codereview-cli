@@ -695,3 +695,22 @@ func TestLockPathsRejectUnsafeSegments(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameDefaultSession(t *testing.T) {
+	name, err := DefaultSessionName("github.com_example_my%5Frepo_1", "a_b", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := DefaultSessionName("github.com_example_my%5Frepo_1", "c_d", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := RenameDefaultSession(name, "a_b", "c_d"); !ok || got != want {
+		t.Errorf("RenameDefaultSession = %q, %v; want %q", got, ok, want)
+	}
+	for _, other := range []string{"daily", "a_b", "default:notes", want} {
+		if got, ok := RenameDefaultSession(other, "a_b", "c_d"); ok || got != other {
+			t.Errorf("RenameDefaultSession(%q) = %q, %v; want it unchanged", other, got, ok)
+		}
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/open-cli-collective/cli-common/credstore"
@@ -357,7 +356,7 @@ request still take --profile.`,
 	var clearDryRun bool
 	clearCmd := &cobra.Command{
 		Use:   "clear",
-		Short: "Clear stored credentials declared by the selected profile",
+		Short: "Clear stored credentials only the selected profile uses",
 		Args:  exitcode.NoArgs("config clear takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger := root.NewProgressLogger(opts)
@@ -386,13 +385,9 @@ request still take --profile.`,
 			if err != nil {
 				return cmderr.Config(profileSpan.End(err))
 			}
-			refs, err := config.CredentialRefs(profile)
+			removable, kept, err := credentials.RemovableLocations(cfg, profileName)
 			if err != nil {
 				return cmderr.Config(profileSpan.End(err))
-			}
-			profiles, err := distinctCredentialProfiles(refs)
-			if err != nil {
-				return cmderr.Credential(profileSpan.End(err))
 			}
 			_ = profileSpan.End(nil)
 			storeSpan := logger.Start("config.clear", "open_credential_store", "active-profile")
@@ -416,22 +411,26 @@ request still take --profile.`,
 				DryRun:             clearDryRun,
 			}
 			clearSpan := logger.Start("config.clear", "clear_credentials", "active-profile")
-			for _, credentialProfile := range profiles {
-				keys, err := clearCredentialBundle(store, credentialProfile.Profile, clearDryRun)
+			for _, location := range removable {
+				keys, err := clearCredential(cmderr.BackendFlagChanged(cmd), cfg, location, clearDryRun)
 				if err != nil {
-					return cmderr.Credential(clearSpan.End(err))
+					return cmderr.Classify(clearSpan.End(err))
 				}
 				result.Cleared = append(result.Cleared, view.ClearedCredentialRef{
-					Ref:  credentialProfile.Full,
-					Keys: keys,
+					Ref:   location.Name,
+					Store: location.Store,
+					Keys:  keys,
 				})
+			}
+			for _, location := range kept {
+				result.Kept = append(result.Kept, view.KeptCredentialRef{Ref: location.Name, Store: location.Store})
 			}
 			_ = clearSpan.End(nil)
 			if clearAll {
 				configSpan := logger.Start("config.clear", "remove_profile_config", profileName)
 				change, err := removeProfileFromConfig(path, cfg, profileName, clearDryRun)
 				if err != nil {
-					return configSpan.End(fmt.Errorf("config clear --all credentials already cleared for profile %q (%s), but config reset failed: %w", profileName, credentialRefList(profiles), err))
+					return configSpan.End(fmt.Errorf("config clear --all credentials already cleared for profile %q (%s), but config reset failed: %w", profileName, locationNames(removable), err))
 				}
 				_ = configSpan.End(nil)
 				result.ConfigProfileRemoved = change.profileRemoved
@@ -1039,11 +1038,18 @@ func removeEmptyConfigDir(dir string) {
 	}
 }
 
-func clearCredentialBundle(store *credstore.Store, profile string, dryRun bool) ([]string, error) {
-	if dryRun {
-		return store.ListBundle(profile)
+// clearCredential deletes one credential from its own store, or lists its keys
+// in a dry run.
+func clearCredential(backendFlagSet bool, cfg config.File, location config.CredentialLocation, dryRun bool) ([]string, error) {
+	store, bundle, err := credentials.OpenLocation(backendFlagSet, cfg, location)
+	if err != nil {
+		return nil, err
 	}
-	return store.DeleteBundle(profile)
+	defer store.Close()
+	if dryRun {
+		return store.ListBundle(bundle)
+	}
+	return store.DeleteBundle(bundle)
 }
 
 func resolvedSecretsStoreViewPtr(resolved credentials.ResolvedSecretsStore) *view.ConfigSecretsStore {
@@ -1083,31 +1089,13 @@ func clearCacheRoot(dryRun bool) (view.CacheClear, error) {
 	return cache, nil
 }
 
-func distinctCredentialProfiles(refs []config.CredentialRef) ([]credentials.Ref, error) {
-	seen := map[string]credentials.Ref{}
-	for _, ref := range refs {
-		parsed, err := credentials.ParseRef(ref.Ref)
-		if err != nil {
-			return nil, err
-		}
-		seen[parsed.Full] = parsed
+func locationNames(locations []config.CredentialLocation) string {
+	if len(locations) == 0 {
+		return "none"
 	}
-	names := make([]string, 0, len(seen))
-	for ref := range seen {
-		names = append(names, ref)
-	}
-	sort.Strings(names)
-	out := make([]credentials.Ref, 0, len(names))
-	for _, ref := range names {
-		out = append(out, seen[ref])
-	}
-	return out, nil
-}
-
-func credentialRefList(refs []credentials.Ref) string {
-	names := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		names = append(names, ref.Full)
+	names := make([]string, 0, len(locations))
+	for _, location := range locations {
+		names = append(names, location.Name)
 	}
 	return strings.Join(names, ", ")
 }

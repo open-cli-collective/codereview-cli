@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2435,6 +2436,66 @@ func TestConfigClearDefaultClearsActiveProfileOnlyAndPreservesData(t *testing.T)
 	if got, err := os.ReadFile(dataFile); err != nil || string(got) != "keep" {
 		t.Fatalf("data sentinel = (%q,%v), want kept", got, err)
 	}
+}
+
+func TestConfigClearKeepsCredentialsAnotherProfileUses(t *testing.T) {
+	for _, args := range [][]string{{}, {"--dry-run"}, {"--all"}, {"--all", "--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cfg := fileBackendConfig(t)
+			// A second store id for the same file store, and an LLM key home shares.
+			cfg.Secrets.Stores["second-id"] = cfg.Secrets.Stores[testFileCredentialStoreID]
+			home := cfg.Profiles["home"]
+			home.Git.Credential = config.CredentialLocation{Store: "second-id", Name: "codereview/work-reviewer"}
+			home.LLM = cfg.Profiles["work"].LLM
+			cfg.Profiles["home"] = home
+			path := saveTestConfig(t, cfg)
+			seedFileBackend(t, "work", map[string]string{credentials.GitTokenKey: "work-token"})
+			seedFileBackend(t, "work-reviewer", map[string]string{credentials.GitTokenKey: "reviewer-token"})
+			seedFileBackend(t, "work-llm", map[string]string{credentials.AnthropicAPIKeyKey: "llm-token"})
+			cmd, out := newTestCommand(path)
+
+			if err := root.Execute(cmd, append([]string{"--profile", "work", "config", "clear", "--json"}, args...)); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			var got view.ConfigClear
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
+			}
+			if want := []view.ClearedCredentialRef{{Ref: "codereview/work", Store: testFileCredentialStoreID, Keys: []string{credentials.GitTokenKey}}}; !reflect.DeepEqual(got.Cleared, want) {
+				t.Errorf("cleared = %#v, want %#v", got.Cleared, want)
+			}
+			if want := []view.KeptCredentialRef{
+				{Ref: "codereview/work-reviewer", Store: testFileCredentialStoreID},
+				{Ref: "codereview/work-llm", Store: testFileCredentialStoreID},
+			}; !reflect.DeepEqual(got.Kept, want) {
+				t.Errorf("kept = %#v, want %#v", got.Kept, want)
+			}
+			if slices.Contains(args, "--dry-run") {
+				assertFileBackendPresent(t, "work", credentials.GitTokenKey)
+			} else {
+				assertFileBackendMissing(t, "work", credentials.GitTokenKey)
+			}
+			assertFileBackendPresent(t, "work-reviewer", credentials.GitTokenKey)
+			assertFileBackendPresent(t, "work-llm", credentials.AnthropicAPIKeyKey)
+		})
+	}
+}
+
+func TestConfigClearDeletesEachCredentialFromItsOwnStore(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	work := cfg.Profiles["work"]
+	work.Git.Credential.Store = "test-memory"
+	cfg.Profiles["work"] = work
+	path := saveTestConfig(t, cfg)
+	seedFileBackend(t, "work", map[string]string{credentials.GitTokenKey: "not-this-profile"})
+	seedFileBackend(t, "work-llm", map[string]string{credentials.AnthropicAPIKeyKey: "llm-token"})
+	cmd, _ := newTestCommand(path)
+
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "clear"}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	assertFileBackendMissing(t, "work-llm", credentials.AnthropicAPIKeyKey)
+	assertFileBackendPresent(t, "work", credentials.GitTokenKey)
 }
 
 func TestConfigClearDryRunReportsActiveProfileAndPreservesState(t *testing.T) {

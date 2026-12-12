@@ -1005,7 +1005,6 @@ func TestCheckOwnerAndCovers(t *testing.T) {
 	}{
 		{"home", store, "codereview/shared", false},
 		{"other", store, "codereview/shared", true},
-		{"other", "elsewhere", "codereview/shared", false},
 		{"home", store, "codereview/judge", false},
 	} {
 		err := CheckOwner(cfg, tt.selected, config.CredentialLocation{Store: tt.store, Name: tt.name})

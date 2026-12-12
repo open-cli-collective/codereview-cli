@@ -81,6 +81,9 @@ plans, posting, gates, ledger state, hooks, normal output, or exit semantics.
 
 ## Profile selection
 
+Source of truth: https://github.com/open-cli-collective/cli-common/blob/main/docs/scriptability.md, §6
+Local convenience copy, if present: `../cli-common/docs/scriptability.md`
+
 Every command that uses an account or credential requires `--profile <name>`.
 The root command's `PersistentPreRunE` enforces it through
 `cli-common/profile/profilecmd`; `internal/cmd/root/profile.go` supplies the
@@ -91,6 +94,27 @@ must not set its own `PersistentPreRun` hook, which would replace the guard.
 
 `cr` passes `--profile` explicitly to the `cr` processes it starts
 (`benchmark run`). It sets `CR_PROFILE` for lifecycle hooks and never reads it.
+
+Credentials differ from §6 on purpose. §6 gives each profile one credential
+bundle under its own segment, which no other profile shares. A `cr` profile
+composes repository access, a reviewer, and an LLM runtime, names each
+credential explicitly, and may share it with other profiles. `profilescmd`
+therefore implements `profilecmd.Host` over `config.yml` instead of using
+`profile.Set`, and `internal/credentials/location.go` holds the rules that
+replace the unshared segment:
+
+- `CheckOwner` refuses a credential only other profiles declare.
+- `CheckOverwrite` refuses to write one the config also reaches through another
+  store id.
+- `RemovableLocations` decides what `profiles remove` and `config clear` delete.
+
+All three compare the storage a location resolves to, not its store id. Any new
+code that deletes or overwrites a credential must use them.
+
+The ledger keys runs, reviewer cohorts, and named sessions by profile name.
+`datalifecycle.RenameProfiles` moves them with a config rename, so every rename
+goes through it. A new table or name with a profile in it belongs in
+`ledger.Store.RenameProfiles`.
 
 ## Author preflight
 

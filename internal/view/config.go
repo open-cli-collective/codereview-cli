@@ -617,6 +617,7 @@ type ConfigClear struct {
 	ActiveSecretsStore   *ConfigSecretsStore    `json:"active_secrets_profile,omitempty"`
 	DryRun               bool                   `json:"dry_run"`
 	Cleared              []ClearedCredentialRef `json:"cleared"`
+	Kept                 []KeptCredentialRef    `json:"kept,omitempty"`
 	ConfigProfileRemoved string                 `json:"config_profile_removed,omitempty"`
 	ConfigPathRemoved    string                 `json:"config_path_removed,omitempty"`
 	Cache                *CacheClear            `json:"cache,omitempty"`
@@ -624,8 +625,16 @@ type ConfigClear struct {
 
 // ClearedCredentialRef describes the keys removed from one credential ref.
 type ClearedCredentialRef struct {
-	Ref  string   `json:"ref"`
-	Keys []string `json:"keys"`
+	Ref   string   `json:"ref"`
+	Store string   `json:"store"`
+	Keys  []string `json:"keys"`
+}
+
+// KeptCredentialRef is a credential left in place because something else in the
+// config may use it.
+type KeptCredentialRef struct {
+	Ref   string `json:"ref"`
+	Store string `json:"store"`
 }
 
 // CacheClear describes cache cleanup performed by `config clear --all`.
@@ -666,6 +675,16 @@ func RenderConfigClearText(w io.Writer, result ConfigClear) error {
 	for _, cleared := range result.Cleared {
 		if _, err := fmt.Fprintf(w, "  - %s: %d key(s)\n", cleared.Ref, len(cleared.Keys)); err != nil {
 			return err
+		}
+	}
+	if len(result.Kept) > 0 {
+		if _, err := fmt.Fprintln(w, "Kept credentials something else in the config may use:"); err != nil {
+			return err
+		}
+		for _, kept := range result.Kept {
+			if _, err := fmt.Fprintf(w, "  - %s in store %s\n", kept.Ref, kept.Store); err != nil {
+				return err
+			}
 		}
 	}
 	if result.ConfigProfileRemoved != "" {

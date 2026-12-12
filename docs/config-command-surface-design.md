@@ -127,8 +127,8 @@ Required semantics:
 Owns:
 
 - `cr config route list [--json]`
-- `cr config route set ...`
-- `cr config route unset ...`
+- `cr --profile <name> config route set ...`
+- `cr --profile <name> config route unset ...`
 
 Must not own:
 
@@ -196,9 +196,9 @@ preflight, and agents use the same matching code, so the three cannot disagree.
 
 Owns:
 
-- `cr config agent-source list [--json]`
-- `cr config agent-source add <path>`
-- `cr config agent-source remove <path>`
+- `cr --profile <name> config agent-source list [--json]`
+- `cr --profile <name> config agent-source add <path>`
+- `cr --profile <name> config agent-source remove <path>`
 
 Must not own:
 

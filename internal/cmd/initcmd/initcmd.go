@@ -29,6 +29,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/configedit"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/modelcatalog"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
@@ -267,9 +268,12 @@ type initDeps struct {
 	configPath         func(*root.Options) (string, error)
 	loadConfig         func(string) (config.File, bool, error)
 	saveConfig         func(string, config.File) error
-	openStore          func(string, bool, config.File) (initStore, error)
-	openResolvedStore  func(credentials.ResolvedSecretsStore, string, bool, config.File) (initStore, error)
-	readSecret         func(io.Reader, bool, string, string, string) (string, bool, error)
+	// renameProfiles moves local review state from the old profile names to
+	// the new ones around save, which writes the config with the new names.
+	renameProfiles    func(renames map[string]string, save func() error) error
+	openStore         func(string, bool, config.File) (initStore, error)
+	openResolvedStore func(credentials.ResolvedSecretsStore, string, bool, config.File) (initStore, error)
+	readSecret        func(io.Reader, bool, string, string, string) (string, bool, error)
 }
 
 type initPlan struct {
@@ -316,6 +320,7 @@ type initSessionPlan struct {
 	path                string
 	originalCfg         config.File
 	cfg                 config.File
+	renames             map[string]string
 	profileNames        []string
 	profileRefs         map[string][]config.CredentialRef
 	writes              map[string]map[string]string
@@ -552,6 +557,9 @@ func (deps initDeps) withDefaults() initDeps {
 	if deps.saveConfig == nil {
 		deps.saveConfig = defaults.saveConfig
 	}
+	if deps.renameProfiles == nil {
+		deps.renameProfiles = func(_ map[string]string, save func() error) error { return save() }
+	}
 	if deps.openStore == nil {
 		deps.openStore = defaults.openStore
 	}
@@ -597,15 +605,15 @@ configure; init creates it when it does not exist yet.`,
 	cmd.Flags().StringVar(&flags.gitHost, "git-host", flags.gitHost, "Git host")
 	cmd.Flags().StringVar(&flags.gitAuth, "git-auth-mode", flags.gitAuth, "Git credential auth mode")
 	cmd.Flags().StringVar(&flags.gitGitHubAppID, "git-github-app-id", "", "GitHub App ID for Git github_app auth")
-	cmd.Flags().StringVar(&flags.gitRef, "git-credential-ref", "", "Git credential name")
-	cmd.Flags().StringVar(&flags.reviewerRef, "reviewer-credential-ref", "", "Reviewer credential name")
+	cmd.Flags().StringVar(&flags.gitRef, gitCredentialRefFlag, "", "Git credential name")
+	cmd.Flags().StringVar(&flags.reviewerRef, reviewerCredentialRefFlag, "", "Reviewer credential name")
 	cmd.Flags().StringVar(&flags.reviewerAuth, "reviewer-auth-mode", flags.reviewerAuth, "Reviewer credential auth mode")
 	cmd.Flags().StringVar(&flags.reviewerGitHubAppID, "reviewer-github-app-id", "", "GitHub App ID for reviewer github_app auth")
 	cmd.Flags().BoolVar(&flags.disableReviewer, "disable-reviewer", false, "Disable separate reviewer credentials")
 	cmd.Flags().StringVar(&flags.llmProvider, "llm-provider", flags.llmProvider, "LLM provider")
 	cmd.Flags().StringVar(&flags.llmAuth, "llm-auth", flags.llmAuth, "LLM auth mode")
 	cmd.Flags().StringVar(&flags.llmAdapter, "llm-adapter", flags.llmAdapter, "LLM adapter")
-	cmd.Flags().StringVar(&flags.llmRef, "llm-credential-ref", "", "LLM credential name")
+	cmd.Flags().StringVar(&flags.llmRef, llmCredentialRefFlag, "", "LLM credential name")
 	cmd.Flags().StringVar(&flags.llmReviewerTier, "llm-reviewer-model-tier", "", "Reviewer model tier override")
 	cmd.Flags().BoolVar(&flags.clearLLMReviewer, "clear-llm-reviewer-model-tier", false, "Clear the configured reviewer model tier")
 	cmd.Flags().StringArrayVar(&flags.agentSources, "agent-source", nil, "Agent source ref (repeatable)")
@@ -628,9 +636,9 @@ configure; init creates it when it does not exist yet.`,
 const addTimeout = 5 * time.Second
 
 // AddProfile configures a new profile with init's defaults, as
-// "cr --profile name init --non-interactive" does. It writes no secret; the
-// next set-credential command goes to stderr.
-func AddProfile(opts *root.Options, name string) error {
+// "cr --profile name init --non-interactive" does with the root flags given to
+// rootCmd. It writes no secret; the next set-credential command goes to stderr.
+func AddProfile(rootCmd *cobra.Command, opts *root.Options, name string) error {
 	addOpts := *opts
 	addOpts.Profile = name
 	addOpts.Stdout = io.Discard
@@ -648,6 +656,8 @@ func AddProfile(opts *root.Options, name string) error {
 			return &profile.UsageError{Msg: fmt.Sprintf("profile %q exists already", name)}
 		}
 		cmd := newInitCommand(&addOpts)
+		cmd.Flags().AddFlagSet(rootCmd.PersistentFlags())
+		cmd.SetContext(rootCmd.Context())
 		if err := cmd.ParseFlags([]string{"--non-interactive"}); err != nil {
 			return err
 		}
@@ -663,6 +673,9 @@ func runInit(cmd *cobra.Command, opts *root.Options, flags initOptions) error {
 		return cmderr.Config(err)
 	}
 	deps := defaultInitDeps()
+	deps.renameProfiles = func(renames map[string]string, save func() error) error {
+		return datalifecycle.RenameProfiles(cmd.Context(), root.NewProgressLogger(opts), renames, save)
+	}
 	deps.loadConfig = func(path string) (config.File, bool, error) {
 		return loadConfigForInitWithCatalog(path, catalog)
 	}
@@ -1104,6 +1117,9 @@ func stageStandaloneInteractiveInitRepositoryAccess(session initSessionDraft, dr
 			return initSessionDraft{}, exitcode.Usage(err)
 		}
 		scope.CredentialRef = ref
+		if err := checkDerivedDefinitionCredential(session.cfg, "", session.cfg.RepositoryAccess[name].Git.Credential, initCredentialLocation(scope.CredentialStore, ref)); err != nil {
+			return initSessionDraft{}, cmderr.Config(err)
+		}
 	}
 
 	working := cloneInitConfigFile(session.cfg)
@@ -1316,6 +1332,9 @@ func stageStandaloneInteractiveInitLLMRuntime(session initSessionDraft, draft in
 		if err != nil {
 			return initSessionDraft{}, exitcode.Usage(err)
 		}
+		if err := checkDerivedDefinitionCredential(working, "", working.LLMRuntimes[name].Credential, initCredentialLocation(runtime.CredentialStore, ref)); err != nil {
+			return initSessionDraft{}, cmderr.Config(err)
+		}
 		runtime.CredentialRef = ref
 	}
 	working.LLMRuntimes[name] = runtime.exportConfig()
@@ -1425,6 +1444,9 @@ func stageStandaloneInteractiveInitReviewerEntity(session initSessionDraft, flag
 			ref, err := initCredentialRefFromSeed(name)
 			if err != nil {
 				return initSessionDraft{}, exitcode.Usage(err)
+			}
+			if err := checkDerivedDefinitionCredential(working, "", config.CredentialLocation{}, initCredentialLocation(entity.CredentialStore, ref)); err != nil {
+				return initSessionDraft{}, cmderr.Config(err)
 			}
 			entity.CredentialRef = ref
 		}
@@ -3456,18 +3478,16 @@ func buildNonInteractiveInitPlan(cmd *cobra.Command, opts *root.Options, flags i
 			}
 		}
 	}
-	if previousProfile == nil {
-		for _, derived := range []struct{ flag, given, store, name string }{
-			{"--git-credential-ref", flags.gitRef, gitStore, gitRef},
-			{"--reviewer-credential-ref", flags.reviewerRef, reviewerStore, reviewerRef},
-			{"--llm-credential-ref", flags.llmRef, llmStore, llmRef},
-		} {
-			if derived.given != "" || derived.name == "" {
-				continue
-			}
-			if err := credentials.CheckOwner(cfg, profileName, config.CredentialLocation{Store: derived.store, Name: derived.name}); err != nil {
-				return initPlan{}, cmderr.Config(fmt.Errorf("%w; name this profile's credential with %s", err, derived.flag))
-			}
+	for _, derived := range []struct{ flag, given, store, name string }{
+		{gitCredentialRefFlag, flags.gitRef, gitStore, gitRef},
+		{reviewerCredentialRefFlag, flags.reviewerRef, reviewerStore, reviewerRef},
+		{llmCredentialRefFlag, flags.llmRef, llmStore, llmRef},
+	} {
+		if derived.given != "" || derived.name == "" {
+			continue
+		}
+		if err := checkDerivedCredential(cfg, profileName, derived.flag, config.CredentialLocation{Store: derived.store, Name: derived.name}); err != nil {
+			return initPlan{}, cmderr.Config(err)
 		}
 	}
 	profile := config.Profile{
@@ -3637,6 +3657,9 @@ func buildInteractiveInitWorkspace(cmd *cobra.Command, opts *root.Options, flags
 	if err != nil {
 		return initWorkspaceDraft{}, err
 	}
+	if err := checkDerivedProfileCredentials(working, profileName, profile, draft); err != nil {
+		return initWorkspaceDraft{}, cmderr.Config(err)
+	}
 	working, profile = materializeProfileRepositoryAccess(working, profileName, profile)
 	working, profile = materializeProfileReviewerEntity(working, profileName, profile)
 	working, profile = materializeProfileLLMRuntime(working, profileName, profile)
@@ -3715,11 +3738,25 @@ func resolveHistoricProfileName(session initSessionDraft, currentName string, dr
 		originalName = preservedOriginal
 	}
 	if originalName == "" {
-		if _, exists := session.originalCfg.Profiles[currentName]; exists {
+		// A new profile can take the name another one had at the start.
+		_, renamedAway := renamedProfiles(session)[currentName]
+		if _, exists := session.originalCfg.Profiles[currentName]; exists && !renamedAway {
 			originalName = currentName
 		}
 	}
 	return originalName
+}
+
+// renamedProfiles maps the name each renamed profile has in config.yml to its
+// name in session.
+func renamedProfiles(session initSessionDraft) map[string]string {
+	renames := map[string]string{}
+	for current, original := range session.touchedProfiles {
+		if _, saved := session.originalCfg.Profiles[original]; saved && original != current {
+			renames[original] = current
+		}
+	}
+	return renames
 }
 
 func buildInteractiveInitSessionPlan(opts *root.Options, session initSessionDraft) (initSessionPlan, error) {
@@ -3787,6 +3824,7 @@ func buildInteractiveInitSessionPlan(opts *root.Options, session initSessionDraf
 		path:                session.path,
 		originalCfg:         cloneInitConfigFile(session.originalCfg),
 		cfg:                 cloneInitConfigFile(session.cfg),
+		renames:             renamedProfiles(session),
 		profileNames:        profileNames,
 		profileRefs:         profileRefs,
 		writes:              writes,
@@ -3802,6 +3840,9 @@ func buildInteractiveInitSessionPlan(opts *root.Options, session initSessionDraf
 func touchedInteractiveInitPreviousProfile(session initSessionDraft, profileName string) *config.Profile {
 	originalName := strings.TrimSpace(session.touchedProfiles[profileName])
 	if originalName == "" {
+		if _, renamedAway := renamedProfiles(session)[profileName]; renamedAway {
+			return nil
+		}
 		originalName = profileName
 	}
 	previousProfile, ok := session.originalCfg.Profiles[originalName]
@@ -4263,6 +4304,11 @@ func deleteInteractiveInitLLMRuntime(session initSessionDraft, runtimeName strin
 		replacementLLM, err = initLLMConfigForReplacement("replacement", replacement)
 		if err != nil {
 			return initSessionDraft{}, err
+		}
+		if replacementLLM.Credential.Name != "" && strings.TrimSpace(replacement.CredentialRef) == "" {
+			if err := checkDerivedDefinitionCredential(session.cfg, "", config.CredentialLocation{}, replacementLLM.Credential); err != nil {
+				return initSessionDraft{}, cmderr.Config(err)
+			}
 		}
 		if session.cfg.LLMRuntimes == nil {
 			session.cfg.LLMRuntimes = map[string]config.LLMConfig{}
@@ -5547,6 +5593,7 @@ type initReviewerCredentialCleanupGroup = credentials.ReviewerCredentialCleanupG
 type initApplicationPlan struct {
 	path            string
 	cfg             config.File
+	renames         map[string]string
 	credentialPlan  []initCredentialPlanEntry
 	writes          map[string]map[string]string
 	overwriteRefs   map[string]bool
@@ -6314,6 +6361,7 @@ func applyInteractiveInitSessionPlan(opts *root.Options, deps initDeps, plan ini
 	if err := applyInitApplicationPlan(opts, deps, initApplicationPlan{
 		path:           plan.path,
 		cfg:            plan.cfg,
+		renames:        plan.renames,
 		credentialPlan: plan.credentialPlan,
 		writes:         plan.writes,
 		overwriteRefs:  plan.overwriteRefs,
@@ -6499,16 +6547,38 @@ func applyInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplic
 		if err != nil {
 			return cmderr.Config(err)
 		}
+		for _, group := range writeGroups {
+			for ref := range group.Writes {
+				if err := credentials.CheckOverwrite(plan.cfg, initCredentialLocation(group.Resolved.ID, ref)); err != nil {
+					return cmderr.Config(err)
+				}
+			}
+		}
 	}
 	cleanupGroups, err := credentials.GroupStaleReviewerCredentialCleanupsByStore(plan.cfg, plan.credentialPlan)
 	if err != nil {
 		return cmderr.Config(err)
 	}
+	save := func() error { return saveInitApplicationPlan(opts, deps, plan, writeGroups) }
+	if len(plan.renames) > 0 {
+		err = deps.renameProfiles(plan.renames, save)
+	} else {
+		err = save()
+	}
+	if err != nil {
+		return err
+	}
+	return applyStaleReviewerCredentialCleanups(opts, deps, plan.backendFlagSet, plan.cfg, cleanupGroups)
+}
+
+// saveInitApplicationPlan writes the plan's secrets, then its config.
+func saveInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplicationPlan, writeGroups []credentials.WriteGroup) error {
 	touchedCredentialRefs := map[string]struct{}{}
 	for _, group := range writeGroups {
 		store := plan.primaryStore
 		closeStore := false
 		if store == nil || !sameInitCredentialStore(group.Resolved, plan.primaryResolved) {
+			var err error
 			store, err = openInitStoreForEntry(deps, opts, plan.backendFlagSet, plan.cfg, initCredentialPlanEntry{SecretsStore: group.Resolved})
 			if err != nil {
 				if config.IsConfigSelection(err) {
@@ -6552,7 +6622,7 @@ func applyInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplic
 		}
 		return err
 	}
-	return applyStaleReviewerCredentialCleanups(opts, deps, plan.backendFlagSet, plan.cfg, cleanupGroups)
+	return nil
 }
 
 func applyInitPlan(opts *root.Options, flags initOptions, deps initDeps, plan initPlan) error {

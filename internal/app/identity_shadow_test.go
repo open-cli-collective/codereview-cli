@@ -13,8 +13,10 @@ import (
 	"github.com/open-cli-collective/cli-common/statedirtest"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/config/configtest"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
 	"github.com/open-cli-collective/codereview-cli/internal/gate"
+	"github.com/open-cli-collective/codereview-cli/internal/identityshadow"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/outbox"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
@@ -77,6 +79,23 @@ func TestCloneIdentityShadowSnapshotAndAttemptPathOwnsValuesAndUsesRunArtifactPa
 	}
 	if _, _, present, err := cloneIdentityShadowSnapshotAndAttemptPath(pipeline.ArtifactPathsFromDir(runDir), nil, false); err != nil || present {
 		t.Fatalf("nil snapshot preparation = present:%t err:%v", present, err)
+	}
+}
+
+func TestIdentityJudgeKeyResolverRefusesAnotherProfilesCredential(t *testing.T) {
+	location := config.CredentialLocation{Store: config.LocalOSCredentialStoreID, Name: "codereview/work-judge"}
+	cfg := configtest.File()
+	work := cfg.Profiles["home"]
+	work.Git.Credential = location
+	cfg.Profiles["work"] = work
+	stores := newRuntimeCredentialStores(cfg, "", false, "judge", nil)
+
+	_, err := identityJudgeKeyResolver(cfg, "home", stores)(context.Background(), "system_one", identityshadow.Credential{Store: location.Store, Name: location.Name})
+	if !errors.Is(err, config.ErrInvalid) || !strings.Contains(err.Error(), "belongs to profile work") {
+		t.Fatalf("resolver = %v, want config.ErrInvalid naming profile work", err)
+	}
+	if len(stores.stores) != 0 {
+		t.Fatalf("resolver opened stores: %#v", stores.stores)
 	}
 }
 

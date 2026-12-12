@@ -450,8 +450,16 @@ func validateRepositoryAccessDocument(ctx initPromptContext, document initLinear
 			return err
 		}
 	}
-	if err := validateRequiredCredentialRef(document.fieldValue(initRepositoryAccessFieldCredentialName)); err != nil {
+	credentialName := strings.TrimSpace(document.fieldValue(initRepositoryAccessFieldCredentialName))
+	if err := validateRequiredCredentialRef(credentialName); err != nil {
 		return err
+	}
+	if index := document.fieldIndexByID(initRepositoryAccessFieldCredentialName); index >= 0 && document[index].AutoManaged {
+		current := ctx.ExistingConfig.RepositoryAccess[document.selectedValue(initRepositoryAccessFieldSelection)].Git.Credential
+		derived := initCredentialLocation(document.selectedValue(initRepositoryAccessFieldCredentialStore), credentialName)
+		if err := checkDerivedDefinitionCredential(ctx.ExistingConfig, "", current, derived); err != nil {
+			return err
+		}
 	}
 	status, ok := repositoryAccessCredentialStatusForDocument(ctx, document)
 	if !ok {

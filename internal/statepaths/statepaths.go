@@ -444,6 +444,30 @@ func ResumeScope(profile, postingIdentity string) (string, error) {
 	return encodeDelimiterSegment(profile) + "__" + encodeDelimiterSegment(postingIdentity), nil
 }
 
+const defaultSessionPrefix = "default:"
+
+// DefaultSessionName returns the name of the session a profile and posting
+// identity reuse for one pull request when the user names none.
+func DefaultSessionName(prKey, profile, postingIdentity string) (string, error) {
+	scope, err := ResumeScope(profile, postingIdentity)
+	if err != nil {
+		return "", err
+	}
+	return defaultSessionPrefix + prKey + "__" + scope, nil
+}
+
+// RenameDefaultSession returns name as DefaultSessionName builds it for profile
+// to, and whether name is a default session name of profile from.
+func RenameDefaultSession(name, from, to string) (string, bool) {
+	// No part contains the delimiter: each one is encoded.
+	parts := strings.Split(name, "__")
+	if !strings.HasPrefix(name, defaultSessionPrefix) || len(parts) != 3 || parts[1] != encodeDelimiterSegment(from) {
+		return name, false
+	}
+	parts[1] = encodeDelimiterSegment(to)
+	return strings.Join(parts, "__"), true
+}
+
 // KeyHash returns the 12-character hash over the full resume-key tuple.
 func KeyHash(prKey, headSHA, baseSHA, profile, postingIdentity string) string {
 	hash := sha256.Sum256(lengthPrefixedTuple(prKey, headSHA, baseSHA, profile, postingIdentity))

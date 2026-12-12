@@ -146,7 +146,7 @@ secret ingress.
 
 | Purpose | Auth/provider | Name default | Required keys | Optional keys | Keep/defer/overwrite semantics | Migration rule |
 |---------|---------------|-------------|---------------|---------------|--------------------------------|----------------|
-| User Git auth | `pat` | `codereview/<profile>` | `git_token` | None | Keep preserves existing store/name and key. Defer stores the credential location and prints follow-up `cr set-credential --store ... --name ...`. Overwrite writes `git_token` through the selected credential store only. | Profile rename preserves the credential location. Regenerate only with explicit key migration or overwrite. |
+| User Git auth | `pat` | `codereview/<profile>` | `git_token` | None | Keep preserves existing store/name and key. Defer stores the credential location and prints follow-up `cr --profile <name> set-credential --store ... --name ...`. Overwrite writes `git_token` through the selected credential store only. | Profile rename preserves the credential location. Regenerate only with explicit key migration or overwrite. |
 | Reviewer Git auth | `pat` | `codereview/<profile>-reviewer`, or label-derived for new interactive reviewer entities | `git_token` | None | Interactive reviewer setup collects `git_token` inline before staging a new or changed reviewer credential location. Keep preserves an unchanged credential location. Clearing the reviewer section removes the location from config but does not delete secrets. | Profile rename and reviewer label edits preserve existing credential locations. No implicit rename/migration. |
 | User Git auth or reviewer entity auth | `github_app` | Same purpose-specific defaults as PAT | `github_app_private_key` | None | Keep preserves bundle. GitHub App IDs are non-secret config (`github_app.app_id`). Interactive reviewer setup collects the App ID as config and the private key as the only secret before staging a new or changed reviewer credential location. Reviewer profile installation routing is stored in `profiles.<name>.reviewer.github_app_installation`, not the credential bundle. Scripted/deferred flows print a follow-up command for the private key only. Overwrite writes only keys the user provided, with required-key validation before saving. | Migration is explicit only: never leave config pointing at a partially moved credential location. |
 | Git auth | `oauth_device` | None | None | None | Unsupported in v1. The wizard must not offer it as a selectable mode. | Future OAuth work must amend this document. |
@@ -219,9 +219,9 @@ inherited, including benchmark reviewer model overrides.
 
 Scripted installs should remain readable. The intended shape is:
 
-1. Run `cr init --non-interactive` for the profile's core non-secret config and
-   any secrets intentionally supplied through stdin/env ingress.
-2. Use `cr set-credential` for scripted, deferred, or post-init credential
+1. Run `cr --profile <name> init --non-interactive` for the profile's core
+   non-secret config and any secrets intentionally supplied through stdin/env ingress.
+2. Use `cr --profile <name> set-credential` for scripted, deferred, or post-init credential
    bundles.
 3. Use `cr config route`, `cr config agent-source`, `cr config llm models`,
    and `cr config retention` for narrow idempotent
@@ -309,9 +309,9 @@ effort_map:
   large: medium
 ```
 
-Inspect with `cr config llm efforts list --json`, set an entry with
-`cr config llm efforts set small max`, or remove it with
-`cr config llm efforts unset small`. These commands edit the selected profile's
+Inspect with `cr --profile <name> config llm efforts list --json`, set an entry
+with `cr --profile <name> config llm efforts set small max`, or remove it with
+`cr --profile <name> config llm efforts unset small`. These commands edit the selected profile's
 shared LLM runtime, so other profiles referencing it see the same changes.
 Both interactive and non-interactive init preserve the map.
 

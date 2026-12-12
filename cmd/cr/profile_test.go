@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
 	"github.com/open-cli-collective/cli-common/profile"
@@ -19,6 +21,9 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/ledger"
+	"github.com/open-cli-collective/codereview-cli/internal/runlock"
+	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
 // saveMainConfig gives the test its own home with cfg as config.yml.
@@ -141,6 +146,99 @@ func TestProfileWithUnsupportedNameIsFixedByRenaming(t *testing.T) {
 	}
 }
 
+func TestProfilesAddHandlesBackendLikeInit(t *testing.T) {
+	saveMainConfig(t, mainTestConfig())
+	for _, backend := range []string{"nonsense", "file"} {
+		initCode, _, initErr := runCR("", "--backend", backend, "--profile", "by-init-"+backend, "init", "--non-interactive")
+		addCode, _, addErr := runCR("", "--backend", backend, "profiles", "add", "by-add-"+backend)
+		if addCode != initCode || (backend == "nonsense") != (addCode != 0) {
+			t.Errorf("--backend %s: init = %d (%q), profiles add = %d (%q); want the same", backend, initCode, initErr, addCode, addErr)
+		}
+	}
+	if _, stdout, _ := runCR("", "profiles", "list"); strings.Contains(stdout, "nonsense") {
+		t.Errorf("profiles = %q, want none saved with a bad backend", stdout)
+	}
+}
+
+func TestProfilesRenameMovesReviewState(t *testing.T) {
+	path := saveMainConfig(t, mainCredentialCommandTestConfig())
+	layout, err := statepaths.DefaultLayoutEnsured()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLedger := func(use func(*ledger.Store) error) {
+		t.Helper()
+		store, err := ledger.Open(context.Background(), layout.LedgerDB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(use(store), store.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withLedger(func(store *ledger.Store) error {
+		_, err := store.AllocateRun(context.Background(), ledger.AllocateRunParams{
+			PRKey: "github.com_example_widget_1", PRURL: "https://github.com/example/widget/pull/1", RunID: "run-1",
+			SHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), Profile: "default", PostingIdentity: "bot",
+			PostMode: ledger.PostModeLive, StartedAt: time.Now(), ArtifactPath: t.TempDir(),
+		})
+		return err
+	})
+	recorded := func() (profile string) {
+		t.Helper()
+		withLedger(func(store *ledger.Store) error {
+			run, err := store.GetRun(context.Background(), "run-1")
+			profile = run.Profile
+			return err
+		})
+		return profile
+	}
+	configured := func() []string {
+		t.Helper()
+		index, err := config.LoadProfileIndex(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return index.Names
+	}
+
+	// A review that is still running keeps both names as they are.
+	lockPath, err := layout.RunActivityLock("run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := runlock.AcquireShared(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCR("", "profiles", "rename", "default", "work")
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitcode.Failure || !strings.Contains(stderr, "in progress") || recorded() != "default" || !slices.Equal(configured(), []string{"default"}) {
+		t.Fatalf("rename during a review = %d, %q; run under %s, profiles %v", code, stderr, recorded(), configured())
+	}
+
+	// A refused rename moves nothing.
+	if code, _, _ := runCR("", "profiles", "rename", "missing", "work"); code != exitcode.UsageError || recorded() != "default" {
+		t.Fatalf("rename of a missing profile = %d, run under %s", code, recorded())
+	}
+
+	// An earlier rename stopped after it moved the records.
+	withLedger(func(store *ledger.Store) error {
+		return store.RenameProfiles(context.Background(), map[string]string{"default": "work"})
+	})
+	if code, _, stderr := runCR("", "profiles", "rename", "default", "work"); code != 0 {
+		t.Fatalf("rename = %d, %q", code, stderr)
+	}
+	if recorded() != "work" || !slices.Equal(configured(), []string{"work"}) {
+		t.Fatalf("run under %s, profiles %v; want work", recorded(), configured())
+	}
+	if code, _, stderr := runCR("", "profiles", "rename", "work", "home"); code != 0 || recorded() != "home" {
+		t.Fatalf("second rename = %d, %q, run under %s", code, stderr, recorded())
+	}
+}
+
 func TestProfilesUsageErrorsExitTwo(t *testing.T) {
 	saveMainConfig(t, mainTestConfig())
 	for _, args := range [][]string{
@@ -185,9 +283,14 @@ func TestProfilesLifecycle(t *testing.T) {
 		t.Fatalf("resolve-profile after rename = %q, want home", stdout)
 	}
 	// The renamed profile still holds codereview/work, so a new work profile
-	// must not take it over.
-	if code, _, stderr := runCR("", "profiles", "add", "work"); code != exitcode.UsageError || !strings.Contains(stderr, "belongs to profile home") {
-		t.Fatalf("add work again = %d, %q", code, stderr)
+	// must not take it over. The command in the error adds it.
+	remedy := "cr --profile work init --non-interactive --git-credential-ref <credential-name>"
+	if code, _, stderr := runCR("", "profiles", "add", "work"); code != exitcode.UsageError || !strings.Contains(stderr, "belongs to profile home") || !strings.Contains(stderr, remedy) {
+		t.Fatalf("add work again = %d, %q, want %q", code, stderr, remedy)
+	}
+	args := strings.Fields(strings.Replace(remedy, "<credential-name>", "codereview/work-2", 1))[1:]
+	if code, _, stderr := runCR("", args...); code != 0 {
+		t.Fatalf("cr %q = %d, %q", args, code, stderr)
 	}
 }
 
@@ -255,6 +358,40 @@ func TestProfilesRemoveDeletesOnlyItsOwnCredentials(t *testing.T) {
 	}
 	if code, _, stderr := runCR("", "config", "credential-store", "get", "test-file"); code != 0 {
 		t.Fatalf("credential-store get after the last remove = %d, %q", code, stderr)
+	}
+}
+
+func TestOneStorageUnderTwoStoreIDsIsOneCredential(t *testing.T) {
+	cfg := mainCredentialCommandTestConfig()
+	cfg.Secrets.Stores["second-id"] = cfg.Secrets.Stores["test-file"]
+	home := cfg.Profiles["default"]
+	home.Git.Credential.Store = "second-id"
+	cfg.Profiles["home"] = home
+	saveMainConfig(t, cfg)
+	store, err := credstore.Open(credentials.ServiceName, &credstore.Options{AllowedKeys: credentials.AllowedKeys(), Backend: credstore.BackendFile})
+	if err != nil {
+		t.Fatalf("open file store: %v", err)
+	}
+	defer store.Close()
+	if err := store.Set("default", credentials.GitTokenKey, "first"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	stored := func() string {
+		t.Helper()
+		value, err := store.Get("default", credentials.GitTokenKey)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		return value
+	}
+
+	code, _, stderr := runCR("second", "--profile", "home", "set-credential", "--store", "second-id", "--name", "codereview/default", "--key", "git_token", "--stdin", "--overwrite")
+	if code != exitcode.UsageError || !strings.Contains(stderr, "used by profile default") || stored() != "first" {
+		t.Fatalf("set-credential = %d, %q, stored %q; want it refused", code, stderr, stored())
+	}
+	code, _, stderr = runCR("", "profiles", "remove", "--force", "home")
+	if code != 0 || !strings.Contains(stderr, "kept credential codereview/default in store second-id") || stored() != "first" {
+		t.Fatalf("remove = %d, %q, stored %q; want the credential kept", code, stderr, stored())
 	}
 }
 

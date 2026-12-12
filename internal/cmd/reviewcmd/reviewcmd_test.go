@@ -509,22 +509,32 @@ func TestReviewActsAsTheProfileNamedOverTheMappedOne(t *testing.T) {
 			Repos:     []string{"bar"},
 		},
 	}}
-	runner := &fakeRunner{result: testPipelineResult(false)}
-	cmd, _, errOut := newTestCommandWithStderr(t, cfg, func(_ context.Context, req app.OpenRequest) (app.Runtime, error) {
-		if req.Profile.Git.Credential.Name != "codereview/home" {
-			t.Fatalf("runtime profile credential ref = %q, want explicit home", req.Profile.Git.Credential.Name)
-		}
-		return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
-	}, false)
+	for _, quiet := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quiet=%v", quiet), func(t *testing.T) {
+			runner := &fakeRunner{result: testPipelineResult(false)}
+			cmd, _, errOut := newTestCommandWithStderr(t, cfg, func(_ context.Context, req app.OpenRequest) (app.Runtime, error) {
+				if req.Profile.Git.Credential.Name != "codereview/home" {
+					t.Fatalf("runtime profile credential ref = %q, want explicit home", req.Profile.Git.Credential.Name)
+				}
+				return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
+			}, quiet)
 
-	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/rianjs/bar/pull/29", "--dry-run"}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if len(runner.requests) != 1 || runner.requests[0].ProfileName != "home" {
-		t.Fatalf("request profile = %#v, want home", runner.requests)
-	}
-	if want := "note: repository_profiles maps github.com/rianjs/bar to work; acting as home, named by --profile"; !strings.Contains(errOut.String(), want) {
-		t.Fatalf("stderr = %q, want %q", errOut.String(), want)
+			if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/rianjs/bar/pull/29", "--dry-run"}); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if len(runner.requests) != 1 || runner.requests[0].ProfileName != "home" {
+				t.Fatalf("request profile = %#v, want home", runner.requests)
+			}
+			if quiet {
+				if errOut.Len() != 0 {
+					t.Fatalf("stderr = %q, want nothing with --quiet", errOut.String())
+				}
+				return
+			}
+			if want := "note: repository_profiles maps github.com/rianjs/bar to work; acting as home, named by --profile"; !strings.Contains(errOut.String(), want) {
+				t.Fatalf("stderr = %q, want %q", errOut.String(), want)
+			}
+		})
 	}
 }
 

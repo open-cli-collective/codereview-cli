@@ -1458,16 +1458,92 @@ func CredentialRefs(profile Profile) ([]CredentialRef, error) {
 		refs = append(refs, reviewerRef)
 	}
 
-	if profile.LLM.Auth == LLMAuthAPIKey {
-		refs = append(refs, CredentialRef{
-			Purpose:  "llm",
-			Store:    profile.LLM.Credential.Store,
-			Ref:      profile.LLM.Credential.Name,
-			Mode:     string(LLMAuthAPIKey),
-			Provider: string(profile.LLM.Provider),
-		})
+	if llmRef, ok := llmCredentialRef(profile.LLM); ok {
+		refs = append(refs, llmRef)
 	}
 	return refs, nil
+}
+
+func llmCredentialRef(llm LLMConfig) (CredentialRef, bool) {
+	if llm.Auth != LLMAuthAPIKey {
+		return CredentialRef{}, false
+	}
+	return CredentialRef{
+		Purpose:  "llm",
+		Store:    llm.Credential.Store,
+		Ref:      llm.Credential.Name,
+		Mode:     string(LLMAuthAPIKey),
+		Provider: string(llm.Provider),
+	}, true
+}
+
+// CredentialUse is one place in the config that names a credential: a profile,
+// through the definitions it selects, or a definition no profile selects.
+type CredentialUse struct {
+	// Profile is the profile's name, empty for a definition.
+	Profile string
+	// Definition is the definition's config path, empty for a profile.
+	Definition string
+	Ref        CredentialRef
+}
+
+// Location returns the credential the use names.
+func (u CredentialUse) Location() CredentialLocation {
+	return CredentialLocation{Store: u.Ref.Store, Name: u.Ref.Ref}
+}
+
+// CredentialUses returns every use of a credential in cfg: by profile, then by
+// the reusable definitions that no profile selects.
+func CredentialUses(cfg File) ([]CredentialUse, error) {
+	cfg = cfg.normalized()
+	var uses []CredentialUse
+	selected := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		profile := cfg.Profiles[name]
+		selected["repository_access."+profile.RepositoryAccess] = true
+		selected["llm_runtimes."+profile.LLMRuntime] = true
+		if profile.Reviewer.Kind == ProfileReviewerKindEntity {
+			selected["reviewer_entities."+profile.Reviewer.Entity] = true
+		}
+		refs, err := CredentialRefs(profile)
+		if err != nil {
+			return nil, fmt.Errorf("profiles.%s: %w", name, err)
+		}
+		for _, ref := range refs {
+			uses = append(uses, CredentialUse{Profile: name, Ref: ref})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.RepositoryAccess)) {
+		path := "repository_access." + name
+		if selected[path] {
+			continue
+		}
+		git := cfg.RepositoryAccess[name].Git
+		ref, err := gitCredentialRef("git", git.AuthMode, git.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		uses = append(uses, CredentialUse{Definition: path, Ref: ref})
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.ReviewerEntities)) {
+		path := "reviewer_entities." + name
+		if selected[path] {
+			continue
+		}
+		entity := cfg.ReviewerEntities[name]
+		ref, err := gitCredentialRef("reviewer_credentials", entity.AuthMode, entity.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		uses = append(uses, CredentialUse{Definition: path, Ref: ref})
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.LLMRuntimes)) {
+		path := "llm_runtimes." + name
+		if ref, ok := llmCredentialRef(cfg.LLMRuntimes[name]); ok && !selected[path] {
+			uses = append(uses, CredentialUse{Definition: path, Ref: ref})
+		}
+	}
+	return uses, nil
 }
 
 // PinnedGitHubAppInstallationIDForGit returns the profile-level pinned

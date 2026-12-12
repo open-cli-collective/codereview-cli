@@ -89,8 +89,8 @@ func TestInitNonInteractiveRefusesAnotherProfilesDefaultCredential(t *testing.T)
 	store := newFakeInitStore(nil)
 	flags.gitTokenEnv = "CR_GIT_TOKEN"
 	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "work", strings.NewReader(""), flags, store)
-	if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), "--git-credential-ref") {
-		t.Fatalf("error = %v (exit %d), want a usage error naming --git-credential-ref", err, got)
+	if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), "cr --profile work init --non-interactive --git-credential-ref <credential-name>") {
+		t.Fatalf("error = %v (exit %d), want a usage error with the command that names another credential", err, got)
 	}
 	flags.gitRef = "codereview/work-2"
 	if _, _, err := runNonInteractiveInitWithFakeStore(t, path, "work", strings.NewReader(""), flags, store); err != nil {
@@ -11209,7 +11209,7 @@ func newTestInitProfileV2EditorWithModelMap(profileName string, routeText string
 		Draft:            draft,
 		GitScopes:        testInitProfileV2GitScopes(),
 		SelectedGitScope: testInitProfileV2GitScopeName,
-		catalog:          llm.Catalog(),
+		config:           config.File{}.WithCatalog(llm.Catalog()),
 		Document:         document,
 	}
 }
@@ -12474,6 +12474,15 @@ func TestInitInteractiveMenuRenameProfileReconcilesRoutes(t *testing.T) {
 		configPath: func(*root.Options) (string, error) { return path, nil },
 		loadConfig: loadConfigForInit,
 		saveConfig: config.Save,
+		renameProfiles: func(renames map[string]string, save func() error) error {
+			if want := map[string]string{"work": "office"}; !reflect.DeepEqual(renames, want) {
+				t.Fatalf("renamed profiles = %v, want %v", renames, want)
+			}
+			if index, err := config.LoadProfileIndex(path); err != nil || !slices.Contains(index.Names, "work") {
+				t.Fatalf("profiles before the save = %v, %v", index.Names, err)
+			}
+			return save()
+		},
 	}
 
 	if err := runInitWithDeps(&cobra.Command{}, opts, initOptions{}, deps); err != nil {

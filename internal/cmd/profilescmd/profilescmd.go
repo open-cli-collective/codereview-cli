@@ -17,11 +17,13 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/configedit"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/modelcatalog"
 )
 
-// AddFunc configures a new profile with the defaults of `cr init`.
-type AddFunc func(opts *root.Options, name string) error
+// AddFunc configures a new profile with the defaults of `cr init` and the root
+// flags given to rootCmd.
+type AddFunc func(rootCmd *cobra.Command, opts *root.Options, name string) error
 
 // Register returns the registration of the shared profiles command.
 func Register(add AddFunc) root.RegisterFunc {
@@ -66,13 +68,13 @@ func (h *host) List() ([]string, error) {
 
 // Add configures a profile with the defaults of `cr init`.
 func (h *host) Add(name string) error {
-	return h.add(h.opts, name)
+	return h.add(h.root, h.opts, name)
 }
 
-// Rename renames a profile and the repository routes that name it. Its
-// credentials keep their names.
+// Rename renames a profile, the repository routes that name it and the local
+// review state recorded under it. Its credentials keep their names.
 func (h *host) Rename(from, to string) error {
-	return h.edit(func(cfg *config.File) error {
+	rename := func(cfg *config.File) error {
 		if _, ok := cfg.Profiles[from]; !ok {
 			return unknown(from, *cfg)
 		}
@@ -82,6 +84,21 @@ func (h *host) Rename(from, to string) error {
 		renamed, _, err := configedit.RenameProfile(*cfg, from, to)
 		*cfg = renamed
 		return err
+	}
+	path, catalog, err := h.source()
+	if err != nil {
+		return err
+	}
+	// Review state moves only for a rename the config accepts.
+	cfg, err := config.LoadWithCatalog(path, catalog)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	if err := rename(&cfg); err != nil {
+		return cmderr.Config(err)
+	}
+	return datalifecycle.RenameProfiles(h.root.Context(), root.NewProgressLogger(h.opts), map[string]string{from: to}, func() error {
+		return h.edit(rename)
 	})
 }
 
@@ -97,20 +114,17 @@ func (h *host) Remove(name string) error {
 	if err != nil {
 		return cmderr.Config(err)
 	}
-	removed, ok := cfg.Profiles[name]
-	if !ok {
+	if _, ok := cfg.Profiles[name]; !ok {
 		return unknown(name, cfg)
 	}
-	locations, err := declaredLocations(removed)
+	removable, kept, err := credentials.RemovableLocations(cfg, name)
 	if err != nil {
 		return cmderr.Config(err)
 	}
-	kept := keptLocations(cfg, name)
-	for _, location := range locations {
-		if kept[location] {
-			fmt.Fprintf(h.opts.Stderr, "kept credential %s in store %s: something else in the config uses it\n", location.Name, location.Store)
-			continue
-		}
+	for _, location := range kept {
+		fmt.Fprintf(h.opts.Stderr, "kept credential %s in store %s: something else in the config may use it\n", location.Name, location.Store)
+	}
+	for _, location := range removable {
 		if err := h.deleteCredential(cfg, location); err != nil {
 			return fmt.Errorf("profile %q is still configured: %w", name, err)
 		}
@@ -120,14 +134,14 @@ func (h *host) Remove(name string) error {
 		if !ok {
 			return nil
 		}
-		now, err := declaredLocations(current)
+		nowRemovable, nowKept, err := credentials.RemovableLocations(*cfg, name)
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(now, locations) {
+		if !slices.Equal(nowRemovable, removable) || !slices.Equal(nowKept, kept) {
 			return fmt.Errorf("profile %q changed its credentials while it was being removed; run the command again", name)
 		}
-		forgetIdentities(cfg, current, kept)
+		forgetIdentities(cfg, current, removable)
 		delete(cfg.Profiles, name)
 		cfg.RepositoryProfiles = configedit.PruneRepositoryProfileRoutes(cfg.RepositoryProfiles, name)
 		return nil
@@ -135,20 +149,12 @@ func (h *host) Remove(name string) error {
 }
 
 func (h *host) deleteCredential(cfg config.File, location config.CredentialLocation) error {
-	ref, err := credentials.ParseRef(location.Name)
-	if err != nil {
-		return cmderr.Credential(err)
-	}
-	resolved, err := credentials.ResolveCredentialStore(cfg, location.Store)
-	if err != nil {
-		return cmderr.Config(err)
-	}
-	store, err := credentials.OpenResolvedStore(h.opts.Backend, cmderr.BackendFlagChanged(h.root), cfg, resolved)
+	store, bundle, err := credentials.OpenLocation(cmderr.BackendFlagChanged(h.root), cfg, location)
 	if err != nil {
 		return cmderr.Classify(err)
 	}
 	defer store.Close()
-	if _, err := store.DeleteBundle(ref.Profile); err != nil {
+	if _, err := store.DeleteBundle(bundle); err != nil {
 		return cmderr.Credential(fmt.Errorf("delete credential %s in store %s: %w", location.Name, location.Store, err))
 	}
 	return nil
@@ -183,63 +189,14 @@ func unknown(name string, cfg config.File) error {
 	return profile.Unknown(name, slices.Collect(maps.Keys(cfg.Profiles)), root.Bin)
 }
 
-// declaredLocations returns the distinct credentials p names, in order.
-func declaredLocations(p config.Profile) ([]config.CredentialLocation, error) {
-	refs, err := config.CredentialRefs(p)
-	if err != nil {
-		return nil, err
-	}
-	var locations []config.CredentialLocation
-	for _, ref := range refs {
-		location := config.CredentialLocation{Store: ref.Store, Name: ref.Ref}
-		if !slices.Contains(locations, location) {
-			locations = append(locations, location)
-		}
-	}
-	return locations, nil
-}
-
-// keptLocations returns the credentials that must survive removing profile
-// name: those of every other profile, and of every definition name does not use.
-func keptLocations(cfg config.File, name string) map[config.CredentialLocation]bool {
-	kept := map[config.CredentialLocation]bool{}
-	removed := cfg.Profiles[name]
-	for other, p := range cfg.Profiles {
-		if other == name {
-			continue
-		}
-		kept[p.Git.Credential] = true
-		kept[p.LLM.Credential] = true
-		if p.ReviewerCredentials != nil {
-			kept[p.ReviewerCredentials.Credential] = true
-		}
-	}
-	for id, access := range cfg.RepositoryAccess {
-		if id != removed.RepositoryAccess {
-			kept[access.Git.Credential] = true
-		}
-	}
-	for id, entity := range cfg.ReviewerEntities {
-		if id != removed.Reviewer.Entity {
-			kept[entity.Credential] = true
-		}
-	}
-	for id, runtime := range cfg.LLMRuntimes {
-		if id != removed.LLMRuntime {
-			kept[runtime.Credential] = true
-		}
-	}
-	return kept
-}
-
 // forgetIdentities clears the cached account names of the definitions whose
 // credentials were deleted with p; the definitions themselves stay reusable.
-func forgetIdentities(cfg *config.File, p config.Profile, kept map[config.CredentialLocation]bool) {
-	if access, ok := cfg.RepositoryAccess[p.RepositoryAccess]; ok && !kept[access.Git.Credential] {
+func forgetIdentities(cfg *config.File, p config.Profile, deleted []config.CredentialLocation) {
+	if access, ok := cfg.RepositoryAccess[p.RepositoryAccess]; ok && slices.Contains(deleted, access.Git.Credential) {
 		access.Git.IdentityCache = ""
 		cfg.RepositoryAccess[p.RepositoryAccess] = access
 	}
-	if entity, ok := cfg.ReviewerEntities[p.Reviewer.Entity]; ok && !kept[entity.Credential] {
+	if entity, ok := cfg.ReviewerEntities[p.Reviewer.Entity]; ok && slices.Contains(deleted, entity.Credential) {
 		entity.IdentityCache = ""
 		cfg.ReviewerEntities[p.Reviewer.Entity] = entity
 	}

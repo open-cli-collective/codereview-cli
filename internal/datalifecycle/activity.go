@@ -115,6 +115,31 @@ type runClaim struct {
 // only inspects: a lock file that does not exist is not held, and is not
 // created.
 func claimRun(layout statepaths.Layout, run ledger.Run, now time.Time, probe bool) (*runClaim, bool, error) {
+	claim, busy, err := claimRunLocks(layout, run, probe)
+	if err != nil || busy {
+		return nil, busy, err
+	}
+	grace := ActivityGrace
+	if claim.neverLocked {
+		grace = LegacyActivityGrace
+	}
+	if run.Outcome == nil && validateArtifactPath(layout, run.ArtifactPath) == nil && modifiedSince(run.ArtifactPath, now.Add(-grace)) {
+		claim.release(false)
+		return nil, true, nil
+	}
+	return claim, false, nil
+}
+
+// runLocksHeld reports whether another process holds one of run's locks.
+func runLocksHeld(layout statepaths.Layout, run ledger.Run) (bool, error) {
+	claim, busy, err := claimRunLocks(layout, run, true)
+	claim.release(false)
+	return busy, err
+}
+
+// claimRunLocks takes run's activity lock and, for a live run, its resume-key
+// lock.
+func claimRunLocks(layout statepaths.Layout, run ledger.Run, probe bool) (*runClaim, bool, error) {
 	claim, busy, err := claimRunID(layout, run.RunID, probe)
 	if err != nil || busy {
 		return nil, busy, err
@@ -132,14 +157,6 @@ func claimRun(layout statepaths.Layout, run ledger.Run, now time.Time, probe boo
 			}
 			claim.key = lock
 		}
-	}
-	grace := ActivityGrace
-	if claim.neverLocked {
-		grace = LegacyActivityGrace
-	}
-	if run.Outcome == nil && validateArtifactPath(layout, run.ArtifactPath) == nil && modifiedSince(run.ArtifactPath, now.Add(-grace)) {
-		claim.release(false)
-		return nil, true, nil
 	}
 	return claim, false, nil
 }

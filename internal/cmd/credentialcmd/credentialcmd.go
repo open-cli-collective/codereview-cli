@@ -92,7 +92,11 @@ func runSetCredential(cmd *cobra.Command, opts *root.Options, flags setCredentia
 	if err != nil {
 		return result, cmderr.Config(err)
 	}
-	if err := credentials.CheckOwner(cfg, opts.Profile, config.CredentialLocation{Store: strings.TrimSpace(flags.store), Name: flags.name}); err != nil {
+	location := config.CredentialLocation{Store: strings.TrimSpace(flags.store), Name: flags.name}
+	if err := credentials.CheckOwner(cfg, opts.Profile, location); err != nil {
+		return result, cmderr.Config(err)
+	}
+	if err := credentials.CheckOverwrite(cfg, location); err != nil {
 		return result, cmderr.Config(err)
 	}
 	if err := credentials.ValidateAllowedKeyForConfig(cfg, flags.name, flags.key); err != nil {
