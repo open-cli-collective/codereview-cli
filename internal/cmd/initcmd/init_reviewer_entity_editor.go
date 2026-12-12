@@ -243,6 +243,17 @@ func (s reviewerEntityEditorState) draftFromDocument(ctx initPromptContext, docu
 		return initDraft{}, err
 	}
 	editDraft.ReviewerCredentialStore = initCredentialStoreDraftValue(document.selectedValue(initReviewerEntityFieldCredentialStore))
+	if index := document.fieldIndexByID(initReviewerEntityFieldSecretLocation); index >= 0 && document[index].AutoManaged {
+		owner := ctx.ExistingProfileName
+		if ctx.StandaloneReviewerEntityMode {
+			owner = ""
+		}
+		current := initCredentialLocation(s.seed.ReviewerCredentialStore, strings.TrimSpace(s.seed.ReviewerCredentialRef))
+		derived := initCredentialLocation(editDraft.ReviewerCredentialStore, firstNonEmpty(strings.TrimSpace(reviewerSecretLocation), s.standardReviewerRef))
+		if err := checkDerivedDefinitionCredential(ctx.ExistingConfig, owner, current, derived); err != nil {
+			return initDraft{}, err
+		}
+	}
 	appID, err := reviewerEntityGitHubAppIDFromDocument(s.kind, document)
 	if err != nil {
 		return initDraft{}, err

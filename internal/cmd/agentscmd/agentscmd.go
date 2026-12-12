@@ -106,7 +106,7 @@ func addCommonFlags(cmd *cobra.Command, flags *commandFlags) {
 	root.AddJSONFlag(cmd, &flags.jsonOutput)
 }
 
-// buildCatalog loads config, resolves the active profile, optionally resolves a PR,
+// buildCatalog loads config, resolves the profile named by --profile, optionally resolves a PR,
 // manages provider lifetime, and loads the trusted agent catalog.
 func buildCatalog(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory ProviderFactory, flags commandFlags, prArg string) (agents.Catalog, error) {
 	cfg, err := cmdruntime.LoadConfig(opts)
@@ -115,28 +115,19 @@ func buildCatalog(ctx context.Context, cmd *cobra.Command, opts *root.Options, f
 	}
 	var ref gitprovider.PRRef
 	var urlProvider prref.Provider
-	profile := config.Profile{}
 	hasPR := strings.TrimSpace(prArg) != ""
 	if hasPR {
-		var err error
 		ref, urlProvider, err = prref.ParsePullURL(prArg)
 		if err != nil {
 			return agents.Catalog{}, exitcode.Usage(err)
 		}
-		_, profile, err = config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-			Host:      ref.Host,
-			Namespace: ref.Owner,
-			Repo:      ref.Repo,
-		})
-		if err != nil {
-			return agents.Catalog{}, cmderr.Config(err)
-		}
-	} else {
-		var err error
-		_, profile, err = config.ResolveProfile(cfg, opts.Profile)
-		if err != nil {
-			return agents.Catalog{}, cmderr.Config(err)
-		}
+	}
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
+	if err != nil {
+		return agents.Catalog{}, cmderr.Config(err)
+	}
+	if hasPR {
+		root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	}
 	loadOptions := agents.LoadOptions{
 		ProfileDirs: append([]string(nil), profile.AgentSources...),

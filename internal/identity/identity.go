@@ -4,7 +4,6 @@ package identity
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
@@ -51,31 +50,20 @@ func Refresh(ctx context.Context, cfg config.File, profileName string, resolver 
 	return cfg, []ProfileResult{result}, changed, nil
 }
 
-// RefreshAll refreshes every configured profile identity cache.
-func RefreshAll(ctx context.Context, cfg config.File, resolver Resolver) (config.File, []ProfileResult, bool, error) {
-	original := normalizeForUpdate(cfg)
-	names := make([]string, 0, len(original.Profiles))
-	for name := range original.Profiles {
-		names = append(names, name)
+// RefreshAll refreshes both identity caches of the selected profile: its
+// repository access and, when it declares one, its reviewer. A failed lookup
+// returns cfg unchanged.
+func RefreshAll(ctx context.Context, cfg config.File, profileName string, resolver Resolver) (config.File, []ProfileResult, bool, error) {
+	cfg = normalizeForUpdate(cfg)
+	name, profile, err := config.ResolveProfile(cfg, profileName)
+	if err != nil {
+		return cfg, nil, false, err
 	}
-	sort.Strings(names)
-
-	// Keep a second independent copy: updated may be mutated before a later
-	// profile fails, while original is returned for rollback semantics.
-	updated := normalizeForUpdate(original)
-	results := make([]ProfileResult, 0, len(names))
-	changed := false
-	for _, name := range names {
-		profile := updated.Profiles[name]
-		updatedProfile, profileResults, profileChanged, err := refreshAllProfile(ctx, name, profile, resolver)
-		if err != nil {
-			return original, nil, false, err
-		}
-		updated = applyIdentityCacheUpdates(updated, name, profile, updatedProfile, profileResults)
-		results = append(results, profileResults...)
-		changed = changed || profileChanged
+	updatedProfile, results, changed, err := refreshAllProfile(ctx, name, profile, resolver)
+	if err != nil {
+		return cfg, nil, false, err
 	}
-	return updated, results, changed, nil
+	return applyIdentityCacheUpdates(cfg, name, profile, updatedProfile, results), results, changed, nil
 }
 
 func refreshProfile(ctx context.Context, name string, profile config.Profile, resolver Resolver) (config.Profile, ProfileResult, bool, error) {

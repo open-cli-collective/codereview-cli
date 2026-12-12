@@ -683,6 +683,27 @@ func TestRenderConfigClearTextIncludesResetFields(t *testing.T) {
 	}
 }
 
+func TestRenderConfigClearTextListsKeptCredentials(t *testing.T) {
+	var out bytes.Buffer
+	if err := RenderConfigClearText(&out, ConfigClear{
+		Backend:       "file",
+		BackendSource: "credential_store",
+		Cleared:       []ClearedCredentialRef{},
+		Kept: []KeptCredentialRef{
+			{Ref: "codereview/work", Store: "local-os"},
+			{Ref: "codereview/work-llm", Store: "team-vault"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := "Kept credentials something else in the config may use:\n" +
+		"  - codereview/work in store local-os\n" +
+		"  - codereview/work-llm in store team-vault\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("text output =\n%s\nwant it to contain\n%s", out.String(), want)
+	}
+}
+
 func TestRenderConfigClearTextIncludesDryRun(t *testing.T) {
 	var out bytes.Buffer
 	result := ConfigClear{

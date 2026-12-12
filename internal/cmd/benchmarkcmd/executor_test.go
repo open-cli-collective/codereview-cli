@@ -27,7 +27,7 @@ func TestRunRejectsInProcessWithCRBinBeforeArtifacts(t *testing.T) {
 	resultsDir := filepath.Join(t.TempDir(), "results")
 
 	err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--results-dir", resultsDir,
 		"--in-process",
 		"--cr-bin", "cr",
@@ -52,7 +52,7 @@ func TestRunInProcessManifestUsesExplicitMarker(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,

@@ -212,7 +212,7 @@ func TestIdentitySelectionRequiresOneExplicitCompleteSelector(t *testing.T) {
 	for index, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			outputDir := filepath.Join(dir, fmt.Sprintf("output-%d", index))
-			flags := append([]string{"benchmark", "run", suitePath, "--max-calls", "0", "--results-dir", outputDir}, test.flags...)
+			flags := append([]string{"--profile", "home", "benchmark", "run", suitePath, "--max-calls", "0", "--results-dir", outputDir}, test.flags...)
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			if err := root.Execute(cmd, flags); err == nil {
 				t.Fatal("invalid selector succeeded")
@@ -287,7 +287,7 @@ func TestIdentityRunDirectAndCandidateSelectionPublishResolvedConfiguration(t *t
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			outputDir := filepath.Join(dir, "run-"+test.name)
-			args := append([]string{"benchmark", "run", suitePath}, test.selector...)
+			args := append([]string{"--profile", "home", "benchmark", "run", suitePath}, test.selector...)
 			args = append(args, "--max-calls", "0", "--results-dir", outputDir)
 			cmd, stdout, _, _ := newReplayCommandForTest(t, nil)
 			if err := root.Execute(cmd, args); err != nil {
@@ -348,7 +348,7 @@ func TestReviewRunRejectsExplicitIdentityOnlyFlags(t *testing.T) {
 	for index, extra := range tests {
 		t.Run(strings.Join(extra, "_"), func(t *testing.T) {
 			outputDir := filepath.Join(dir, fmt.Sprintf("review-output-%d", index))
-			args := append([]string{"benchmark", "run", suitePath}, extra...)
+			args := append([]string{"--profile", "home", "benchmark", "run", suitePath}, extra...)
 			args = append(args, "--results-dir", outputDir)
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			err := root.Execute(cmd, args)
@@ -398,7 +398,7 @@ func TestIdentityRunRejectsExplicitReviewOnlyFlagsAndSystemOneContextAcknowledge
 	for index, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			outputDir := filepath.Join(dir, fmt.Sprintf("identity-output-%d", index))
-			args := []string{"benchmark", "run", suitePath, "--provider", "primary", "--model", "model", "--max-calls", "0", "--results-dir", outputDir}
+			args := []string{"--profile", "home", "benchmark", "run", suitePath, "--provider", "primary", "--model", "model", "--max-calls", "0", "--results-dir", outputDir}
 			args = append(args, test.flag...)
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			err := root.Execute(cmd, args)
@@ -448,7 +448,7 @@ func TestUnknownExplicitTaskDoesNotFallBackToReviewSuite(t *testing.T) {
 	}
 	outputDir := filepath.Join(dir, "output")
 	cmd, _, _, _ := newReplayCommandForTest(t, nil)
-	err := root.Execute(cmd, []string{"benchmark", "run", suitePath, "--results-dir", outputDir, "--max-calls", "0"})
+	err := root.Execute(cmd, []string{"--profile", "home", "benchmark", "run", suitePath, "--results-dir", outputDir, "--max-calls", "0"})
 	if err == nil || !strings.Contains(err.Error(), "unsupported identity suite task") {
 		t.Fatalf("unsupported task error = %v, want explicit identity task failure", err)
 	}

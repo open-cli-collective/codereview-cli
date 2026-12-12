@@ -1248,6 +1248,37 @@ func TestEvaluatePartialRunScopeMismatchErrors(t *testing.T) {
 	}
 }
 
+func TestEvaluateContinuesAPartlyPostedRunAfterAProfileRename(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.allocateRun(t, "run-partial", testBaseSHA, ledger.PostModeLive)
+	insertAction(t, fixture.store, submitReviewAction(t, "run-partial", "submit-1", ledger.PlannedActionPending, true, review.ReviewEventApprove))
+	setPartialRollup(t, fixture, "run-partial", marker.RollupOutcomeApproved)
+	fixture.req.Profile = "work"
+
+	result, err := Evaluate(context.Background(), fixture.opts(), fixture.req)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if result.Status != StatusError || result.Decision.Kind != gate.DecisionError {
+		t.Fatalf("Evaluate with the run under the old name = %#v, want an error", result)
+	}
+
+	if _, err := fixture.store.RenameProfiles(context.Background(), map[string]string{"default": "work"}); err != nil {
+		t.Fatalf("RenameProfiles: %v", err)
+	}
+	result, err = Evaluate(context.Background(), fixture.opts(), fixture.req)
+	if err != nil {
+		t.Fatalf("Evaluate after the rename: %v", err)
+	}
+	defer releaseResultLock(t, result)
+	if result.Run.RunID != "run-partial" || result.Status == StatusError {
+		t.Fatalf("Evaluate after the rename = %#v, want run-partial to continue", result)
+	}
+	if runs := fixture.listRuns(t); len(runs) != 1 {
+		t.Fatalf("runs = %d, want no fresh run", len(runs))
+	}
+}
+
 func TestEvaluateStaleBaseLockAuthority(t *testing.T) {
 	tests := []struct {
 		name        string

@@ -695,3 +695,46 @@ func TestLockPathsRejectUnsafeSegments(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameDefaultSession(t *testing.T) {
+	name, err := DefaultSessionName("github.com_example_my%5Frepo_1", "a_b", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := DefaultSessionName("github.com_example_my%5Frepo_1", "c_d", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := RenameDefaultSession(name, "a_b", "c_d"); !ok || got != want {
+		t.Errorf("RenameDefaultSession = %q, %v; want %q", got, ok, want)
+	}
+	for _, other := range []string{"daily", "a_b", "default:notes", want} {
+		if got, ok := RenameDefaultSession(other, "a_b", "c_d"); ok || got != other {
+			t.Errorf("RenameDefaultSession(%q) = %q, %v; want it unchanged", other, got, ok)
+		}
+	}
+}
+
+func TestProfileLockSeparatesEveryName(t *testing.T) {
+	layout := Layout{DataRoot: t.TempDir()}
+	paths := map[string]string{}
+	// Two letter cases, a Windows device name, a separator, and a name longer
+	// than a file name can be.
+	for _, name := range []string{"work", "Work", "con", "a/b", strings.Repeat("x", 300)} {
+		path, err := layout.ProfileLock(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(path) != filepath.Join(layout.LocksRoot(), "profiles") || len(filepath.Base(path)) > 100 {
+			t.Errorf("ProfileLock(%.10q) = %s", name, path)
+		}
+		key := strings.ToLower(path)
+		if other, taken := paths[key]; taken {
+			t.Errorf("%q and %q share a lock file", name, other)
+		}
+		paths[key] = name
+	}
+	if _, err := layout.ProfileLock(""); err == nil {
+		t.Error("ProfileLock accepts an empty name")
+	}
+}

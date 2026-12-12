@@ -202,6 +202,19 @@ func (l Layout) LocksRoot() string {
 	return filepath.Join(l.DataRoot, "locks")
 }
 
+// ProfileLock returns the advisory lock path of a profile: a review holds it
+// shared from before it loads the profile until it exits, and a rename holds it
+// exclusively. Names that differ only by letter case get different files.
+func (l Layout) ProfileLock(profile string) (string, error) {
+	if err := requireNonEmpty("profile", profile); err != nil {
+		return "", err
+	}
+	// Only the hash: a name from before names were checked can be too long for
+	// a file name.
+	hash := sha256.Sum256([]byte(profile))
+	return filepath.Join(l.LocksRoot(), "profiles", hex.EncodeToString(hash[:])+".lock"), nil
+}
+
 // RunActivityLocksRoot returns the directory holding per-run activity locks.
 func (l Layout) RunActivityLocksRoot() string {
 	return filepath.Join(l.LocksRoot(), "runs")
@@ -442,6 +455,30 @@ func ResumeScope(profile, postingIdentity string) (string, error) {
 		return "", err
 	}
 	return encodeDelimiterSegment(profile) + "__" + encodeDelimiterSegment(postingIdentity), nil
+}
+
+const defaultSessionPrefix = "default:"
+
+// DefaultSessionName returns the name of the session a profile and posting
+// identity reuse for one pull request when the user names none.
+func DefaultSessionName(prKey, profile, postingIdentity string) (string, error) {
+	scope, err := ResumeScope(profile, postingIdentity)
+	if err != nil {
+		return "", err
+	}
+	return defaultSessionPrefix + prKey + "__" + scope, nil
+}
+
+// RenameDefaultSession returns name as DefaultSessionName builds it for profile
+// to, and whether name is a default session name of profile from.
+func RenameDefaultSession(name, from, to string) (string, bool) {
+	// No part contains the delimiter: each one is encoded.
+	parts := strings.Split(name, "__")
+	if !strings.HasPrefix(name, defaultSessionPrefix) || len(parts) != 3 || parts[1] != encodeDelimiterSegment(from) {
+		return name, false
+	}
+	parts[1] = encodeDelimiterSegment(to)
+	return strings.Join(parts, "__"), true
 }
 
 // KeyHash returns the 12-character hash over the full resume-key tuple.

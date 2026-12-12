@@ -44,12 +44,12 @@ intentionally unsupported.
 | config.secrets.stores | Configure secrets storage creates and edits user-configured credential stores. The built-in OS credential store is projected as `local-os` and is not persisted here. | Interactive main-menu secrets-storage flow only. Scripted credential writes choose an existing store explicitly. | Omitted means only the built-in OS credential store is available. Existing stores are pre-populated in the inventory. | Store ids must not be `local-os`. Store metadata is non-secret. Creating, editing, and deleting configured stores never deletes credential values. | #356 establishes explicit stores and removes ambient/default credential-store selection. |
 | config.repository_access | Configure repository access creates and edits reusable Git host/user credential definitions independently from review profiles. Profiles select one configured repository access item when composing a reviewer. | Interactive main-menu repository-access flow only for now. Future config commands may own scripted repository-access CRUD. | Omitted means no reusable repository access is configured yet. Existing profile Git blocks may be projected into repository access during the staged rewrite. | Repository access names are stable ids. Definitions store host, auth mode, non-secret GitHub App ID when applicable, and an explicit credential location. They never store secret values. | Repository-access data model tests and init repository-access UX tests. |
 | config.llm_runtimes | Configure LLM runtimes creates and edits reusable runtime definitions independently from review profiles. Profiles select one configured runtime when composing a reviewer. | Interactive main-menu LLM runtime flow only for now. Future config commands may own scripted runtime CRUD. | Omitted means no reusable runtimes are configured yet. The profile editor can send the user to the runtime flow when no runtime exists. Existing runtimes are pre-populated in the inventory. | Runtime names are stable ids. Subscription runtimes store only non-secret provider/auth/adapter settings. API-key runtimes store an explicit credential location and never the secret value. Deleting a runtime requires affected profiles to select a replacement or be edited. | #356 makes runtime setup standalone and keeps profile composition explicit. |
-| config.repository_profiles[] | Route editor opens directly with existing namespace and repo routes prefilled so the user can edit them in place or blank the field to remove all routes for the profile. | Existing `cr config route set` and `cr config route unset`; #186 documents route commands. #187 must not add a nested multi-route init grammar. | Empty or omitted means no automatic repository profile selection; runtime commands require `--profile` until exactly one matching route is configured. Shared matching routes require explicit `--profile`. Existing routes are prefilled on later runs. | Leaving the prefilled text unchanged preserves routes. Mutations must converge through shared route helpers and preserve unrelated routes. Blanking the field removes the profile's routes. | #177 extracts route helpers. #185 tests list/edit/remove, route canonicalization, and preservation. |
+| config.repository_profiles[] | Route editor opens directly with existing namespace and repo routes prefilled so the user can edit them in place or blank the field to remove all routes for the profile. | Existing `cr config route set` and `cr config route unset`; #186 documents route commands. #187 must not add a nested multi-route init grammar. | Empty or omitted means no mapping is recorded. Commands require `--profile` with or without one. Existing routes are prefilled on later runs. | Leaving the prefilled text unchanged preserves routes. Mutations must converge through shared route helpers and preserve unrelated routes. Blanking the field removes the profile's routes. | #177 extracts route helpers. #185 tests list/edit/remove, route canonicalization, and preservation. |
 | config.repository_profiles[].profile | Route wizard selects the profile that a route resolves to. | Existing `cr config route set --profile <name> ...`. | No default inside an entry; required when a route exists. Existing profile is pre-populated. | Overwrite only to an existing profile. Profile rename updates matching route entries. | #177 profile rename/route reference helper. #185 tests rename updates and invalid profile rejection. |
 | config.repository_profiles[].match.host | Route wizard derives from selected profile host or pasted PR URL. | Existing `cr config route set --host`. | Required for a route. Existing host is pre-populated and normalized. | Must match the target profile's `git.host`. Host edits on a profile with routes are blocked or reconciled by #185. | #177 route helper, #185 PR URL derivation and host/profile validation tests. |
 | config.repository_profiles[].match.namespace | Route wizard asks for owner/org or derives from PR URL. | Existing `cr config route set --namespace`. | Required for a route. Existing namespace is pre-populated. | Overwrite validates non-empty and preserves repo-vs-namespace route identity. | #177 route helper. #185 namespace route tests. |
 | config.repository_profiles[].match.repos[] | Route wizard supports namespace-wide route when omitted or repo-specific routes when provided. | Existing repeatable `cr config route set --repo` and `cr config route unset --repo`. | Omitted means namespace-wide route. Existing repos are pre-populated in deterministic order. | Preserve on skip. Add/edit/remove dedupes and sorts via shared route helper. Clear repos converts only when the user explicitly chooses namespace-wide routing. | #177 route helper. #185 repo route and namespace conversion tests. |
-| config.profiles.<name> | Core profile wizard selects existing profile, creates a new profile, or renames an existing profile. | Existing global `--profile` with `cr init --non-interactive` owns scripted create/replace. Scripted rename is intentionally unsupported by init and belongs to future profile-management command design. | New profile names start blank. Existing profile names are pre-populated. | Create requires a valid profile body. Rename preserves credential locations by default, updates repository routes, and does not delete old credential-store entries. | #177 profile rename helper. #180 tests create/select/rename and validation. |
+| config.profiles.<name> | Core profile wizard selects existing profile, creates a new profile, or renames an existing profile. | Existing global `--profile` with `cr init --non-interactive` owns scripted create/replace. `cr init` requires it. Scripted rename is `cr profiles rename`, not init. | New profile names start blank. Existing profile names are pre-populated. | Create requires a valid profile body. Rename preserves credential locations by default, updates repository routes, and does not delete old credential-store entries. | #177 profile rename helper. #180 tests create/select/rename and validation. |
 | config.profiles.<name>.repository_access | Review profile composition selects one configured repository access definition. | Interactive review-profile flow only for now. Existing `cr init --git-*` flags populate or update repository access during the staged CLI rewrite. | New profiles require an explicit repository access selection. Existing legacy profile Git blocks may be projected into this field during the staged rewrite. | Must reference `config.repository_access`. Route host validation uses the selected repository access Git host. | Repository-access reference validation tests and init profile composition tests. |
 | config.reviewer_entities | Configure reviewer entities creates and edits reusable posting identities independently from review profiles. Entity definitions include host, auth mode, credential location, display name, and identity cache. | Interactive main-menu reviewer-entity flow only for now. Future config commands may own scripted reviewer-entity CRUD. | Omitted means no separate reviewer identities are configured yet. Profiles can still choose `git_identity`. Existing entities are pre-populated in the inventory. | Entity names are stable ids. PAT and GitHub App entities store explicit credential locations and never the secret values. Deleting a referenced entity requires affected profiles to select a replacement or use Git identity. | First-class reviewer-entity data model tests and init reviewer-entity UX tests. |
 | config.profiles.<name>.reviewer.kind | Review profile composition chooses whether posting uses the profile Git account or a configured reviewer entity. | Interactive review-profile flow only for now. | New profiles require an explicit choice. Existing value is pre-populated. | `git_identity` requires empty `reviewer.entity`; `entity` requires an existing reviewer entity whose host matches profile Git host. | First-class reviewer-reference validation tests. |
@@ -98,6 +98,11 @@ Profile selection and mutation is shared by #177 and consumed by #180:
 - A wizard may offer credential-name regeneration only when #181 has explicit
   migration or overwrite behavior for the affected credential-store entries.
 - Rename never deletes old credential-store entries implicitly.
+- Renaming a profile moves its local review state (runs, reviewer cohorts, and
+  named sessions) to the new name. It is refused while a review, preflight, or
+  respond under the old or the new name is running.
+- A credential name derived from a profile or definition name is refused when
+  another profile uses that credential, as after a rename. Enter another name.
 - Rename preserves `git.identity_cache` and
   `reviewer_credentials.identity_cache`. Cache invalidation requires a future
   dedicated owner.
@@ -132,9 +137,10 @@ profile.
 Routes may be shared by multiple profiles by storing repeated
 `repository_profiles` entries for the same host/namespace/repo target and
 different profile names. Interactive init edits only the selected profile's
-route entries and must preserve matching entries owned by other profiles. When
-an omitted `--profile` matches multiple profiles, repository-aware commands fail
-with an ambiguity error that lists the available profiles.
+route entries and must preserve matching entries owned by other profiles.
+Routes never select a profile for a command. `cr config resolve-profile` looks
+the mapping up and fails with an ambiguity error that lists the profiles when
+more than one matches.
 
 ## Credential Bundle Matrix
 
@@ -145,7 +151,7 @@ secret ingress.
 
 | Purpose | Auth/provider | Name default | Required keys | Optional keys | Keep/defer/overwrite semantics | Migration rule |
 |---------|---------------|-------------|---------------|---------------|--------------------------------|----------------|
-| User Git auth | `pat` | `codereview/<profile>` | `git_token` | None | Keep preserves existing store/name and key. Defer stores the credential location and prints follow-up `cr set-credential --store ... --name ...`. Overwrite writes `git_token` through the selected credential store only. | Profile rename preserves the credential location. Regenerate only with explicit key migration or overwrite. |
+| User Git auth | `pat` | `codereview/<profile>` | `git_token` | None | Keep preserves existing store/name and key. Defer stores the credential location and prints follow-up `cr --profile <name> set-credential --store ... --name ...`. Overwrite writes `git_token` through the selected credential store only. | Profile rename preserves the credential location. Regenerate only with explicit key migration or overwrite. |
 | Reviewer Git auth | `pat` | `codereview/<profile>-reviewer`, or label-derived for new interactive reviewer entities | `git_token` | None | Interactive reviewer setup collects `git_token` inline before staging a new or changed reviewer credential location. Keep preserves an unchanged credential location. Clearing the reviewer section removes the location from config but does not delete secrets. | Profile rename and reviewer label edits preserve existing credential locations. No implicit rename/migration. |
 | User Git auth or reviewer entity auth | `github_app` | Same purpose-specific defaults as PAT | `github_app_private_key` | None | Keep preserves bundle. GitHub App IDs are non-secret config (`github_app.app_id`). Interactive reviewer setup collects the App ID as config and the private key as the only secret before staging a new or changed reviewer credential location. Reviewer profile installation routing is stored in `profiles.<name>.reviewer.github_app_installation`, not the credential bundle. Scripted/deferred flows print a follow-up command for the private key only. Overwrite writes only keys the user provided, with required-key validation before saving. | Migration is explicit only: never leave config pointing at a partially moved credential location. |
 | Git auth | `oauth_device` | None | None | None | Unsupported in v1. The wizard must not offer it as a selectable mode. | Future OAuth work must amend this document. |
@@ -218,9 +224,9 @@ inherited, including benchmark reviewer model overrides.
 
 Scripted installs should remain readable. The intended shape is:
 
-1. Run `cr init --non-interactive` for the profile's core non-secret config and
-   any secrets intentionally supplied through stdin/env ingress.
-2. Use `cr set-credential` for scripted, deferred, or post-init credential
+1. Run `cr --profile <name> init --non-interactive` for the profile's core
+   non-secret config and any secrets intentionally supplied through stdin/env ingress.
+2. Use `cr --profile <name> set-credential` for scripted, deferred, or post-init credential
    bundles.
 3. Use `cr config route`, `cr config agent-source`, `cr config llm models`,
    and `cr config retention` for narrow idempotent
@@ -228,7 +234,8 @@ Scripted installs should remain readable. The intended shape is:
 
 Credential storage is configured from the interactive main menu under
 **Configure secrets storage**. Scripted credential writes must choose a
-destination explicitly with `cr set-credential --store <id> --name <name>`.
+destination explicitly with
+`cr --profile <name> set-credential --store <id> --name <name>`.
 The root `--backend` flag remains runtime-only compatibility behavior and must
 not become durable config.
 
@@ -246,7 +253,7 @@ The following flags are intentionally not durable init configuration.
 |---------|-------|-----------|
 | Global/root | `--version` | Process output only. |
 | Global/root | `--backend` | Compatibility runtime credential backend selector. It cannot override explicit credential-store destinations and must not persist to config. |
-| Global/root | `--profile` | Runtime profile selector. It participates in init profile selection but is not itself a durable field. |
+| Global/root | `--profile` | Required by every command that uses an account or credential, including `cr init`, where it names the profile to create or replace. It is not itself a durable field. |
 | `cr review` execution mode | `--dry-run`, `--no-post`, `--rerun`, `--retry-posts` | Per-run execution behavior, not profile policy. |
 | `cr review` report identity diagnostic | `--identity-shadow`, `--identity-shadow-config` | Explicit default-off diagnostic opt-in and standalone config path. The YAML path is not stored by init or profiles and is read only with the boolean opt-in. |
 | `cr review` output/audit | `--json` | Presentation and diagnostic controls. |
@@ -257,7 +264,7 @@ The following flags are intentionally not durable init configuration.
 | `cr review` run-data retention | `--keep-workbench` | Per-run override of durable `data.keep_workbench`. |
 | `cr init` control | `--non-interactive`, `--replace-profile` | Command flow controls. They select scripted mode and replacement behavior but do not create durable config fields. |
 | `cr init` secret ingress | `--git-token-stdin`, `--git-token-from-env`, `--reviewer-token-stdin`, `--reviewer-token-from-env`, `--llm-api-key-stdin`, `--llm-api-key-from-env`, `--overwrite` | Secret ingress and overwrite controls. They may be part of init interaction, but their values must never become config. |
-| `cr set-credential` | `--store`, `--name`, `--key`, `--stdin`, `--from-env`, `--overwrite`, `--json` | Credential-store operation, not config schema. |
+| `cr set-credential` | `--store`, `--name`, `--key`, `--stdin`, `--from-env`, `--overwrite`, `--json` | Credential-store operation, not config schema. A credential that only other profiles declare, or that the config also reaches through another store id, is refused. |
 | `cr config` read/output | `--json`, `--dry-run` where present | Presentation or preview-only behavior. |
 | `cr config route` | `--host`, `--namespace`, `--repo` | Command arguments for route mutation. The durable result is `repository_profiles`. |
 | `cr config llm models reset` | `--provider` | Safety guard for reset, not stored config. |
@@ -268,6 +275,7 @@ The following flags are intentionally not durable init configuration.
 | `cr agents` | `--agents-dir`, `--json` | Per-run inspection inputs and output. Durable trusted sources use `agent_sources`. |
 | `cr me` | `--all`, `--json` | Identity refresh/read behavior, not wizard configuration. |
 | `cr invites` | `--owner`, `--repo`, `--dry-run`, `--json` | Per-run allowlist, filter, and preview controls for accepting the posting identity's repository invitations, not profile config. |
+| `cr profiles` | `--force`, `--json` | Profile management controls. The profile is an argument, not a flag. |
 | `cr sessions` | `--json` | Presentation only. |
 | `cr benchmark` | `--candidate`, `--case`, `--results-dir`, `--cr-bin`, `--json` | Benchmark harness controls, outside init. |
 
@@ -306,9 +314,9 @@ effort_map:
   large: medium
 ```
 
-Inspect with `cr config llm efforts list --json`, set an entry with
-`cr config llm efforts set small max`, or remove it with
-`cr config llm efforts unset small`. These commands edit the selected profile's
+Inspect with `cr --profile <name> config llm efforts list --json`, set an entry
+with `cr --profile <name> config llm efforts set small max`, or remove it with
+`cr --profile <name> config llm efforts unset small`. These commands edit the selected profile's
 shared LLM runtime, so other profiles referencing it see the same changes.
 Both interactive and non-interactive init preserve the map.
 

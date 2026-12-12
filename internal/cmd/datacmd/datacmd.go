@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/appruntime"
@@ -42,7 +43,8 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 		Short: "Manage local review data",
 	}
 	cmd.AddCommand(newShowCommand(opts), newPruneCommand(opts), newPurgeCommand(opts))
-	rootCmd.AddCommand(cmd)
+	// Run data is local and shared by every profile.
+	rootCmd.AddCommand(profilecmd.NoProfile(cmd))
 }
 
 func newShowCommand(opts *root.Options) *cobra.Command {

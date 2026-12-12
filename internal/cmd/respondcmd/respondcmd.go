@@ -17,6 +17,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
@@ -76,6 +77,11 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 	if retryRunID != "" && flags.rerun {
 		return exitcode.Usage(fmt.Errorf("--retry-posts cannot be used with --rerun"))
 	}
+	releaseProfile, err := datalifecycle.HoldProfile(ctx, opts.Profile, opts.Stderr)
+	if err != nil {
+		return err
+	}
+	defer releaseProfile()
 	cfg, err := cmdruntime.LoadConfig(opts)
 	if err != nil {
 		return cmderr.Config(err)
@@ -84,14 +90,11 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 	if err != nil {
 		return exitcode.Usage(err)
 	}
-	profileName, profile, err := config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-		Host:      ref.Host,
-		Namespace: ref.Owner,
-		Repo:      ref.Repo,
-	})
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
 		return cmderr.Config(err)
 	}
+	root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	if !prref.SameHost(ref.Host, profile.Git.Host) {
 		return exitcode.Usage(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, profile.Git.Host))
 	}

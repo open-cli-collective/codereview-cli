@@ -79,6 +79,49 @@ Native whole-rollup timing and cost values cover all review work and do not
 prove identity-only performance. The diagnostic has no authority over review
 plans, posting, gates, ledger state, hooks, normal output, or exit semantics.
 
+## Profile selection
+
+Source of truth: https://github.com/open-cli-collective/cli-common/blob/main/docs/scriptability.md, §6
+Local convenience copy, if present: `../cli-common/docs/scriptability.md`
+
+Every command that uses an account or credential requires `--profile <name>`.
+The root command's `PersistentPreRunE` enforces it through
+`cli-common/profile/profilecmd`; `internal/cmd/root/profile.go` supplies the
+configured names. A new command requires a profile unless its constructor calls
+`profilecmd.NoProfile`. `TestEveryCommandIsProfileFreeOrRequiresProfile` in
+`cmd/cr` lists the exempt ones, so adding one is a deliberate edit. A command
+must not set its own `PersistentPreRun` hook, which would replace the guard.
+
+`cr` passes `--profile` explicitly to the `cr` processes it starts
+(`benchmark run`). It sets `CR_PROFILE` for lifecycle hooks and never reads it.
+
+Credentials differ from §6 on purpose. §6 gives each profile one credential
+bundle under its own segment, which no other profile shares. A `cr` profile
+composes repository access, a reviewer, and an LLM runtime, names each
+credential explicitly, and may share it with other profiles. `profilescmd`
+therefore implements `profilecmd.Host` over `config.yml` instead of using
+`profile.Set`, and `internal/credentials/location.go` holds the rules that
+replace the unshared segment:
+
+- `CheckOwner` refuses a credential only other profiles declare.
+- `CheckOverwrite` refuses to write one the config also reaches through another
+  store id.
+- `RemovableLocations` decides what `profiles remove` and `config clear` delete.
+
+All three compare the storage a location resolves to, not its store id. Any new
+code that deletes or overwrites a credential must use them.
+
+The ledger keys runs, reviewer cohorts, and named sessions by profile name.
+`datalifecycle.RenameProfiles` moves them with a config rename, so every rename
+goes through it. A new table or name with a profile in it belongs in
+`ledger.Store.RenameProfiles` and its `profileTables`; a ledger test fails for a
+table with a profile column that is not there.
+
+A command that records review state under a profile takes the profile's lock with
+`datalifecycle.HoldProfile` before it loads the profile, and keeps it until it
+exits. A rename holds the locks of its old and new names exclusively while it
+checks the config, moves the records, and saves.
+
 ## Author preflight
 
 `cr preflight` uses the normal dry-run pipeline against the current PR. Runtime
@@ -284,7 +327,7 @@ intent when the exact credential ref is known to exist; otherwise the normal
 conflict check still protects against accidental name collisions.
 
 Interactive `git.host` edits now route through the repository-route stage when
-the target profile already participates in `repository_profiles` routing. The
+the target profile already has `repository_profiles` routes. The
 wizard shows the affected routes, lets the user reconcile or remove them, and
 rejects preserved routes whose host no longer matches the selected profile.
 

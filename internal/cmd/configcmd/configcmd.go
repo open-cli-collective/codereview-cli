@@ -7,10 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
@@ -122,6 +123,10 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	routeCmd := &cobra.Command{
 		Use:   "route",
 		Short: "Inspect and update repository profile routes",
+		Long: `Inspect and update repository_profiles, the record of which profile a
+repository belongs to. Routes never select a profile: every command that
+touches an account takes --profile. cr config resolve-profile looks a pull
+request up in them, and cr notes when --profile names another profile.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -186,10 +191,10 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	var routeUnsetRepos []string
 	routeUnsetCmd := &cobra.Command{
 		Use:   "unset",
-		Short: "Remove repository profile routes",
+		Short: "Remove repository profile routes from the selected profile",
 		Args:  exitcode.NoArgs("config route unset takes no arguments"),
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			path, cfg, err := loadConfig(opts)
+		RunE: func(_ *cobra.Command, _ []string) error {
+			path, cfg, profileName, _, err := loadActiveProfile(opts)
 			if err != nil {
 				return err
 			}
@@ -197,41 +202,19 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 			if err != nil {
 				return err
 			}
-			scopedProfile := ""
-			if root.ProfileFlagChanged(cmd) {
-				profileName, _, err := config.ResolveProfile(cfg, opts.Profile)
-				if err != nil {
-					return cmderr.Config(err)
-				}
-				scopedProfile = profileName
-			}
-			var routes []config.RepositoryProfile
-			var changed bool
-			if scopedProfile != "" {
-				routes, changed, err = configedit.UnsetRepositoryRoutesForProfile(cfg.RepositoryProfiles, scopedProfile, spec)
-			} else {
-				routes, changed, err = configedit.UnsetRepositoryRoutes(cfg.RepositoryProfiles, spec)
-			}
+			routes, changed, err := configedit.UnsetRepositoryRoutesForProfile(cfg.RepositoryProfiles, profileName, spec)
 			if err != nil {
 				return usageRouteError(err)
 			}
 			if !changed {
-				if scopedProfile != "" {
-					_, err := fmt.Fprintf(opts.Stdout, "Route already absent for profile %s: %s\n", scopedProfile, configedit.FormatRepositoryRouteSpec(spec))
-					return err
-				}
-				_, err := fmt.Fprintf(opts.Stdout, "Route already absent: %s\n", configedit.FormatRepositoryRouteSpec(spec))
+				_, err := fmt.Fprintf(opts.Stdout, "Route already absent for profile %s: %s\n", profileName, configedit.FormatRepositoryRouteSpec(spec))
 				return err
 			}
 			cfg.RepositoryProfiles = routes
 			if err := saveConfigFile(path, cfg); err != nil {
 				return cmderr.Config(err)
 			}
-			if scopedProfile != "" {
-				_, err = fmt.Fprintf(opts.Stdout, "Removed route for profile %s: %s\n", scopedProfile, configedit.FormatRepositoryRouteSpec(spec))
-				return err
-			}
-			_, err = fmt.Fprintf(opts.Stdout, "Removed route: %s\n", configedit.FormatRepositoryRouteSpec(spec))
+			_, err = fmt.Fprintf(opts.Stdout, "Removed route for profile %s: %s\n", profileName, configedit.FormatRepositoryRouteSpec(spec))
 			return err
 		},
 	}
@@ -246,9 +229,15 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	var resolveProfileJSON bool
 	resolveProfileCmd := &cobra.Command{
 		Use:   "resolve-profile <PR_URL>",
-		Short: "Preview which profile a PR URL would resolve to",
-		Args:  exitcode.ExactArgs(1, "config resolve-profile requires <PR_URL>"),
+		Short: "Show which profile the repository routes name for a PR URL",
+		Long: `Show which profile repository_profiles names for a pull request. This is a
+lookup in config.yml: it selects nothing, and the commands that act on the pull
+request still take --profile.`,
+		Args: exitcode.ExactArgs(1, "config resolve-profile requires <PR_URL>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flag(profile.FlagName).Changed {
+				return exitcode.Usage(fmt.Errorf("config resolve-profile looks the profile up and takes no --profile"))
+			}
 			ref, urlProvider, err := prref.ParsePullURL(args[0])
 			if err != nil {
 				return exitcode.Usage(err)
@@ -257,7 +246,7 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 			if err != nil {
 				return err
 			}
-			resolution, err := config.ResolveProfileForRepositoryWithSource(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
+			name, route, err := config.MappedProfile(cfg, config.RepositoryTarget{
 				Host:      ref.Host,
 				Namespace: ref.Owner,
 				Repo:      ref.Repo,
@@ -265,13 +254,20 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 			if err != nil {
 				return cmderr.Config(err)
 			}
-			if !prref.SameHost(ref.Host, resolution.Profile.Git.Host) {
-				return exitcode.Usage(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, resolution.Profile.Git.Host))
+			_, profile, err := config.ResolveProfile(cfg, name)
+			if err != nil {
+				return cmderr.Config(err)
 			}
-			if err := prref.MatchProvider(urlProvider, string(resolution.Profile.Git.ProviderKind())); err != nil {
+			if err := prref.MatchProvider(urlProvider, string(profile.Git.ProviderKind())); err != nil {
 				return exitcode.Usage(err)
 			}
-			result := configResolveProfileView(args[0], resolution)
+			result := view.ConfigResolveProfile{
+				PRURL:           args[0],
+				ResolvedProfile: name,
+				Source:          "repository_route",
+				GitHost:         profile.Git.Host,
+				MatchedRoute:    &configRoutesView([]config.RepositoryProfile{route})[0],
+			}
 			return view.Render(opts.Stdout, resolveProfileJSON, result, func(w io.Writer) error {
 				return view.RenderConfigResolveProfileText(w, result)
 			})
@@ -360,7 +356,7 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	var clearDryRun bool
 	clearCmd := &cobra.Command{
 		Use:   "clear",
-		Short: "Clear stored credentials declared by the active profile",
+		Short: "Clear stored credentials only the selected profile uses",
 		Args:  exitcode.NoArgs("config clear takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger := root.NewProgressLogger(opts)
@@ -389,13 +385,9 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 			if err != nil {
 				return cmderr.Config(profileSpan.End(err))
 			}
-			refs, err := config.CredentialRefs(profile)
+			removable, kept, err := credentials.RemovableLocations(cfg, profileName)
 			if err != nil {
 				return cmderr.Config(profileSpan.End(err))
-			}
-			profiles, err := distinctCredentialProfiles(refs)
-			if err != nil {
-				return cmderr.Credential(profileSpan.End(err))
 			}
 			_ = profileSpan.End(nil)
 			storeSpan := logger.Start("config.clear", "open_credential_store", "active-profile")
@@ -417,24 +409,29 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 				BackendSource:      string(source),
 				ActiveSecretsStore: resolvedSecretsStoreViewPtr(resolvedSecretsStore),
 				DryRun:             clearDryRun,
+				Cleared:            []view.ClearedCredentialRef{},
 			}
 			clearSpan := logger.Start("config.clear", "clear_credentials", "active-profile")
-			for _, credentialProfile := range profiles {
-				keys, err := clearCredentialBundle(store, credentialProfile.Profile, clearDryRun)
+			for _, location := range removable {
+				keys, err := clearCredential(cmderr.BackendFlagChanged(cmd), cfg, location, clearDryRun)
 				if err != nil {
-					return cmderr.Credential(clearSpan.End(err))
+					return clearSpan.End(err)
 				}
 				result.Cleared = append(result.Cleared, view.ClearedCredentialRef{
-					Ref:  credentialProfile.Full,
-					Keys: keys,
+					Ref:   location.Name,
+					Store: location.Store,
+					Keys:  append([]string{}, keys...),
 				})
+			}
+			for _, location := range kept {
+				result.Kept = append(result.Kept, view.KeptCredentialRef{Ref: location.Name, Store: location.Store})
 			}
 			_ = clearSpan.End(nil)
 			if clearAll {
 				configSpan := logger.Start("config.clear", "remove_profile_config", profileName)
 				change, err := removeProfileFromConfig(path, cfg, profileName, clearDryRun)
 				if err != nil {
-					return configSpan.End(fmt.Errorf("config clear --all credentials already cleared for profile %q (%s), but config reset failed: %w", profileName, credentialRefList(profiles), err))
+					return configSpan.End(fmt.Errorf("config clear --all credentials already cleared for profile %q (%s), but config reset failed: %w", profileName, locationNames(removable), err))
 				}
 				_ = configSpan.End(nil)
 				result.ConfigProfileRemoved = change.profileRemoved
@@ -466,11 +463,16 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 			})
 		},
 	}
-	clearCmd.Flags().BoolVar(&clearAll, "all", false, "Also remove the active profile from config and clear disposable cache")
+	clearCmd.Flags().BoolVar(&clearAll, "all", false, "Also remove the selected profile from config and clear disposable cache")
 	root.AddJSONFlag(clearCmd, &clearJSON)
 	clearCmd.Flags().BoolVar(&clearDryRun, "dry-run", false, "Report what would be cleared without deleting credentials, config, or cache")
 
-	configCmd.AddCommand(showCmd, pathCmd, routeCmd, resolveProfileCmd, agentSourceCmd, newSecretsStoreCommand(opts), newRetentionCommand(opts), newPreflightCommand(opts), clearCmd, newLLMCommand(opts))
+	// These read or write only config.yml settings that belong to no profile.
+	secretsStoreCmd, retentionCmd := newSecretsStoreCommand(opts), newRetentionCommand(opts)
+	for _, cmd := range []*cobra.Command{pathCmd, routeListCmd, resolveProfileCmd, secretsStoreCmd, retentionCmd} {
+		profilecmd.NoProfile(cmd)
+	}
+	configCmd.AddCommand(showCmd, pathCmd, routeCmd, resolveProfileCmd, agentSourceCmd, secretsStoreCmd, retentionCmd, newPreflightCommand(opts), clearCmd, newLLMCommand(opts))
 	rootCmd.AddCommand(configCmd)
 }
 
@@ -617,7 +619,7 @@ func newLLMCommand(opts *root.Options) *cobra.Command {
 
 	setCmd := &cobra.Command{
 		Use:   "set <tier> <model>",
-		Short: "Set a model tier mapping on the active profile",
+		Short: "Set a model tier mapping on the selected profile",
 		Args:  exitcode.ExactArgs(2, "config llm models set requires <tier> and <model>"),
 		RunE: func(_ *cobra.Command, args []string) error {
 			tier, err := parseModelTierArg(args[0])
@@ -645,7 +647,7 @@ func newLLMCommand(opts *root.Options) *cobra.Command {
 
 	unsetCmd := &cobra.Command{
 		Use:   "unset <tier>",
-		Short: "Remove a model tier mapping from the active profile",
+		Short: "Remove a model tier mapping from the selected profile",
 		Args:  exitcode.ExactArgs(1, "config llm models unset requires <tier>"),
 		RunE: func(_ *cobra.Command, args []string) error {
 			tier, err := parseModelTierArg(args[0])
@@ -670,7 +672,7 @@ func newLLMCommand(opts *root.Options) *cobra.Command {
 	var resetProvider string
 	resetCmd := &cobra.Command{
 		Use:   "reset",
-		Short: "Reset the active profile model map to built-in defaults",
+		Short: "Reset the selected profile model map to built-in defaults",
 		Args:  exitcode.NoArgs("config llm models reset takes no arguments"),
 		RunE: func(_ *cobra.Command, _ []string) error {
 			profileName, err := mutateActiveModelMap(opts, func(profile config.Profile, modelMap *config.ModelMap) error {
@@ -680,7 +682,7 @@ func newLLMCommand(opts *root.Options) *cobra.Command {
 						return exitcode.Usage(fmt.Errorf("--provider %q is invalid", guard))
 					}
 					if provider != profile.LLM.Provider {
-						return exitcode.Usage(fmt.Errorf("--provider %q does not match active profile provider %q", guard, profile.LLM.Provider))
+						return exitcode.Usage(fmt.Errorf("--provider %q does not match the selected profile provider %q", guard, profile.LLM.Provider))
 					}
 				}
 				*modelMap = nil
@@ -693,12 +695,12 @@ func newLLMCommand(opts *root.Options) *cobra.Command {
 			return err
 		},
 	}
-	resetCmd.Flags().StringVar(&resetProvider, "provider", "", "Optional provider guard for the active profile")
+	resetCmd.Flags().StringVar(&resetProvider, "provider", "", "Optional provider guard for the selected profile")
 
 	var resolveJSON bool
 	resolveCmd := &cobra.Command{
 		Use:   "resolve <tier>",
-		Short: "Resolve a model tier under the active profile",
+		Short: "Resolve a model tier under the selected profile",
 		Args:  exitcode.ExactArgs(1, "config llm models resolve requires <tier>"),
 		RunE: func(_ *cobra.Command, args []string) error {
 			tier, err := parseModelTierArg(args[0])
@@ -747,27 +749,6 @@ type modelResolveResult struct {
 	Tier          string `json:"tier"`
 	Model         string `json:"model"`
 	Source        string `json:"source"`
-}
-
-func configResolveProfileView(prURL string, resolution config.RepositoryProfileResolution) view.ConfigResolveProfile {
-	result := view.ConfigResolveProfile{
-		PRURL:           prURL,
-		ResolvedProfile: resolution.ProfileName,
-		Source:          string(resolution.Source),
-		GitHost:         resolution.Profile.Git.Host,
-	}
-	if resolution.MatchedRoute != nil {
-		route := &view.ConfigRoute{
-			Profile:   resolution.MatchedRoute.Profile,
-			Host:      resolution.MatchedRoute.Match.Host,
-			Namespace: resolution.MatchedRoute.Match.Namespace,
-		}
-		if len(resolution.MatchedRoute.Match.Repos) > 0 {
-			route.Repos = append([]string(nil), resolution.MatchedRoute.Match.Repos...)
-		}
-		result.MatchedRoute = route
-	}
-	return result
 }
 
 func configAgentSourcesView(profileName string, sources []string) view.ConfigAgentSources {
@@ -1058,11 +1039,26 @@ func removeEmptyConfigDir(dir string) {
 	}
 }
 
-func clearCredentialBundle(store *credstore.Store, profile string, dryRun bool) ([]string, error) {
-	if dryRun {
-		return store.ListBundle(profile)
+// clearCredential deletes one credential from its own store, or lists its keys
+// in a dry run.
+func clearCredential(backendFlagSet bool, cfg config.File, location config.CredentialLocation, dryRun bool) ([]string, error) {
+	store, bundle, err := credentials.OpenLocation(backendFlagSet, cfg, location)
+	if err != nil {
+		return nil, cmderr.Classify(err)
 	}
-	return store.DeleteBundle(profile)
+	defer store.Close()
+	if dryRun {
+		keys, err := store.ListBundle(bundle)
+		if err != nil {
+			return nil, cmderr.Credential(fmt.Errorf("list credential %s in store %s: %w", location.Name, location.Store, err))
+		}
+		return keys, nil
+	}
+	keys, err := store.DeleteBundle(bundle)
+	if err != nil {
+		return nil, cmderr.Credential(fmt.Errorf("delete credential %s in store %s: %w", location.Name, location.Store, err))
+	}
+	return keys, nil
 }
 
 func resolvedSecretsStoreViewPtr(resolved credentials.ResolvedSecretsStore) *view.ConfigSecretsStore {
@@ -1102,31 +1098,13 @@ func clearCacheRoot(dryRun bool) (view.CacheClear, error) {
 	return cache, nil
 }
 
-func distinctCredentialProfiles(refs []config.CredentialRef) ([]credentials.Ref, error) {
-	seen := map[string]credentials.Ref{}
-	for _, ref := range refs {
-		parsed, err := credentials.ParseRef(ref.Ref)
-		if err != nil {
-			return nil, err
-		}
-		seen[parsed.Full] = parsed
+func locationNames(locations []config.CredentialLocation) string {
+	if len(locations) == 0 {
+		return "none"
 	}
-	names := make([]string, 0, len(seen))
-	for ref := range seen {
-		names = append(names, ref)
-	}
-	sort.Strings(names)
-	out := make([]credentials.Ref, 0, len(names))
-	for _, ref := range names {
-		out = append(out, seen[ref])
-	}
-	return out, nil
-}
-
-func credentialRefList(refs []credentials.Ref) string {
-	names := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		names = append(names, ref.Full)
+	names := make([]string, 0, len(locations))
+	for _, location := range locations {
+		names = append(names, location.Name)
 	}
 	return strings.Join(names, ", ")
 }

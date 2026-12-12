@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
@@ -917,10 +920,10 @@ func TestConfigRouteUnsetNamespaceRoute(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "open-cli-collective"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "open-cli-collective"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Removed route: github.com/open-cli-collective\n" {
+	if got := out.String(); got != "Removed route for profile home: github.com/open-cli-collective\n" {
 		t.Fatalf("stdout = %q, want removal confirmation", got)
 	}
 	loaded, err := config.Load(path)
@@ -957,10 +960,10 @@ func TestConfigRouteUnsetRepoRoutesPrunesEmptyEntry(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar", "--repo", "baz"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar", "--repo", "baz"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Removed route: github.com/rianjs [bar, baz]\n" {
+	if got := out.String(); got != "Removed route for profile work: github.com/rianjs [bar, baz]\n" {
 		t.Fatalf("stdout = %q, want repo removal confirmation", got)
 	}
 	loaded, err := config.Load(path)
@@ -994,7 +997,7 @@ func TestConfigRouteUnsetPreservesSiblingNamespaceAndRepoRoutes(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, _ := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "baz"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "baz"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	loaded, err := config.Load(path)
@@ -1148,10 +1151,10 @@ func TestConfigRouteUnsetAlreadyAbsentIsIdempotent(t *testing.T) {
 	}
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Route already absent: github.com/rianjs [bar]\n" {
+	if got := out.String(); got != "Route already absent for profile home: github.com/rianjs [bar]\n" {
 		t.Fatalf("stdout = %q, want idempotent absence confirmation", got)
 	}
 	// #nosec G304 -- test path is controlled by t.TempDir via saveTestConfig.
@@ -1201,17 +1204,17 @@ func TestConfigResolveProfileRejectsAmbiguousRoute(t *testing.T) {
 	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
 		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
 	}
-	if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
-		t.Fatalf("error = %v, want profile suggestions", err)
+	if !strings.Contains(err.Error(), "codereview-cli: home, work") {
+		t.Fatalf("error = %v, want both mapped profiles", err)
 	}
 }
 
 func TestConfigRouteUnsetRejectsBlankInputs(t *testing.T) {
 	path := saveTestConfig(t, testConfig())
 	tests := [][]string{
-		{"config", "route", "unset", "--host", " ", "--namespace", "rianjs"},
-		{"config", "route", "unset", "--host", "github.com", "--namespace", " "},
-		{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", " "},
+		{"--profile", "home", "config", "route", "unset", "--host", " ", "--namespace", "rianjs"},
+		{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", " "},
+		{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", " "},
 	}
 	for _, args := range tests {
 		cmd, _ := newTestCommand(path)
@@ -1268,7 +1271,7 @@ func TestConfigResolveProfileRejectsUnmatchedRoute(t *testing.T) {
 	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
 		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
 	}
-	if !strings.Contains(err.Error(), "no repository profile route matched github.com/open-cli-collective/codereview-cli") {
+	if !strings.Contains(err.Error(), "no repository_profiles route matches github.com/open-cli-collective/codereview-cli") {
 		t.Fatalf("error = %v, want unmatched route guidance", err)
 	}
 }
@@ -1306,80 +1309,14 @@ func TestConfigResolveProfileJSONIncludesMatchedRoute(t *testing.T) {
 	}
 }
 
-func TestConfigResolveProfileExplicitProfileBypassesRoute(t *testing.T) {
-	cfg := testConfig()
-	cfg.RepositoryProfiles = []config.RepositoryProfile{
-		{
-			Profile: "work",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "open-cli-collective",
-				Repos:     []string{"codereview-cli"},
-			},
-		},
-	}
-	path := saveTestConfig(t, cfg)
-	cmd, out := newTestCommand(path)
-
-	if err := root.Execute(cmd, []string{"--profile", "home", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1", "--json"}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	var got view.ConfigResolveProfile
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
-	}
-	if got.ResolvedProfile != "home" || got.Source != "explicit_profile" || got.MatchedRoute != nil {
-		t.Fatalf("resolve-profile JSON = %#v, want explicit bypass", got)
-	}
-}
-
-func TestConfigResolveProfileRejectsHostMismatchAfterResolution(t *testing.T) {
-	cfg := testConfig()
-	home := cfg.Profiles["home"]
-	home.Git.Host = "gitlab.com"
-	cfg.Profiles["home"] = home
-	path := saveTestConfig(t, cfg)
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "home", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
-	if err == nil {
-		t.Fatal("Execute error = nil, want usage error")
-	}
-	if got := exitcode.FromError(err); got != exitcode.UsageError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
-	}
-}
-
-func TestConfigResolveProfileRejectsHostMismatchForExplicitProfile(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["work"]
-	work.Git.Host = "gitlab.com"
-	cfg.Profiles["work"] = work
-	path := saveTestConfig(t, cfg)
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "work", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
-	if err == nil {
-		t.Fatal("Execute error = nil, want usage error")
-	}
-	if got := exitcode.FromError(err); got != exitcode.UsageError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
-	}
-}
-
-func TestConfigResolveProfileExplicitEmptyProfileRejectsMissingSelection(t *testing.T) {
+func TestConfigResolveProfileRefusesProfile(t *testing.T) {
 	path := saveTestConfig(t, testConfig())
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1", "--json"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
-	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
-	}
-	if !strings.Contains(err.Error(), "no profile selected") {
-		t.Fatalf("error = %v, want no-profile-selected guidance", err)
+	for _, name := range []string{"home", ""} {
+		cmd, _ := newTestCommand(path)
+		err := root.Execute(cmd, []string{"--profile", name, "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
+		if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), "takes no --profile") {
+			t.Fatalf("--profile %q error = %v (exit %d), want a usage error", name, err, got)
+		}
 	}
 }
 
@@ -2387,12 +2324,12 @@ func TestRootJSONFlagStillDeferred(t *testing.T) {
 func TestConfigShowMissingConfigExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(filepath.Join(t.TempDir(), "missing.yml"))
 
-	err := root.Execute(cmd, []string{"config", "show"})
-	if !errors.Is(err, config.ErrNotConfigured) {
-		t.Fatalf("Execute error = %v, want ErrNotConfigured", err)
+	err := root.Execute(cmd, []string{"--profile", "work", "config", "show"})
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -2401,11 +2338,11 @@ func TestConfigShowMissingProfileExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(path)
 
 	err := root.Execute(cmd, []string{"config", "show", "--profile", "missing"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -2431,7 +2368,7 @@ profiles:
 `)
 	cmd, _ := newTestCommand(path)
 
-	err := root.Execute(cmd, []string{"config", "show"})
+	err := root.Execute(cmd, []string{"--profile", "home", "config", "show"})
 	if !errors.Is(err, config.ErrInvalid) {
 		t.Fatalf("Execute error = %v, want ErrInvalid", err)
 	}
@@ -2466,7 +2403,7 @@ profiles:
 `)
 	cmd, _ := newTestCommand(path)
 
-	err := root.Execute(cmd, []string{"config", "show"})
+	err := root.Execute(cmd, []string{"--profile", "home", "config", "show"})
 	if !errors.Is(err, config.ErrUnsupported) {
 		t.Fatalf("Execute error = %v, want ErrUnsupported", err)
 	}
@@ -2499,6 +2436,149 @@ func TestConfigClearDefaultClearsActiveProfileOnlyAndPreservesData(t *testing.T)
 	// #nosec G304,G703 -- test path is controlled by t.TempDir via XDG_DATA_HOME.
 	if got, err := os.ReadFile(dataFile); err != nil || string(got) != "keep" {
 		t.Fatalf("data sentinel = (%q,%v), want kept", got, err)
+	}
+}
+
+func TestConfigClearKeepsCredentialsAnotherProfileUses(t *testing.T) {
+	for _, args := range [][]string{{}, {"--dry-run"}, {"--all"}, {"--all", "--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cfg := fileBackendConfig(t)
+			// A second store id for the same file store, and an LLM key home shares.
+			cfg.Secrets.Stores["second-id"] = cfg.Secrets.Stores[testFileCredentialStoreID]
+			home := cfg.Profiles["home"]
+			home.Git.Credential = config.CredentialLocation{Store: "second-id", Name: "codereview/work-reviewer"}
+			home.LLM = cfg.Profiles["work"].LLM
+			cfg.Profiles["home"] = home
+			path := saveTestConfig(t, cfg)
+			seedFileBackend(t, "work", map[string]string{credentials.GitTokenKey: "work-token"})
+			seedFileBackend(t, "work-reviewer", map[string]string{credentials.GitTokenKey: "reviewer-token"})
+			seedFileBackend(t, "work-llm", map[string]string{credentials.AnthropicAPIKeyKey: "llm-token"})
+			cmd, out := newTestCommand(path)
+
+			if err := root.Execute(cmd, append([]string{"--profile", "work", "config", "clear", "--json"}, args...)); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			var got view.ConfigClear
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
+			}
+			if want := []view.ClearedCredentialRef{{Ref: "codereview/work", Store: testFileCredentialStoreID, Keys: []string{credentials.GitTokenKey}}}; !reflect.DeepEqual(got.Cleared, want) {
+				t.Errorf("cleared = %#v, want %#v", got.Cleared, want)
+			}
+			if want := []view.KeptCredentialRef{
+				{Ref: "codereview/work-reviewer", Store: testFileCredentialStoreID},
+				{Ref: "codereview/work-llm", Store: testFileCredentialStoreID},
+			}; !reflect.DeepEqual(got.Kept, want) {
+				t.Errorf("kept = %#v, want %#v", got.Kept, want)
+			}
+			if slices.Contains(args, "--dry-run") {
+				assertFileBackendPresent(t, "work", credentials.GitTokenKey)
+			} else {
+				assertFileBackendMissing(t, "work", credentials.GitTokenKey)
+			}
+			assertFileBackendPresent(t, "work-reviewer", credentials.GitTokenKey)
+			assertFileBackendPresent(t, "work-llm", credentials.AnthropicAPIKeyKey)
+		})
+	}
+}
+
+func TestConfigClearDeletesEachCredentialFromItsOwnStore(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	work := cfg.Profiles["work"]
+	work.Git.Credential.Store = "test-memory"
+	cfg.Profiles["work"] = work
+	path := saveTestConfig(t, cfg)
+	seedFileBackend(t, "work", map[string]string{credentials.GitTokenKey: "not-this-profile"})
+	seedFileBackend(t, "work-llm", map[string]string{credentials.AnthropicAPIKeyKey: "llm-token"})
+	cmd, _ := newTestCommand(path)
+
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "clear"}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	assertFileBackendMissing(t, "work-llm", credentials.AnthropicAPIKeyKey)
+	assertFileBackendPresent(t, "work", credentials.GitTokenKey)
+}
+
+func TestConfigClearListsNothingClearedAsAnArray(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	cfg.Profiles["home"] = cfg.Profiles["work"]
+	path := saveTestConfig(t, cfg)
+	for _, args := range [][]string{{}, {"--dry-run"}} {
+		cmd, out := newTestCommand(path)
+		if err := root.Execute(cmd, append([]string{"--profile", "work", "config", "clear", "--json"}, args...)); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
+		}
+		if string(got["cleared"]) != "[]" || len(got["kept"]) == 0 {
+			t.Errorf("config clear %v = %s, want an empty cleared array and kept credentials", args, out.String())
+		}
+	}
+}
+
+func TestConfigClearListsNoStoredKeysAsAnArray(t *testing.T) {
+	path := saveTestConfig(t, fileBackendConfig(t))
+	cmd, out := newTestCommand(path)
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "clear", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "null") || !strings.Contains(out.String(), `"keys": []`) {
+		t.Errorf("config clear with nothing stored = %s, want empty key arrays", out.String())
+	}
+}
+
+func TestConfigClearStoreFailuresNameTheCredential(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		args []string
+		fail func(*testing.T, string)
+	}{
+		{"list", []string{"--dry-run"}, func(t *testing.T, dir string) {
+			// A file where the directory's parent was.
+			parent := filepath.Dir(dir)
+			if err := errors.Join(os.RemoveAll(parent), os.WriteFile(parent, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"delete", nil, func(t *testing.T, dir string) {
+			if os.Geteuid() <= 0 {
+				t.Skip("needs directory permissions that apply to this user")
+			}
+			// #nosec G302 -- a directory, made read-only.
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a directory.
+		}},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			path := saveTestConfig(t, fileBackendConfig(t))
+			seedFileBackend(t, "home", map[string]string{credentials.GitTokenKey: "home-token"})
+			tc.fail(t, fileBackendDir(t))
+			cmd, _ := newTestCommand(path)
+			err := root.Execute(cmd, append([]string{"--profile", "home", "config", "clear"}, tc.args...))
+			want := tc.op + " credential codereview/home in store " + testFileCredentialStoreID + ":"
+			if exitcode.FromError(err) != exitcode.Failure || !strings.Contains(err.Error(), want) {
+				t.Errorf("config clear = %v (exit %d), want exit %d with %q", err, exitcode.FromError(err), exitcode.Failure, want)
+			}
+		})
+	}
+}
+
+// A credential whose store does not open is an authentication failure, also
+// when the profile's first store opens.
+func TestConfigClearMapsAStoreThatDoesNotOpen(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	work := cfg.Profiles["work"]
+	work.Git.Credential.Store = "test-memory"
+	cfg.Profiles["work"] = work
+	path := saveTestConfig(t, cfg)
+	t.Setenv("CODEREVIEW_KEYRING_PASSPHRASE", "")
+	cmd, _ := newTestCommand(path)
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "clear"}); exitcode.FromError(err) != exitcode.AuthConfigError || !errors.Is(err, credstore.ErrFilePassphraseRequired) {
+		t.Errorf("config clear = %v (exit %d), want exit %d for the missing passphrase", err, exitcode.FromError(err), exitcode.AuthConfigError)
 	}
 }
 
@@ -3506,4 +3586,20 @@ func testConfig() config.File {
 
 func intPtr(value int) *int {
 	return &value
+}
+
+// fileBackendDir returns the directory the file backend keeps its items in.
+func fileBackendDir(t *testing.T) string {
+	t.Helper()
+	dir := ""
+	// #nosec G703 -- HOME is below t.TempDir here.
+	if err := filepath.WalkDir(filepath.Dir(os.Getenv("HOME")), func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.Contains(entry.Name(), credentials.GitTokenKey) {
+			dir = filepath.Dir(path)
+		}
+		return err
+	}); err != nil || dir == "" {
+		t.Fatalf("file backend directory = %q, %v", dir, err)
+	}
+	return dir
 }

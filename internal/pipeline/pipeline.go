@@ -3044,11 +3044,7 @@ func defaultSessionName(req Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	scope, err := statepaths.ResumeScope(req.ProfileName, runlifecycle.PostingKey(req.PostingIdentity))
-	if err != nil {
-		return "", err
-	}
-	return "default:" + prKey + "__" + scope, nil
+	return statepaths.DefaultSessionName(prKey, req.ProfileName, runlifecycle.PostingKey(req.PostingIdentity))
 }
 
 func requiresDurableSessionMarker(adapter string) bool {
