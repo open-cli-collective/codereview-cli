@@ -79,6 +79,19 @@ Native whole-rollup timing and cost values cover all review work and do not
 prove identity-only performance. The diagnostic has no authority over review
 plans, posting, gates, ledger state, hooks, normal output, or exit semantics.
 
+## Profile selection
+
+Every command that uses an account or credential requires `--profile <name>`.
+The root command's `PersistentPreRunE` enforces it through
+`cli-common/profile/profilecmd`; `internal/cmd/root/profile.go` supplies the
+configured names. A new command requires a profile unless its constructor calls
+`profilecmd.NoProfile`. `TestEveryCommandIsProfileFreeOrRequiresProfile` in
+`cmd/cr` lists the exempt ones, so adding one is a deliberate edit. A command
+must not set its own `PersistentPreRun` hook, which would replace the guard.
+
+`cr` passes `--profile` explicitly to the `cr` processes it starts
+(`benchmark run`). It sets `CR_PROFILE` for lifecycle hooks and never reads it.
+
 ## Author preflight
 
 `cr preflight` uses the normal dry-run pipeline against the current PR. Runtime
@@ -284,7 +297,7 @@ intent when the exact credential ref is known to exist; otherwise the normal
 conflict check still protects against accidental name collisions.
 
 Interactive `git.host` edits now route through the repository-route stage when
-the target profile already participates in `repository_profiles` routing. The
+the target profile already has `repository_profiles` routes. The
 wizard shows the affected routes, lets the user reconcile or remove them, and
 rejects preserved routes whose host no longer matches the selected profile.
 

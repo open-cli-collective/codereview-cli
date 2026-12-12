@@ -85,7 +85,7 @@ func TestSelectExecutesSelectedMatrixAndWritesArtifacts(t *testing.T) {
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--results-dir", resultsDir,
 		"--json",
@@ -178,7 +178,7 @@ func TestSelectProgressWritesToStderr(t *testing.T) {
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -214,7 +214,7 @@ func TestSelectRecordsRuntimeFailuresWithoutInvokingSelection(t *testing.T) {
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -253,7 +253,7 @@ func TestSelectMapsRuntimeOpenErrorsAtCommandBoundary(t *testing.T) {
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -304,7 +304,7 @@ cases:
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -346,7 +346,7 @@ func TestSelectRecipePreservesOptionalSynthesisStage(t *testing.T) {
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -399,7 +399,7 @@ func TestSelectRecordsPerRunFailureWhenSelectorExceedsCandidateMaxAgents(t *test
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -460,7 +460,7 @@ cases:
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
@@ -544,7 +544,7 @@ func TestSelectReclaimsSelectionWorkbench(t *testing.T) {
 			)
 
 			if err := root.Execute(cmd, []string{
-				"benchmark", "select", suitePath,
+				"--profile", "home", "benchmark", "select", suitePath,
 				"--candidate", "first",
 				"--case", "case_one",
 				"--results-dir", resultsDir,
@@ -627,7 +627,7 @@ cases:
 	)
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
 		"--json",
 	}); err != nil {

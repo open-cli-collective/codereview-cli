@@ -4,6 +4,7 @@ package credentialcmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/open-cli-collective/cli-common/credstore"
 	"github.com/spf13/cobra"
@@ -38,7 +39,11 @@ func newSetCredentialCommand(opts *root.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-credential --store <id> --name <credential-name> --key <key>",
 		Short: "Write one secret value to a credential store",
-		Args:  exitcode.NoArgs("set-credential takes no arguments"),
+		Long: `Write one secret value to a credential store. --store and --name name the
+credential; --profile names the profile it is for. A credential that only other
+profiles declare is refused.`,
+		Example: `  <command that prints the token> | cr --profile work set-credential --store local-os --name codereview/work --key git_token --stdin`,
+		Args:    exitcode.NoArgs("set-credential takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result, err := runSetCredential(cmd, opts, flags)
 			if flags.json {
@@ -83,8 +88,11 @@ func runSetCredential(cmd *cobra.Command, opts *root.Options, flags setCredentia
 	if flags.key == "" {
 		return result, exitcode.Usage(fmt.Errorf("--key is required"))
 	}
-	cfg, err := loadOptionalConfig(opts)
+	cfg, err := cmdruntime.LoadConfig(opts)
 	if err != nil {
+		return result, cmderr.Config(err)
+	}
+	if err := credentials.CheckOwner(cfg, opts.Profile, config.CredentialLocation{Store: strings.TrimSpace(flags.store), Name: flags.name}); err != nil {
 		return result, cmderr.Config(err)
 	}
 	if err := credentials.ValidateAllowedKeyForConfig(cfg, flags.name, flags.key); err != nil {
@@ -128,12 +136,4 @@ func runSetCredential(cmd *cobra.Command, opts *root.Options, flags setCredentia
 		_, err = fmt.Fprintf(opts.Stderr, "wrote %s to %s in %s via %s\n", flags.key, flags.name, resolvedStore.DisplayName(), backend)
 	}
 	return result, err
-}
-
-func loadOptionalConfig(opts *root.Options) (config.File, error) {
-	cfg, err := cmdruntime.LoadConfig(opts)
-	if errors.Is(err, config.ErrNotConfigured) {
-		return config.File{}, nil
-	}
-	return cfg, err
 }

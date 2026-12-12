@@ -104,7 +104,7 @@ func TestIdentityShadowSystemOneResolverUsesSelectedStoreAndRegistryCleanup(t *t
 		},
 	}}}
 	stores := newRuntimeCredentialStores(cfg, "", false, "review", nil)
-	resolve := identityShadowSystemOneKeyResolver(cfg, stores)
+	resolve := identityShadowSystemOneKeyResolver(cfg, "work", stores)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := resolve(ctx, "identity-file", "codereview/identity"); !errors.Is(err, context.Canceled) {

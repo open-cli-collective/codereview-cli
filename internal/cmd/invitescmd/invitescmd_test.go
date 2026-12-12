@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdtest"
@@ -233,10 +234,12 @@ func TestProviderFailuresMapToExitCodes(t *testing.T) {
 	}
 }
 
-func TestMissingProfileIsConfigError(t *testing.T) {
-	h := newHarness(t, testConfig())
-	if _, err := h.run("invites", "list"); exitcode.FromError(err) != exitcode.AuthConfigError || !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("error = %v, want profile-not-found config error", err)
+func TestMissingProfileIsUsageError(t *testing.T) {
+	for _, args := range [][]string{{"invites", "list"}, {"--profile", "missing", "invites", "list"}} {
+		h := newHarness(t, testConfig())
+		if _, err := h.run(args...); exitcode.FromError(err) != exitcode.UsageError || !errors.Is(err, profile.ErrProfile) {
+			t.Fatalf("%v error = %v, want a profile usage error", args, err)
+		}
 	}
 }
 

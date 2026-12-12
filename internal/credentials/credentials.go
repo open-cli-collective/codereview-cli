@@ -488,6 +488,64 @@ func profilesDeclaringCredentialRef(cfg config.File, ref string) []credentialRef
 	return owners
 }
 
+// CheckOwner refuses a credential that other profiles declare and selected does
+// not, so a command acting for one profile never reads or writes another's. A
+// credential no profile declares, such as a judge's API key, is allowed.
+func CheckOwner(cfg config.File, selected string, location config.CredentialLocation) error {
+	var owners []string
+	for _, owner := range profilesDeclaringCredentialRef(cfg, location.Name) {
+		for _, ref := range matchingCredentialRefs(owner.Profile, location.Name) {
+			if ref.Store != location.Store {
+				continue
+			}
+			if owner.Name == selected {
+				return nil
+			}
+			owners = append(owners, owner.Name)
+			break
+		}
+	}
+	if len(owners) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: credential %q in store %q belongs to profile %s, not to %q named by --profile",
+		config.ErrInvalid, location.Name, location.Store, strings.Join(owners, ", "), selected)
+}
+
+// CheckCovers refuses profile other when it declares a credential that
+// selected does not, so work done for --profile selected stays on the
+// credentials that profile declares.
+func CheckCovers(cfg config.File, selected, other string) error {
+	if selected == other {
+		return nil
+	}
+	_, selectedProfile, err := config.ResolveProfile(cfg, selected)
+	if err != nil {
+		return err
+	}
+	_, otherProfile, err := config.ResolveProfile(cfg, other)
+	if err != nil {
+		return err
+	}
+	declared, err := config.CredentialRefs(selectedProfile)
+	if err != nil {
+		return err
+	}
+	refs, err := config.CredentialRefs(otherProfile)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if !slices.ContainsFunc(declared, func(own config.CredentialRef) bool {
+			return own.Store == ref.Store && own.Ref == ref.Ref
+		}) {
+			return fmt.Errorf("%w: profile %q uses credential %q, which profile %q named by --profile does not declare",
+				config.ErrInvalid, other, ref.Ref, selected)
+		}
+	}
+	return nil
+}
+
 func ownerNames(owners []credentialRefOwner) []string {
 	names := make([]string, 0, len(owners))
 	for _, owner := range owners {

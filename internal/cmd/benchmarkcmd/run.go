@@ -21,6 +21,8 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmderr"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
+	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/credentials"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -227,7 +229,10 @@ func newRunCommand(opts *root.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run <suite.yml>",
 		Short: "Run a benchmark suite",
-		Args:  exitcode.ExactArgs(1, "benchmark run requires one suite path"),
+		Long: `Run a benchmark suite. Each candidate reviews with the profile its suite entry
+names. --profile names the account the run may use: a candidate whose profile
+declares a credential that --profile's does not is refused before anything runs.`,
+		Args: exitcode.ExactArgs(1, "benchmark run requires one suite path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flags.inProcess && cmd.Flags().Changed("cr-bin") {
 				return exitcode.Usage(fmt.Errorf("--in-process and --cr-bin cannot be used together"))
@@ -322,6 +327,9 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	selectedCandidates, selectedCases, err := benchmark.Select(suite, flags.candidates, flags.cases)
 	if err != nil {
 		return benchmarkSuiteSummary{}, selectSpan.End(mapBenchmarkError(err))
+	}
+	if err := checkCandidateProfiles(cfg, opts.Profile, selectedCandidates); err != nil {
+		return benchmarkSuiteSummary{}, selectSpan.End(err)
 	}
 	_ = selectSpan.End(nil)
 	crBin := benchmarkInProcessCRBin
@@ -418,6 +426,18 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	}
 	_ = compareSpan.End(nil)
 	return summary, nil
+}
+
+// checkCandidateProfiles refuses, before anything runs, a candidate whose
+// profile reaches a credential that the profile named by --profile does not
+// declare. Candidates may still differ in models, runtime and review policy.
+func checkCandidateProfiles(cfg config.File, profileName string, candidates []benchmark.Candidate) error {
+	for _, candidate := range candidates {
+		if err := credentials.CheckCovers(cfg, profileName, candidate.Profile); err != nil {
+			return cmderr.Config(fmt.Errorf("candidate %s: %w; select candidates with --candidate and run each account separately", candidate.ID, err))
+		}
+	}
+	return nil
 }
 
 func executeBenchmarkRun(ctx context.Context, logger *progress.Logger, suiteDir, resultsDir, crBin, runID string, candidate benchmark.Candidate, benchCase benchmark.Case, executor ReviewExecutor) (benchmarkRun, error) {

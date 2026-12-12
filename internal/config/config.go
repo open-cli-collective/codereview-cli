@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,9 +65,9 @@ type RepositoryProfileAmbiguityError struct {
 	Profiles []string
 }
 
-// Error returns an actionable ambiguity message with --profile choices.
+// Error names every profile the target is mapped to.
 func (e RepositoryProfileAmbiguityError) Error() string {
-	return fmt.Sprintf("%v: multiple repository profile routes matched %s/%s/%s; pass --profile with one of: %s", ErrRepositoryProfileAmbiguous, e.Target.Host, e.Target.Namespace, e.Target.Repo, strings.Join(e.Profiles, ", "))
+	return fmt.Sprintf("%v: multiple repository profile routes match %s/%s/%s: %s", ErrRepositoryProfileAmbiguous, e.Target.Host, e.Target.Namespace, e.Target.Repo, strings.Join(e.Profiles, ", "))
 }
 
 // Unwrap supports errors.Is(err, ErrRepositoryProfileAmbiguous).
@@ -358,7 +359,9 @@ type ReviewerEntity struct {
 	IdentityCache string             `yaml:"identity_cache,omitempty" json:"identity_cache,omitempty"`
 }
 
-// RepositoryProfile routes repositories to profiles when --profile is omitted.
+// RepositoryProfile records which profile a repository belongs to. It selects
+// nothing: every command takes --profile, and the mapping answers
+// `cr config resolve-profile` and a note when --profile names another one.
 type RepositoryProfile struct {
 	Profile string                 `yaml:"profile" json:"profile"`
 	Match   RepositoryProfileMatch `yaml:"match" json:"match"`
@@ -1006,28 +1009,6 @@ type RepositoryTarget struct {
 	Repo      string
 }
 
-// RepositoryProfileResolutionSource identifies why a profile was selected for
-// a repository target.
-type RepositoryProfileResolutionSource string
-
-const (
-	// RepositoryProfileResolutionSourceExplicit means the inherited global
-	// --profile flag explicitly bypassed repository routing.
-	RepositoryProfileResolutionSourceExplicit RepositoryProfileResolutionSource = "explicit_profile"
-	// RepositoryProfileResolutionSourceRoute means a repository_profiles route
-	// selected the profile.
-	RepositoryProfileResolutionSourceRoute RepositoryProfileResolutionSource = "repository_route"
-)
-
-// RepositoryProfileResolution describes the resolved profile plus the source of
-// that decision.
-type RepositoryProfileResolution struct {
-	ProfileName  string
-	Profile      Profile
-	Source       RepositoryProfileResolutionSource
-	MatchedRoute *RepositoryProfile
-}
-
 // Path resolves the default cr config.yml path without creating it.
 func Path() (string, error) {
 	dir, err := (statedir.Scope{Name: serviceName}).ConfigDir()
@@ -1035,6 +1016,35 @@ func Path() (string, error) {
 		return "", fmt.Errorf("config: resolve config dir: %w", err)
 	}
 	return filepath.Join(dir, fileName), nil
+}
+
+// ProfileIndex is the part of config.yml the --profile guard reads: the
+// configured profile names and the repository mapping.
+type ProfileIndex struct {
+	Names  []string
+	Routes []RepositoryProfile
+}
+
+// LoadProfileIndex reads the profile names and repository mapping without
+// validating the rest of config.yml, so a command still reports its own config
+// error. A missing or empty file has no profiles. It reads no credential.
+func LoadProfileIndex(path string) (ProfileIndex, error) {
+	// #nosec G304 -- path is the resolved cr config path or an injected test path.
+	body, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ProfileIndex{}, nil
+	}
+	if err != nil {
+		return ProfileIndex{}, fmt.Errorf("config: open %s: %w", path, err)
+	}
+	var raw struct {
+		Profiles map[string]yaml.Node `yaml:"profiles"`
+		Routes   []RepositoryProfile  `yaml:"repository_profiles"`
+	}
+	if err := yaml.Unmarshal(body, &raw); err != nil {
+		return ProfileIndex{}, invalid("parse %s: %v", path, err)
+	}
+	return ProfileIndex{Names: slices.Sorted(maps.Keys(raw.Profiles)), Routes: raw.Routes}, nil
 }
 
 // Load reads and validates config.yml against the embedded catalog baseline.
@@ -1099,6 +1109,40 @@ func (cfg File) WithCatalog(catalog *modelcatalog.Catalog) File {
 	return cfg.normalized()
 }
 
+// absentDigest is the source digest of a config whose file does not exist yet.
+var absentDigest [sha256.Size]byte
+
+// NewFile returns an empty config for a path where Load found none. Saving it
+// returns ErrChanged when another process created the file in the meantime.
+func NewFile(path string) File {
+	return File{sourcePath: path, sourceDigest: absentDigest}
+}
+
+// editTimeout bounds how long Edit retries against other writers.
+const editTimeout = 5 * time.Second
+
+// Edit loads config.yml, applies edit and saves the result. When another
+// process saved in between, it reloads and applies edit again, so concurrent
+// edits are all kept. edit must only change cfg: it can run more than once.
+func Edit(path string, catalog *modelcatalog.Catalog, edit func(*File) error) error {
+	deadline := time.Now().Add(editTimeout)
+	for {
+		cfg, err := LoadWithCatalog(path, catalog)
+		if errors.Is(err, ErrNotConfigured) {
+			cfg, err = NewFile(path).WithCatalog(catalog), nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := edit(&cfg); err != nil {
+			return err
+		}
+		if err := Save(path, cfg); !errors.Is(err, ErrChanged) || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
 // Save validates and atomically writes config.yml, rejecting stale loaded drafts.
 func Save(path string, cfg File) error {
 	if strings.TrimSpace(path) == "" {
@@ -1119,11 +1163,15 @@ func Save(path string, cfg File) error {
 	if cfg.sourcePath == path {
 		// #nosec G304 -- path is the caller-selected config file.
 		body, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && sha256.Sum256(body) != cfg.sourceDigest) {
-			return ErrChanged
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		digest := absentDigest
+		if err == nil {
+			digest = sha256.Sum256(body)
+		}
+		if digest != cfg.sourceDigest {
+			return ErrChanged
 		}
 	}
 
@@ -1308,12 +1356,13 @@ func EffectiveSecretsStores(cfg File) []EffectiveSecretsStore {
 	return out
 }
 
-// ResolveProfile returns the requested profile.
+// ResolveProfile returns the profile a command was told to act on with
+// --profile. An empty name is refused: nothing picks a profile for the caller.
 func ResolveProfile(cfg File, requestedName string) (string, Profile, error) {
 	cfg = cfg.normalized()
 	name := strings.TrimSpace(requestedName)
 	if name == "" {
-		return "", Profile{}, fmt.Errorf("%w: no profile selected; pass --profile or configure a repository route", ErrProfileNotFound)
+		return "", Profile{}, fmt.Errorf("%w: no profile named; pass --profile <name>", ErrProfileNotFound)
 	}
 	profile, ok := cfg.Profiles[name]
 	if !ok {
@@ -1322,97 +1371,69 @@ func ResolveProfile(cfg File, requestedName string) (string, Profile, error) {
 	return name, profile.normalized(), nil
 }
 
-// ResolveProfileForRepository resolves the active profile for a repository.
-// Explicit profile selection bypasses repository routing.
-func ResolveProfileForRepository(cfg File, requestedName string, explicitProfile bool, target RepositoryTarget) (string, Profile, error) {
-	resolution, err := ResolveProfileForRepositoryWithSource(cfg, requestedName, explicitProfile, target)
-	if err != nil {
-		return "", Profile{}, err
+// MappedProfile returns the one profile repository_profiles maps target to,
+// with the matching route. Repository routes win over namespace routes. It
+// answers a lookup; it never selects the profile a command acts on.
+func MappedProfile(cfg File, target RepositoryTarget) (string, RepositoryProfile, error) {
+	cfg = cfg.normalized()
+	target = RepositoryTarget{
+		Host:      normalizeConfigHost(target.Host),
+		Namespace: strings.TrimSpace(target.Namespace),
+		Repo:      strings.TrimSpace(target.Repo),
 	}
-	return resolution.ProfileName, resolution.Profile, nil
+	if target.Host == "" {
+		return "", RepositoryProfile{}, invalid("repository host is required")
+	}
+	if target.Namespace == "" {
+		return "", RepositoryProfile{}, invalid("repository namespace is required")
+	}
+	if target.Repo == "" {
+		return "", RepositoryProfile{}, invalid("repository repo is required")
+	}
+	routes := matchingRoutes(cfg.RepositoryProfiles, target)
+	names := routeProfileNames(routes)
+	switch len(names) {
+	case 0:
+		return "", RepositoryProfile{}, fmt.Errorf("%w: no repository_profiles route matches %s/%s/%s; add one with `cr --profile <name> config route set`", ErrProfileNotFound, target.Host, target.Namespace, target.Repo)
+	case 1:
+		return names[0], routes[0], nil
+	default:
+		return "", RepositoryProfile{}, RepositoryProfileAmbiguityError{Target: target, Profiles: names}
+	}
 }
 
-// ResolveProfileForRepositoryWithSource resolves the active profile for a
-// repository and reports why that profile was selected.
-func ResolveProfileForRepositoryWithSource(cfg File, requestedName string, explicitProfile bool, target RepositoryTarget) (RepositoryProfileResolution, error) {
-	if explicitProfile {
-		name, profile, err := ResolveProfile(cfg, requestedName)
-		if err != nil {
-			return RepositoryProfileResolution{}, err
-		}
-		return RepositoryProfileResolution{
-			ProfileName: name,
-			Profile:     profile,
-			Source:      RepositoryProfileResolutionSourceExplicit,
-		}, nil
-	}
-	cfg = cfg.normalized()
-	targetHost := normalizeConfigHost(target.Host)
-	targetNamespace := strings.TrimSpace(target.Namespace)
-	targetRepo := strings.TrimSpace(target.Repo)
-	if targetHost == "" {
-		return RepositoryProfileResolution{}, invalid("repository host is required")
-	}
-	if targetNamespace == "" {
-		return RepositoryProfileResolution{}, invalid("repository namespace is required")
-	}
-	if targetRepo == "" {
-		return RepositoryProfileResolution{}, invalid("repository repo is required")
-	}
+// MappedProfileNames returns the sorted names of the profiles routes map
+// target to, empty when no route matches.
+func MappedProfileNames(routes []RepositoryProfile, target RepositoryTarget) []string {
+	return routeProfileNames(matchingRoutes(routes, target))
+}
 
-	repoRoutes := []RepositoryProfile{}
-	namespaceRoutes := []RepositoryProfile{}
-	for _, route := range cfg.RepositoryProfiles {
-		if route.Match.Host != targetHost || route.Match.Namespace != targetNamespace {
+func matchingRoutes(routes []RepositoryProfile, target RepositoryTarget) []RepositoryProfile {
+	host := normalizeConfigHost(target.Host)
+	var repoRoutes, namespaceRoutes []RepositoryProfile
+	for _, route := range routes {
+		if normalizeConfigHost(route.Match.Host) != host || route.Match.Namespace != target.Namespace {
 			continue
 		}
 		if route.Match.Repos == nil {
 			namespaceRoutes = append(namespaceRoutes, route)
-			continue
-		}
-		for _, repo := range route.Match.Repos {
-			if repo == targetRepo {
-				repoRoutes = append(repoRoutes, route)
-				break
-			}
+		} else if slices.Contains(route.Match.Repos, target.Repo) {
+			repoRoutes = append(repoRoutes, route)
 		}
 	}
 	if len(repoRoutes) > 0 {
-		return resolveRepositoryRouteMatches(cfg, RepositoryTarget{Host: targetHost, Namespace: targetNamespace, Repo: targetRepo}, repoRoutes)
+		return repoRoutes
 	}
-	if len(namespaceRoutes) > 0 {
-		return resolveRepositoryRouteMatches(cfg, RepositoryTarget{Host: targetHost, Namespace: targetNamespace, Repo: targetRepo}, namespaceRoutes)
-	}
-	return RepositoryProfileResolution{}, fmt.Errorf("%w: no repository profile route matched %s/%s/%s; pass --profile or configure a repository route", ErrProfileNotFound, targetHost, targetNamespace, targetRepo)
+	return namespaceRoutes
 }
 
-func resolveRepositoryRouteMatches(cfg File, target RepositoryTarget, routes []RepositoryProfile) (RepositoryProfileResolution, error) {
-	profileNames := make(map[string]struct{}, len(routes))
+func routeProfileNames(routes []RepositoryProfile) []string {
+	names := make([]string, 0, len(routes))
 	for _, route := range routes {
-		profileNames[route.Profile] = struct{}{}
+		names = append(names, route.Profile)
 	}
-	names := make([]string, 0, len(profileNames))
-	for name := range profileNames {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	if len(names) > 1 {
-		return RepositoryProfileResolution{}, RepositoryProfileAmbiguityError{
-			Target:   target,
-			Profiles: names,
-		}
-	}
-	name, profile, err := ResolveProfile(cfg, names[0])
-	if err != nil {
-		return RepositoryProfileResolution{}, err
-	}
-	routeCopy := routes[0]
-	return RepositoryProfileResolution{
-		ProfileName:  name,
-		Profile:      profile,
-		Source:       RepositoryProfileResolutionSourceRoute,
-		MatchedRoute: &routeCopy,
-	}, nil
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // CredentialRefs returns all credential-store refs declared by profile.

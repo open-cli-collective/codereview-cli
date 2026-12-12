@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
@@ -917,10 +918,10 @@ func TestConfigRouteUnsetNamespaceRoute(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "open-cli-collective"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "open-cli-collective"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Removed route: github.com/open-cli-collective\n" {
+	if got := out.String(); got != "Removed route for profile home: github.com/open-cli-collective\n" {
 		t.Fatalf("stdout = %q, want removal confirmation", got)
 	}
 	loaded, err := config.Load(path)
@@ -957,10 +958,10 @@ func TestConfigRouteUnsetRepoRoutesPrunesEmptyEntry(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar", "--repo", "baz"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar", "--repo", "baz"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Removed route: github.com/rianjs [bar, baz]\n" {
+	if got := out.String(); got != "Removed route for profile work: github.com/rianjs [bar, baz]\n" {
 		t.Fatalf("stdout = %q, want repo removal confirmation", got)
 	}
 	loaded, err := config.Load(path)
@@ -994,7 +995,7 @@ func TestConfigRouteUnsetPreservesSiblingNamespaceAndRepoRoutes(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 	cmd, _ := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "baz"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "baz"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	loaded, err := config.Load(path)
@@ -1148,10 +1149,10 @@ func TestConfigRouteUnsetAlreadyAbsentIsIdempotent(t *testing.T) {
 	}
 	cmd, out := newTestCommand(path)
 
-	if err := root.Execute(cmd, []string{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", "bar"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Route already absent: github.com/rianjs [bar]\n" {
+	if got := out.String(); got != "Route already absent for profile home: github.com/rianjs [bar]\n" {
 		t.Fatalf("stdout = %q, want idempotent absence confirmation", got)
 	}
 	// #nosec G304 -- test path is controlled by t.TempDir via saveTestConfig.
@@ -1201,17 +1202,17 @@ func TestConfigResolveProfileRejectsAmbiguousRoute(t *testing.T) {
 	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
 		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
 	}
-	if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
-		t.Fatalf("error = %v, want profile suggestions", err)
+	if !strings.Contains(err.Error(), "codereview-cli: home, work") {
+		t.Fatalf("error = %v, want both mapped profiles", err)
 	}
 }
 
 func TestConfigRouteUnsetRejectsBlankInputs(t *testing.T) {
 	path := saveTestConfig(t, testConfig())
 	tests := [][]string{
-		{"config", "route", "unset", "--host", " ", "--namespace", "rianjs"},
-		{"config", "route", "unset", "--host", "github.com", "--namespace", " "},
-		{"config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", " "},
+		{"--profile", "home", "config", "route", "unset", "--host", " ", "--namespace", "rianjs"},
+		{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", " "},
+		{"--profile", "home", "config", "route", "unset", "--host", "github.com", "--namespace", "rianjs", "--repo", " "},
 	}
 	for _, args := range tests {
 		cmd, _ := newTestCommand(path)
@@ -1268,7 +1269,7 @@ func TestConfigResolveProfileRejectsUnmatchedRoute(t *testing.T) {
 	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
 		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
 	}
-	if !strings.Contains(err.Error(), "no repository profile route matched github.com/open-cli-collective/codereview-cli") {
+	if !strings.Contains(err.Error(), "no repository_profiles route matches github.com/open-cli-collective/codereview-cli") {
 		t.Fatalf("error = %v, want unmatched route guidance", err)
 	}
 }
@@ -1306,80 +1307,14 @@ func TestConfigResolveProfileJSONIncludesMatchedRoute(t *testing.T) {
 	}
 }
 
-func TestConfigResolveProfileExplicitProfileBypassesRoute(t *testing.T) {
-	cfg := testConfig()
-	cfg.RepositoryProfiles = []config.RepositoryProfile{
-		{
-			Profile: "work",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "open-cli-collective",
-				Repos:     []string{"codereview-cli"},
-			},
-		},
-	}
-	path := saveTestConfig(t, cfg)
-	cmd, out := newTestCommand(path)
-
-	if err := root.Execute(cmd, []string{"--profile", "home", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1", "--json"}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	var got view.ConfigResolveProfile
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
-	}
-	if got.ResolvedProfile != "home" || got.Source != "explicit_profile" || got.MatchedRoute != nil {
-		t.Fatalf("resolve-profile JSON = %#v, want explicit bypass", got)
-	}
-}
-
-func TestConfigResolveProfileRejectsHostMismatchAfterResolution(t *testing.T) {
-	cfg := testConfig()
-	home := cfg.Profiles["home"]
-	home.Git.Host = "gitlab.com"
-	cfg.Profiles["home"] = home
-	path := saveTestConfig(t, cfg)
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "home", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
-	if err == nil {
-		t.Fatal("Execute error = nil, want usage error")
-	}
-	if got := exitcode.FromError(err); got != exitcode.UsageError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
-	}
-}
-
-func TestConfigResolveProfileRejectsHostMismatchForExplicitProfile(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["work"]
-	work.Git.Host = "gitlab.com"
-	cfg.Profiles["work"] = work
-	path := saveTestConfig(t, cfg)
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "work", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
-	if err == nil {
-		t.Fatal("Execute error = nil, want usage error")
-	}
-	if got := exitcode.FromError(err); got != exitcode.UsageError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
-	}
-}
-
-func TestConfigResolveProfileExplicitEmptyProfileRejectsMissingSelection(t *testing.T) {
+func TestConfigResolveProfileRefusesProfile(t *testing.T) {
 	path := saveTestConfig(t, testConfig())
-	cmd, _ := newTestCommand(path)
-
-	err := root.Execute(cmd, []string{"--profile", "", "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1", "--json"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
-	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
-	}
-	if !strings.Contains(err.Error(), "no profile selected") {
-		t.Fatalf("error = %v, want no-profile-selected guidance", err)
+	for _, name := range []string{"home", ""} {
+		cmd, _ := newTestCommand(path)
+		err := root.Execute(cmd, []string{"--profile", name, "config", "resolve-profile", "https://github.com/open-cli-collective/codereview-cli/pull/1"})
+		if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), "takes no --profile") {
+			t.Fatalf("--profile %q error = %v (exit %d), want a usage error", name, err, got)
+		}
 	}
 }
 
@@ -2387,12 +2322,12 @@ func TestRootJSONFlagStillDeferred(t *testing.T) {
 func TestConfigShowMissingConfigExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(filepath.Join(t.TempDir(), "missing.yml"))
 
-	err := root.Execute(cmd, []string{"config", "show"})
-	if !errors.Is(err, config.ErrNotConfigured) {
-		t.Fatalf("Execute error = %v, want ErrNotConfigured", err)
+	err := root.Execute(cmd, []string{"--profile", "work", "config", "show"})
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -2401,11 +2336,11 @@ func TestConfigShowMissingProfileExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(path)
 
 	err := root.Execute(cmd, []string{"config", "show", "--profile", "missing"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -2431,7 +2366,7 @@ profiles:
 `)
 	cmd, _ := newTestCommand(path)
 
-	err := root.Execute(cmd, []string{"config", "show"})
+	err := root.Execute(cmd, []string{"--profile", "home", "config", "show"})
 	if !errors.Is(err, config.ErrInvalid) {
 		t.Fatalf("Execute error = %v, want ErrInvalid", err)
 	}
@@ -2466,7 +2401,7 @@ profiles:
 `)
 	cmd, _ := newTestCommand(path)
 
-	err := root.Execute(cmd, []string{"config", "show"})
+	err := root.Execute(cmd, []string{"--profile", "home", "config", "show"})
 	if !errors.Is(err, config.ErrUnsupported) {
 		t.Fatalf("Execute error = %v, want ErrUnsupported", err)
 	}

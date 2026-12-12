@@ -36,7 +36,7 @@ Related but out of scope for this batch:
 - Do not expand `cr init` in this batch.
 - Do not add secret-writing behavior outside `cr set-credential`.
 - Do not implement the full future profile mutation surface in this batch.
-- Do not change repository-routing behavior as part of command-surface work
+- Do not change repository-mapping behavior as part of command-surface work
   unless an existing behavior bug is discovered.
 
 ## Current Reality
@@ -44,8 +44,7 @@ Related but out of scope for this batch:
 The codebase already supports:
 
 - `repository_profiles` in config schema
-- repository-aware profile resolution in runtime paths used by `cr review` and
-  `cr agents`
+- a lookup from a pull request to its mapped profile, in `config.MappedProfile`
 - GitHub App reviewer auth
 
 The missing piece is command coverage. Today `cr config` exposes `show`,
@@ -62,10 +61,12 @@ These rules apply across the batch unless a ticket explicitly narrows them.
 
 - Commands that operate on a profile should use the existing global
   `--profile <name>` flag.
-- When a command is not repository-aware, `--profile` selects the target
-  profile; commands that need a profile must fail if none is selected.
-- Commands introduced in this batch must not invent a second profile-selection
-  mechanism.
+- `--profile` is the only way to select a profile. A command that uses an
+  account or credential fails without it, with exit code 2 and the configured
+  names. The guard is in `internal/cmd/root/profile.go`.
+- A command that uses no account is marked with `profilecmd.NoProfile`.
+- No command selects a profile from an environment variable, a config setting,
+  or `repository_profiles`.
 
 ### Text and JSON output
 
@@ -132,7 +133,7 @@ Owns:
 Must not own:
 
 - route preview output beyond what is needed for route list/mutation
-- runtime route-resolution redesign
+- profile selection for other commands
 
 Required semantics:
 
@@ -164,12 +165,10 @@ Route identity and mutation contract:
 - `route unset` with one or more `--repo` values removes only those
   repo-specific mappings; if the backing repo-route entry becomes empty, remove
   the route entry entirely
-- when `--profile` is supplied to `route unset`, removal is limited to that
-  profile; without `--profile`, removal applies to matching route entries for
-  all profiles
+- `route unset` removes only the routes of the profile named by `--profile`
 
 These semantics give route mutation a stable contract while preserving
-repo-specific-over-namespace runtime precedence.
+repo-specific-over-namespace precedence.
 
 ### `#169`: route preview
 
@@ -186,18 +185,12 @@ Must not own:
 
 Required semantics:
 
-- reuse the same repository-resolution path already used by runtime commands
-- report whether resolution came from explicit `--profile` or a matched route
-- remain a local preview command, not an execution path
-- if the existing runtime resolution path does not expose enough metadata for
-  preview output, `#169` may add a shared resolution-result wrapper/helper that
-  preserves the same matching logic while surfacing source and matched-route
-  details
+- report the profile mapped to the pull request and the matched route
+- refuse `--profile`: the command looks the profile up
+- remain a local lookup, not an execution path
 
-The key contract is that `#169` reuses route-resolution semantics rather than
-redefining them. If preview-specific formatting is needed, that formatting can
-be unique, but the selection result must come from the same logic path as
-review/agents.
+The missing-`--profile` error and the mapping note of review, respond,
+preflight, and agents use the same matching code, so the three cannot disagree.
 
 ### `#168`: agent-source mutation
 
@@ -275,8 +268,9 @@ This batch only defines the latter.
 
 ## Future Profile Management
 
-The long-term `cr config profile ...` surface remains intentionally
-non-binding in this batch.
+`cr profiles list|add|rename|remove` manages whole profiles. The long-term
+`cr config profile ...` surface for editing the fields of one remains
+intentionally non-binding in this batch.
 
 This document may describe future design space, but future-oriented command
 shapes are advisory only unless promoted into a dedicated implementation issue.
@@ -297,7 +291,7 @@ The batch is successful if:
 
 - no supported non-secret config in these targeted areas requires manual YAML
   edits
-- route preview and route mutation align with current runtime resolution
+- route preview and route mutation use the same matching rules
 - the command surfaces are scriptable and idempotent
 - `init` and secret-ingress scope remain unchanged
 

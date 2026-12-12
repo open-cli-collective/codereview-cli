@@ -326,14 +326,11 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 	}
 	_ = parseSpan.End(nil)
 	profileSpan := logger.Start(command, "resolve_profile", "profile")
-	profileName, profile, err := config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-		Host:      ref.Host,
-		Namespace: ref.Owner,
-		Repo:      ref.Repo,
-	})
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
 		return cmderr.Config(profileSpan.End(err))
 	}
+	root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	if !prref.SameHost(ref.Host, profile.Git.Host) {
 		return exitcode.Usage(profileSpan.End(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, profile.Git.Host)))
 	}
@@ -652,7 +649,7 @@ func liveResultError(result reviewrun.Result) error {
 		return errors.New(result.Message)
 	}
 	if result.Outbox.Pending > 0 && result.Outbox.PendingError != "" {
-		return fmt.Errorf("live review incomplete: %d post(s) still pending: %s; run cr review again to reconcile and post them", result.Outbox.Pending, result.Outbox.PendingError)
+		return fmt.Errorf("live review incomplete: %d post(s) still pending: %s; run cr review again with the same --profile to reconcile and post them", result.Outbox.Pending, result.Outbox.PendingError)
 	}
 	if result.Outbox.Outcome != "" {
 		return fmt.Errorf("live review completed with outcome %s", result.Outbox.Outcome)

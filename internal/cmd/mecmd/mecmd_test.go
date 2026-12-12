@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdtest"
@@ -228,7 +229,7 @@ func TestMeReviewerCredentialsTakePrecedenceOverGitHubAppRepositoryAccess(t *tes
 	}
 }
 
-func TestMeAllProcessesProfilesSortedAndSavesOnce(t *testing.T) {
+func TestMeAllRefreshesEveryIdentityOfTheSelectedProfile(t *testing.T) {
 	path := saveTestConfig(t, testConfig())
 	resolver := &fakeResolver{identities: map[string]gitprovider.Identity{
 		"codereview/home":          {Login: "new-home"},
@@ -237,40 +238,25 @@ func TestMeAllProcessesProfilesSortedAndSavesOnce(t *testing.T) {
 	}}
 	cmd, out := newTestCommand(path, resolver)
 
-	if err := root.Execute(cmd, []string{"me", "--all", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "me", "--all", "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var got view.MeResult
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("Unmarshal: %v\n%s", err, out.String())
 	}
-	if len(got.Profiles) != 3 ||
-		got.Profiles[0].Profile != "home" ||
+	if len(got.Profiles) != 2 ||
+		got.Profiles[0].Profile != "work" ||
 		got.Profiles[0].CredentialSource != "git" ||
 		got.Profiles[1].Profile != "work" ||
-		got.Profiles[1].CredentialSource != "git" ||
-		got.Profiles[2].Profile != "work" ||
-		got.Profiles[2].CredentialSource != "reviewer_credentials" {
-		t.Fatalf("profiles = %#v, want sorted home git/work git/work reviewer", got.Profiles)
+		got.Profiles[1].CredentialSource != "reviewer_credentials" {
+		t.Fatalf("profiles = %#v, want work git then work reviewer", got.Profiles)
 	}
 	cfg := loadTestConfig(t, path)
-	if cfg.Profiles["home"].Git.IdentityCache != "new-home" ||
+	if cfg.Profiles["home"].Git.IdentityCache != "old-home" ||
 		cfg.Profiles["work"].Git.IdentityCache != "new-work-user" ||
 		cfg.Profiles["work"].ReviewerCredentials.IdentityCache != "new-bot" {
 		t.Fatalf("updated caches = %#v", cfg.Profiles)
-	}
-}
-
-func TestMeAllProfileRejected(t *testing.T) {
-	path := saveTestConfig(t, testConfig())
-	cmd, _ := newTestCommand(path, &fakeResolver{})
-
-	err := root.Execute(cmd, []string{"--profile", "work", "me", "--all"})
-	if err == nil {
-		t.Fatal("Execute error = nil, want usage")
-	}
-	if got := exitcode.FromError(err); got != exitcode.UsageError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -285,7 +271,7 @@ func TestMeAllFailureDoesNotSavePartialCache(t *testing.T) {
 	}
 	cmd, _ := newTestCommand(path, resolver)
 
-	err := root.Execute(cmd, []string{"me", "--all"})
+	err := root.Execute(cmd, []string{"--profile", "work", "me", "--all"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want lookup failure")
 	}
@@ -357,11 +343,11 @@ func TestMeMissingProfileExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(path, &fakeResolver{})
 
 	err := root.Execute(cmd, []string{"--profile", "missing", "me"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -374,8 +360,8 @@ func TestMeMissingProfileDoesNotOpenResolverFactory(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{"--profile", "missing", "me"})
-	if !errors.Is(err, config.ErrProfileNotFound) {
-		t.Fatalf("Execute error = %v, want ErrProfileNotFound", err)
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
 	if factoryOpened {
 		t.Fatal("resolver factory opened for missing profile")
@@ -386,11 +372,11 @@ func TestMeMissingConfigExitCode(t *testing.T) {
 	cmd, _ := newTestCommand(filepath.Join(t.TempDir(), "missing.yml"), &fakeResolver{})
 
 	err := root.Execute(cmd, []string{"--profile", "home", "me"})
-	if !errors.Is(err, config.ErrNotConfigured) {
-		t.Fatalf("Execute error = %v, want ErrNotConfigured", err)
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("Execute error = %v, want ErrProfile", err)
 	}
-	if got := exitcode.FromError(err); got != exitcode.AuthConfigError {
-		t.Fatalf("exit code = %d, want %d", got, exitcode.AuthConfigError)
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("exit code = %d, want %d", got, exitcode.UsageError)
 	}
 }
 
@@ -680,7 +666,7 @@ profiles:
 		return &fakeResolver{}, nil, nil
 	})
 
-	err := root.Execute(cmd, []string{"me", "--all"})
+	err := root.Execute(cmd, []string{"--profile", "work", "me", "--all"})
 	if !errors.Is(err, config.ErrUnsupported) {
 		t.Fatalf("Execute error = %v, want ErrUnsupported", err)
 	}
@@ -736,7 +722,7 @@ profiles:
 		return &fakeResolver{}, nil, nil
 	})
 
-	err := root.Execute(cmd, []string{"me", "--all"})
+	err := root.Execute(cmd, []string{"--profile", "work", "me", "--all"})
 	if !errors.Is(err, config.ErrUnsupported) {
 		t.Fatalf("Execute error = %v, want ErrUnsupported", err)
 	}
@@ -853,7 +839,7 @@ func TestOrgDeploymentPrestagedMultiRefCredentialsHealthChecks(t *testing.T) {
 	path := saveTestConfig(t, cfg)
 
 	runOrgDeploymentCommand(t, path, strings.NewReader("user-token"), nil, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work",
 		"--key", credentials.GitTokenKey,
@@ -861,7 +847,7 @@ func TestOrgDeploymentPrestagedMultiRefCredentialsHealthChecks(t *testing.T) {
 		"--overwrite",
 	})
 	runOrgDeploymentCommand(t, path, strings.NewReader("reviewer-token"), nil, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work-reviewer",
 		"--key", credentials.GitTokenKey,
@@ -869,7 +855,7 @@ func TestOrgDeploymentPrestagedMultiRefCredentialsHealthChecks(t *testing.T) {
 		"--overwrite",
 	})
 	runOrgDeploymentCommand(t, path, strings.NewReader("llm-token"), nil, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work-llm",
 		"--key", credentials.AnthropicAPIKeyKey,
@@ -930,7 +916,7 @@ func TestOrgDeploymentPrestagedMultiRefCredentialsHealthChecks(t *testing.T) {
 	}))
 	defer server.Close()
 
-	meOut := runOrgDeploymentCommand(t, path, strings.NewReader(""), orgDeploymentFactory(server.URL), []string{"me", "--all", "--json"})
+	meOut := runOrgDeploymentCommand(t, path, strings.NewReader(""), orgDeploymentFactory(server.URL), []string{"--profile", "work", "me", "--all", "--json"})
 	for _, secret := range []string{"user-token", "reviewer-token", "llm-token"} {
 		if strings.Contains(meOut.String(), secret) {
 			t.Fatalf("me leaked %s: %q", secret, meOut.String())

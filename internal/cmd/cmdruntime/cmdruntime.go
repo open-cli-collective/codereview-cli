@@ -17,10 +17,7 @@ import (
 
 // ConfigPath resolves the active config path from root options.
 func ConfigPath(opts *root.Options) (string, error) {
-	if opts != nil && opts.ConfigPath != "" {
-		return opts.ConfigPath, nil
-	}
-	return config.Path()
+	return opts.ResolveConfigPath()
 }
 
 // LoadConfig resolves the command's immutable catalog snapshot and loads the

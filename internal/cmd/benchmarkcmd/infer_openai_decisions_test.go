@@ -140,7 +140,7 @@ func inferOpenAIDecisionsTestDependencies(t *testing.T, outcomes []inferOpenAIDe
 
 func newInferOpenAIDecisionsTestCommand(t *testing.T, dependencies inferOpenAIDecisionsDependencies, state *inferOpenAIDecisionsTestState) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
-	opts := &root.Options{Stdin: strings.NewReader("")}
+	opts := &root.Options{ConfigPath: savedTestConfig(t), Stdin: strings.NewReader("")}
 	out := &bytes.Buffer{}
 	errOut := &bytes.Buffer{}
 	opts.Stdout = out
@@ -167,7 +167,7 @@ func newInferOpenAIDecisionsTestCommand(t *testing.T, dependencies inferOpenAIDe
 }
 
 func inferOpenAIDecisionsRunArgs(suitePath, outputDir string, maxCalls int) []string {
-	return []string{"benchmark", "run", suitePath, "--provider", "openai", "--model", "provider/model-test", "--max-calls", fmt.Sprint(maxCalls), "--results-dir", outputDir}
+	return []string{"--profile", "home", "benchmark", "run", suitePath, "--provider", "openai", "--model", "provider/model-test", "--max-calls", fmt.Sprint(maxCalls), "--results-dir", outputDir}
 }
 
 func writeOpenAIDecisionsTestSuite(t *testing.T, fixturePath, endpoint, credentialName string, includeCandidate bool) string {
@@ -280,7 +280,7 @@ func TestOpenAIDecisionsCandidateRunsThroughDefaultRuntimeWithFixedBearer(t *tes
 	suitePath := writeOpenAIDecisionsTestSuite(t, fixturePath, endpoint, testOpenAICredentialName, true)
 	outputDir := filepath.Join(baseDir, "output")
 	cmd, stdout, _, _ := newReplayCommandForTest(t, nil)
-	args := []string{"benchmark", "run", suitePath, "--candidate", "saved", "--max-calls", "0", "--results-dir", outputDir}
+	args := []string{"--profile", "home", "benchmark", "run", suitePath, "--candidate", "saved", "--max-calls", "0", "--results-dir", outputDir}
 	if err := root.Execute(cmd, args); err != nil {
 		t.Fatalf("execute candidate report_identity run: %v", err)
 	}

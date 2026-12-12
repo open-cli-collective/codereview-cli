@@ -84,14 +84,11 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 	if err != nil {
 		return exitcode.Usage(err)
 	}
-	profileName, profile, err := config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-		Host:      ref.Host,
-		Namespace: ref.Owner,
-		Repo:      ref.Repo,
-	})
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
 		return cmderr.Config(err)
 	}
+	root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	if !prref.SameHost(ref.Host, profile.Git.Host) {
 		return exitcode.Usage(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, profile.Git.Host))
 	}

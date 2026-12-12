@@ -117,32 +117,6 @@ func SetRepositoryRoutes(routes []config.RepositoryProfile, profileName string, 
 	return state.routes(), nil
 }
 
-// UnsetRepositoryRoutes removes the specified routes.
-func UnsetRepositoryRoutes(routes []config.RepositoryProfile, spec RepositoryRouteSpec) ([]config.RepositoryProfile, bool, error) {
-	spec, err := normalizeRepositoryRouteSpec(spec)
-	if err != nil {
-		return nil, false, err
-	}
-	state := newRepositoryRouteState(routes)
-	changed := false
-	if len(spec.Repos) == 0 {
-		key := routeKey(spec.Host, spec.Namespace, "")
-		if _, ok := state.namespace[key]; ok {
-			delete(state.namespace, key)
-			changed = true
-		}
-		return state.routes(), changed, nil
-	}
-	for _, repo := range spec.Repos {
-		key := routeKey(spec.Host, spec.Namespace, repo)
-		if _, ok := state.repos[key]; ok {
-			delete(state.repos, key)
-			changed = true
-		}
-	}
-	return state.routes(), changed, nil
-}
-
 // UnsetRepositoryRoutesForProfile removes the specified routes only for profileName.
 func UnsetRepositoryRoutesForProfile(routes []config.RepositoryProfile, profileName string, spec RepositoryRouteSpec) ([]config.RepositoryProfile, bool, error) {
 	profileName = strings.TrimSpace(profileName)
@@ -260,19 +234,6 @@ func RemoveAgentSource(existing []string, raw string) ([]string, bool, error) {
 		return nil, true, nil
 	}
 	return out, true, nil
-}
-
-// FirstProfileName returns the lexicographically first profile name.
-func FirstProfileName(profiles map[string]config.Profile) string {
-	if len(profiles) == 0 {
-		return ""
-	}
-	names := make([]string, 0, len(profiles))
-	for name := range profiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names[0]
 }
 
 // RenameProfile renames a profile and updates route references.

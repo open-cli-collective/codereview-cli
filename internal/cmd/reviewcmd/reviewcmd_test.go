@@ -53,7 +53,7 @@ func TestAuthorPreflightUsesDryRunAndOptionalJudge(t *testing.T) {
 		}, nil
 	})
 	const prURL = "https://github.com/open-cli-collective/codereview-cli/pull/29"
-	if err := root.Execute(cmd, []string{"preflight", prURL, "--judge-config", "judge.yml"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "preflight", prURL, "--judge-config", "judge.yml"}); err != nil {
 		t.Fatal(err)
 	}
 	if opened.Command != "preflight" || !opened.Preflight || opened.JudgeConfigPath != "judge.yml" || opened.RequireOpinionatedReviewAuthority {
@@ -72,7 +72,7 @@ func TestAuthorPreflightUsesDryRunAndOptionalJudge(t *testing.T) {
 	}
 }
 
-func TestAuthorPreflightJudgeFollowsRepositoryRouting(t *testing.T) {
+func TestAuthorPreflightJudgeFollowsProfile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	homeJudge := filepath.Join(t.TempDir(), "missing-home-judge.yml")
 	workJudge := filepath.Join(t.TempDir(), "missing-work-judge.yml")
@@ -93,13 +93,13 @@ func TestAuthorPreflightJudgeFollowsRepositoryRouting(t *testing.T) {
 		name, profile, judge string
 		args                 []string
 	}{
-		{"namespace route", "home", homeJudge, []string{"preflight", homePR}},
-		{"repo route", "work", workJudge, []string{"preflight", workPR}},
+		{"mapped profile", "home", homeJudge, []string{"--profile", "home", "preflight", homePR}},
+		{"other mapped profile", "work", workJudge, []string{"--profile", "work", "preflight", workPR}},
 		{"explicit profile", "home", homeJudge, []string{"--profile", "home", "preflight", workPR}},
-		{"override", "work", "one-off.yml", []string{"preflight", workPR, "--judge-config", "one-off.yml"}},
-		{"bypass missing saved file", "work", "", []string{"preflight", workPR, "--no-judge"}},
-		{"ordinary dry run", "work", "", []string{"review", workPR, "--dry-run"}},
-		{"ordinary dry run explicit judge", "work", "one-off.yml", []string{"review", workPR, "--dry-run", "--judge-config", "one-off.yml"}},
+		{"override", "work", "one-off.yml", []string{"--profile", "work", "preflight", workPR, "--judge-config", "one-off.yml"}},
+		{"bypass missing saved file", "work", "", []string{"--profile", "work", "preflight", workPR, "--no-judge"}},
+		{"ordinary dry run", "work", "", []string{"--profile", "work", "review", workPR, "--dry-run"}},
+		{"ordinary dry run explicit judge", "work", "one-off.yml", []string{"--profile", "work", "review", workPR, "--dry-run", "--judge-config", "one-off.yml"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &fakeRunner{result: testPipelineResult(false)}
@@ -128,7 +128,7 @@ func TestAuthorPreflightEmitsIncompleteJSONAndFails(t *testing.T) {
 	cmd, out := newTestCommand(t, testConfig(), func(context.Context, app.OpenRequest) (app.Runtime, error) {
 		return app.Runtime{Runner: runner}, nil
 	})
-	err := root.Execute(cmd, []string{"preflight", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"})
+	err := root.Execute(cmd, []string{"--profile", "home", "preflight", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"})
 	if exitcode.FromError(err) != exitcode.Failure {
 		t.Fatalf("preflight incomplete error = %v", err)
 	}
@@ -153,7 +153,7 @@ func TestAuthorPreflightRejectsReviewControlFlags(t *testing.T) {
 				t.Fatal("invalid preflight flags opened a runtime")
 				return app.Runtime{}, nil
 			})
-			if err := root.Execute(cmd, append([]string{"preflight", prURL}, args...)); exitcode.FromError(err) != exitcode.UsageError {
+			if err := root.Execute(cmd, append([]string{"--profile", "home", "preflight", prURL}, args...)); exitcode.FromError(err) != exitcode.UsageError {
 				t.Fatal("invalid preflight flags succeeded")
 			}
 		})
@@ -174,7 +174,7 @@ func TestReviewDryRunCallsRunnerAndRendersText(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--agents-dir", "/tmp/agents",
 		"--fail-on", "minor",
@@ -244,7 +244,7 @@ func TestReviewIdentityShadowFlagsAreOptInAndDoNotChangeNormalOutput(t *testing.
 				runtimeRequest = request
 				return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
 			})
-			args := []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}
+			args := []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}
 			args = append(args, test.flags...)
 			if err := root.Execute(cmd, args); err != nil {
 				t.Fatalf("Execute: %v", err)
@@ -280,7 +280,7 @@ func TestReviewIdentityShadowFlagsPreserveFailOnExitAndJSON(t *testing.T) {
 				runtimeRequest = request
 				return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
 			})
-			args := []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json", "--fail-on", "major"}
+			args := []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json", "--fail-on", "major"}
 			if enabled {
 				args = append(args, "--identity-shadow", "--identity-shadow-config", filepath.Join(t.TempDir(), "invalid-shadow.yml"))
 			}
@@ -345,7 +345,7 @@ func TestReviewCarriesChangedCatalogSnapshotThroughRuntimeAndFakeReview(t *testi
 	})
 
 	if err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run", "--json", "--fast",
 	}); err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -424,7 +424,7 @@ func TestReviewCommandAcceptanceHarnessComposesDryRun(t *testing.T) {
 	}, false)
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--json",
 		"--quiet",
@@ -496,73 +496,7 @@ func TestReviewCommandAcceptanceHarnessComposesDryRun(t *testing.T) {
 	})
 }
 
-func TestReviewUsesRepositoryProfileRoute(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{{
-		Profile: "work",
-		Match: config.RepositoryProfileMatch{
-			Host:      "github.com",
-			Namespace: "rianjs",
-			Repos:     []string{"bar", "baz"},
-		},
-	}}
-	runner := &fakeRunner{result: testPipelineResult(false)}
-	cmd, _ := newTestCommand(t, cfg, func(_ context.Context, req app.OpenRequest) (app.Runtime, error) {
-		if req.Profile.Git.Credential.Name != "codereview/work" {
-			t.Fatalf("runtime profile credential ref = %q, want work route", req.Profile.Git.Credential.Name)
-		}
-		return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
-	})
-
-	if err := root.Execute(cmd, []string{"review", "https://github.com/rianjs/bar/pull/29", "--dry-run"}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if len(runner.requests) != 1 || runner.requests[0].ProfileName != "work" {
-		t.Fatalf("request profile = %#v, want work", runner.requests)
-	}
-}
-
-func TestReviewRejectsAmbiguousRepositoryProfileRoute(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{
-		{
-			Profile: "work",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "rianjs",
-				Repos:     []string{"bar"},
-			},
-		},
-		{
-			Profile: "home",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "rianjs",
-				Repos:     []string{"bar"},
-			},
-		},
-	}
-	cmd, _ := newTestCommand(t, cfg, func(context.Context, app.OpenRequest) (app.Runtime, error) {
-		t.Fatal("runtime factory should not be called for ambiguous repository routes")
-		return app.Runtime{}, nil
-	})
-
-	err := root.Execute(cmd, []string{"review", "https://github.com/rianjs/bar/pull/29", "--dry-run"})
-	if !errors.Is(err, config.ErrRepositoryProfileAmbiguous) {
-		t.Fatalf("Execute error = %v, want ErrRepositoryProfileAmbiguous", err)
-	}
-	if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
-		t.Fatalf("error = %v, want profile suggestions", err)
-	}
-}
-
-func TestReviewExplicitProfileBypassesRepositoryRoute(t *testing.T) {
+func TestReviewActsAsTheProfileNamedOverTheMappedOne(t *testing.T) {
 	cfg := testConfig()
 	work := cfg.Profiles["home"]
 	work.Git.Credential.Name = "codereview/work"
@@ -576,12 +510,12 @@ func TestReviewExplicitProfileBypassesRepositoryRoute(t *testing.T) {
 		},
 	}}
 	runner := &fakeRunner{result: testPipelineResult(false)}
-	cmd, _ := newTestCommand(t, cfg, func(_ context.Context, req app.OpenRequest) (app.Runtime, error) {
+	cmd, _, errOut := newTestCommandWithStderr(t, cfg, func(_ context.Context, req app.OpenRequest) (app.Runtime, error) {
 		if req.Profile.Git.Credential.Name != "codereview/home" {
 			t.Fatalf("runtime profile credential ref = %q, want explicit home", req.Profile.Git.Credential.Name)
 		}
 		return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
-	})
+	}, false)
 
 	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/rianjs/bar/pull/29", "--dry-run"}); err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -589,55 +523,35 @@ func TestReviewExplicitProfileBypassesRepositoryRoute(t *testing.T) {
 	if len(runner.requests) != 1 || runner.requests[0].ProfileName != "home" {
 		t.Fatalf("request profile = %#v, want home", runner.requests)
 	}
-}
-
-func TestReviewExplicitEmptyProfileFailsBeforeRepositoryRoute(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{{
-		Profile: "work",
-		Match: config.RepositoryProfileMatch{
-			Host:      "github.com",
-			Namespace: "rianjs",
-			Repos:     []string{"bar"},
-		},
-	}}
-	runner := &fakeRunner{result: testPipelineResult(false)}
-	cmd, _ := newTestCommand(t, cfg, func(context.Context, app.OpenRequest) (app.Runtime, error) {
-		t.Fatal("runtime factory should not be called for an empty explicit profile")
-		return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
-	})
-
-	err := root.Execute(cmd, []string{"--profile", "", "review", "https://github.com/rianjs/bar/pull/29", "--dry-run"})
-	if err == nil || !strings.Contains(err.Error(), "no profile selected") {
-		t.Fatalf("Execute error = %v, want empty profile failure", err)
+	if want := "note: repository_profiles maps github.com/rianjs/bar to work; acting as home, named by --profile"; !strings.Contains(errOut.String(), want) {
+		t.Fatalf("stderr = %q, want %q", errOut.String(), want)
 	}
 }
 
-func TestReviewUnmatchedRepositoryRequiresProfileOrRoute(t *testing.T) {
+func TestReviewWithoutProfileFailsBeforeRuntime(t *testing.T) {
 	cfg := testConfig()
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
 	cfg.RepositoryProfiles = []config.RepositoryProfile{{
-		Profile: "work",
-		Match: config.RepositoryProfileMatch{
-			Host:      "github.com",
-			Namespace: "rianjs",
-			Repos:     []string{"bar"},
-		},
+		Profile: "home",
+		Match:   config.RepositoryProfileMatch{Host: "github.com", Namespace: "example"},
 	}}
-	runner := &fakeRunner{result: testPipelineResult(false)}
-	cmd, _ := newTestCommand(t, cfg, func(context.Context, app.OpenRequest) (app.Runtime, error) {
-		t.Fatal("runtime factory should not be called for an unmatched repository")
-		return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
-	})
-
-	err := root.Execute(cmd, []string{"review", "https://github.com/example/missing/pull/29", "--dry-run"})
-	if err == nil || !strings.Contains(err.Error(), "no repository profile route matched") {
-		t.Fatalf("Execute error = %v, want unmatched route failure", err)
+	for _, args := range [][]string{
+		{"review", "https://github.com/example/widget/pull/29", "--dry-run"},
+		{"--profile", "", "review", "https://github.com/example/widget/pull/29", "--dry-run"},
+		{"preflight", "https://github.com/example/widget/pull/29"},
+	} {
+		cmd, _ := newTestCommand(t, cfg, func(context.Context, app.OpenRequest) (app.Runtime, error) {
+			t.Fatal("runtime opened without --profile")
+			return app.Runtime{}, nil
+		})
+		err := root.Execute(cmd, args)
+		if got := exitcode.FromError(err); got != exitcode.UsageError {
+			t.Fatalf("%v exit code = %d, want %d", args, got, exitcode.UsageError)
+		}
+		for _, want := range []string{"profiles: home", "maps github.com/example/widget to home but no longer selects a profile", "cr --profile home"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%v error = %q, want %q", args, err, want)
+			}
+		}
 	}
 }
 
@@ -674,7 +588,7 @@ func TestReviewHelpDocumentsApprovalFastPaths(t *testing.T) {
 		return app.Runtime{}, nil
 	})
 
-	if err := root.Execute(cmd, []string{"review", "--help"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "--help"}); err != nil {
 		t.Fatalf("Execute help: %v", err)
 	}
 	text := out.String()
@@ -704,7 +618,7 @@ func TestReviewNoPostIsDryRunAlias(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--no-post"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--no-post"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.requests) != 1 {
@@ -716,7 +630,7 @@ func TestReviewDryRunRerunFlagCallsDryRunner(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--rerun"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--rerun"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.requests) != 1 {
@@ -737,7 +651,7 @@ func TestReviewDryRunPassesStageOverrides(t *testing.T) {
 	writeReviewFile(t, promptPath, "Use applies_when as the routing contract.")
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--selection-model", " bench-selection-model ",
 		"--selection-effort", " high ",
@@ -768,7 +682,7 @@ func TestReviewDryRunPassesReviewerModelTierOverride(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--reviewer-model-tier", " medium ",
 	})
@@ -788,7 +702,7 @@ func TestReviewNoPostPassesReviewerEffortOverride(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--no-post",
 		"--reviewer-effort", "medium",
 	})
@@ -809,7 +723,7 @@ func TestReviewNoPostPassesReviewerModelTierOverride(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--no-post",
 		"--reviewer-model-tier", "large",
 	})
@@ -830,7 +744,7 @@ func TestReviewDryRunPassesReviewSHAOverrides(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--review-base-sha", " 1111111 ",
 		"--review-head-sha", " 2222222 ",
@@ -866,7 +780,7 @@ func TestReviewRejectsInvalidReviewSHAOverrides(t *testing.T) {
 				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
 			})
 
-			args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
+			args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
 			err := root.Execute(cmd, args)
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
@@ -888,7 +802,7 @@ func TestReviewDryRunPassesWithoutDiscussion(t *testing.T) {
 			cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 			err := root.Execute(cmd, []string{
-				"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+				"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 				mode,
 				"--review-base-sha", "1111111",
 				"--review-head-sha", "2222222",
@@ -928,7 +842,7 @@ func TestReviewRejectsWithoutDiscussionOutsidePinnedDryRun(t *testing.T) {
 				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false), liveResult: testLiveResult(false)}}, nil
 			})
 
-			args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
+			args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
 			err := root.Execute(cmd, args)
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
@@ -964,7 +878,7 @@ func TestReviewLiveRejectsStageOverridesBeforeRuntimeFactory(t *testing.T) {
 				return app.Runtime{Runner: &fakeRunner{liveResult: testLiveResult(false)}}, nil
 			})
 
-			args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
+			args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
 			err := root.Execute(cmd, args)
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
@@ -999,7 +913,7 @@ func TestReviewRejectsEmptyStageOverridesBeforeRuntimeFactory(t *testing.T) {
 				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
 			})
 
-			args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
+			args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...)
 			err := root.Execute(cmd, args)
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
@@ -1021,7 +935,7 @@ func TestReviewEmptyStageOverrideErrorPrecedence(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--selection-effort", "xhigh",
 		"--selection-prompt", " ",
@@ -1047,7 +961,7 @@ func TestReviewRejectsInvalidModelEffortBeforeRuntimeFactory(t *testing.T) {
 				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
 			})
 
-			err := root.Execute(cmd, append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...))
+			err := root.Execute(cmd, append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, tt.args...))
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
 			}
@@ -1071,7 +985,7 @@ func TestReviewPassesExtendedClaudeCLIEffortToRuntimeFactory(t *testing.T) {
 			})
 
 			err := root.Execute(cmd, []string{
-				"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+				"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 				"--dry-run", "--reviewer-effort", effort,
 			})
 			if err != nil {
@@ -1097,7 +1011,7 @@ func TestReviewPassesExtendedPiEffortOverrides(t *testing.T) {
 	cmd, _ := newTestCommand(t, cfg, fakeFactory(runner))
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--selection-effort", "xhigh",
 		"--reviewer-effort", "max",
@@ -1121,7 +1035,7 @@ func TestReviewRejectsInvalidReviewerModelTierBeforeRuntimeFactory(t *testing.T)
 		return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
 	})
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--reviewer-model-tier", "flagship"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--reviewer-model-tier", "flagship"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want usage error")
 	}
@@ -1141,7 +1055,7 @@ func TestReviewRejectsReviewerModelAndReviewerModelTierTogether(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--reviewer-model", "bench-model",
 		"--reviewer-model-tier", "medium",
@@ -1163,7 +1077,7 @@ func TestReviewRejectsRemovedLLMFlags(t *testing.T) {
 		{"--dry-run", "--llm-effort", "high"},
 	} {
 		cmd, _ := newTestCommand(t, testConfig(), fakeFactory(&fakeRunner{result: testPipelineResult(false)}))
-		err := root.Execute(cmd, append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, args...))
+		err := root.Execute(cmd, append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, args...))
 		if err == nil {
 			t.Fatal("Execute error = nil, want usage error")
 		}
@@ -1189,7 +1103,7 @@ func TestReviewRejectsInvalidSelectionPromptFileBeforeRuntimeFactory(t *testing.
 				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
 			})
 			err := root.Execute(cmd, []string{
-				"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+				"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 				"--dry-run",
 				"--selection-prompt", tt.path,
 			})
@@ -1216,7 +1130,7 @@ func TestReviewRejectsEmptySelectionPromptFileBeforeRuntimeFactory(t *testing.T)
 	})
 
 	err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--selection-prompt", promptPath,
 	})
@@ -1239,7 +1153,7 @@ func TestReviewProfileResolveThreadsNeverDisablesThreadResolution(t *testing.T) 
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, _ := newTestCommand(t, cfg, fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.requests) != 1 || !runner.requests[0].NoResolveThreads {
@@ -1292,7 +1206,7 @@ func TestReviewPassesRetentionConfigToRuntimeFactory(t *testing.T) {
 				return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
 			})
 
-			if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
+			if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
 			if got.Retention.LiveForever != tt.wantForever || got.Retention.LiveMaxAge != tt.wantLiveMaxAge || got.RetentionManualOnly != tt.wantManualOnly {
@@ -1325,7 +1239,7 @@ func TestReviewKeepWorkbenchFlagOverridesConfig(t *testing.T) {
 				got = opts
 				return app.Runtime{Runner: runner, PostingIdentity: gitprovider.Identity{Login: "review-bot", ID: "bot-id"}}, nil
 			})
-			args := []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}
+			args := []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}
 			args = append(args, tt.flags...)
 			if err := root.Execute(cmd, args); err != nil {
 				t.Fatalf("Execute: %v", err)
@@ -1351,7 +1265,7 @@ func TestReviewLiveCallsRunnerAndRendersText(t *testing.T) {
 	runner := &fakeRunner{liveResult: testLiveResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.liveRequests) != 1 {
@@ -1382,7 +1296,7 @@ func TestReviewLiveFailureRendersStatusOnStdoutAndExitsUpstream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd, out, _ := newTestCommandWithStderr(t, testConfig(), tt.factory(&fakeRunner{liveErr: failure}), true)
-			err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
+			err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
 			if exitcode.FromError(err) != exitcode.UpstreamError {
 				t.Fatalf("exit = %d for %v, want upstream", exitcode.FromError(err), err)
 			}
@@ -1396,7 +1310,7 @@ func TestReviewLiveFailureRendersStatusOnStdoutAndExitsUpstream(t *testing.T) {
 			}
 
 			cmd, out, _ = newTestCommandWithStderr(t, testConfig(), tt.factory(&fakeRunner{liveErr: failure}), true)
-			err = root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"})
+			err = root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"})
 			if exitcode.FromError(err) != exitcode.UpstreamError {
 				t.Fatalf("json exit = %d for %v, want upstream", exitcode.FromError(err), err)
 			}
@@ -1414,7 +1328,7 @@ func TestReviewLiveFailureRendersStatusOnStdoutAndExitsUpstream(t *testing.T) {
 func TestReviewDryRunFailureLeavesStdoutEmpty(t *testing.T) {
 	failure := gitprovider.WrapError(gitprovider.ErrRetryable, gitprovider.OperationGetPR, errors.New("github: status 502"))
 	cmd, out, _ := newTestCommandWithStderr(t, testConfig(), fakeFactory(&fakeRunner{err: failure}), true)
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
 	if exitcode.FromError(err) != exitcode.UpstreamError {
 		t.Fatalf("exit = %d for %v, want upstream", exitcode.FromError(err), err)
 	}
@@ -1429,7 +1343,7 @@ func TestReviewLiveIncompletePostsNameTheCause(t *testing.T) {
 	result.Outbox = outbox.Result{Outcome: ledger.OutcomeIncomplete, ExitCode: exitcode.UpstreamError, Pending: 2, PendingError: "SubmitReview: github: status 502"}
 	cmd, out, _ := newTestCommandWithStderr(t, testConfig(), fakeFactory(&fakeRunner{liveResult: result}), true)
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
 	if exitcode.FromError(err) != exitcode.UpstreamError {
 		t.Fatalf("exit = %d for %v, want upstream", exitcode.FromError(err), err)
 	}
@@ -1445,7 +1359,7 @@ func TestReviewLivePassesReviewerModelAndEffortOverrides(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
 	if err := root.Execute(cmd, []string{
-		"review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--rerun",
 		"--reviewer-model", "openai-codex/gpt-5.6-luna",
 		"--reviewer-effort", "high",
@@ -1464,7 +1378,7 @@ func TestReviewLivePassesReviewerModelAndEffortOverrides(t *testing.T) {
 func TestReviewFreshSessionPropagatesWithoutChangingRunMode(t *testing.T) {
 	liveRunner := &fakeRunner{liveResult: testLiveResult(false)}
 	liveCmd, _ := newTestCommand(t, testConfig(), fakeFactory(liveRunner))
-	if err := root.Execute(liveCmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun", "--fresh-session", "--session", "daily"}); err != nil {
+	if err := root.Execute(liveCmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun", "--fresh-session", "--session", "daily"}); err != nil {
 		t.Fatalf("live Execute: %v", err)
 	}
 	if len(liveRunner.liveRequests) != 1 || !liveRunner.liveRequests[0].Rerun || !liveRunner.liveRequests[0].FreshSession || liveRunner.liveRequests[0].SessionName != "daily" {
@@ -1473,7 +1387,7 @@ func TestReviewFreshSessionPropagatesWithoutChangingRunMode(t *testing.T) {
 
 	dryRunner := &fakeRunner{result: testPipelineResult(false)}
 	dryCmd, _ := newTestCommand(t, testConfig(), fakeFactory(dryRunner))
-	if err := root.Execute(dryCmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fresh-session"}); err != nil {
+	if err := root.Execute(dryCmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fresh-session"}); err != nil {
 		t.Fatalf("dry-run Execute: %v", err)
 	}
 	if len(dryRunner.requests) != 1 || !dryRunner.requests[0].FreshSession || dryRunner.requests[0].Rerun {
@@ -1484,7 +1398,7 @@ func TestReviewFreshSessionPropagatesWithoutChangingRunMode(t *testing.T) {
 func TestReviewFastPropagatesToPipelineRequest(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--reviewer-model", "claude-opus-4-8"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--reviewer-model", "claude-opus-4-8"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.requests) != 1 || !runner.requests[0].ReviewerFast {
@@ -1513,7 +1427,7 @@ func TestReviewFastPreferencePrecedence(t *testing.T) {
 			cfg.Profiles["home"] = profile
 			runner := &fakeRunner{result: testPipelineResult(false)}
 			cmd, _ := newTestCommand(t, cfg, fakeFactory(runner))
-			args := []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}
+			args := []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}
 			args = append(args, tt.flags...)
 			if err := root.Execute(cmd, args); err != nil {
 				t.Fatalf("Execute: %v", err)
@@ -1537,7 +1451,7 @@ func TestReviewRetryPostsUsesEffectiveFastPreference(t *testing.T) {
 			factoryCalled = true
 			return app.Runtime{}, nil
 		})
-		err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts"})
+		err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts"})
 		if exitcode.FromError(err) != exitcode.UsageError || factoryCalled {
 			t.Fatalf("Execute error = %v, factory called = %t, want usage before runtime", err, factoryCalled)
 		}
@@ -1546,7 +1460,7 @@ func TestReviewRetryPostsUsesEffectiveFastPreference(t *testing.T) {
 	t.Run("no-fast permits retry", func(t *testing.T) {
 		runner := &fakeRunner{liveResult: testLiveResult(false)}
 		cmd, _ := newTestCommand(t, cfg, fakeFactory(runner))
-		if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--no-fast"}); err != nil {
+		if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--no-fast"}); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
 		if len(runner.liveRequests) != 1 || runner.liveRequests[0].ReviewerFast {
@@ -1559,7 +1473,7 @@ func TestReviewLiveSessionPassesNamedSession(t *testing.T) {
 	runner := &fakeRunner{liveResult: testLiveResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--session", " daily "}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--session", " daily "}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.liveRequests) != 1 {
@@ -1574,7 +1488,7 @@ func TestReviewLiveRetryPostsCallsRunner(t *testing.T) {
 	runner := &fakeRunner{liveResult: testLiveResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.liveRequests) != 1 {
@@ -1590,19 +1504,19 @@ func TestReviewRejectsInvalidInputs(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "missing pr", args: []string{"review", "--dry-run"}},
-		{name: "bad url", args: []string{"review", "not-a-url", "--dry-run"}},
+		{name: "missing pr", args: []string{"--profile", "home", "review", "--dry-run"}},
+		{name: "bad url", args: []string{"--profile", "home", "review", "not-a-url", "--dry-run"}},
 		{name: "wrong host", args: []string{"--profile", "home", "review", "https://gitlab.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}},
-		{name: "bad fail on", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fail-on", "urgent"}},
-		{name: "negative agents", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--max-agents", "-1"}},
-		{name: "negative concurrency", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--max-concurrency", "-1"}},
-		{name: "rerun retry conflict", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun", "--retry-posts"}},
-		{name: "session dry run", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--session", "daily"}},
-		{name: "session no post", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--no-post", "--session", "daily"}},
-		{name: "session retry posts", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--session", "daily"}},
-		{name: "fresh session retry posts", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--fresh-session"}},
-		{name: "fast retry posts", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--fast"}},
-		{name: "fast flag conflict", args: []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--no-fast"}},
+		{name: "bad fail on", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fail-on", "urgent"}},
+		{name: "negative agents", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--max-agents", "-1"}},
+		{name: "negative concurrency", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--max-concurrency", "-1"}},
+		{name: "rerun retry conflict", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--rerun", "--retry-posts"}},
+		{name: "session dry run", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--session", "daily"}},
+		{name: "session no post", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--no-post", "--session", "daily"}},
+		{name: "session retry posts", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--session", "daily"}},
+		{name: "fresh session retry posts", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--fresh-session"}},
+		{name: "fast retry posts", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--retry-posts", "--fast"}},
+		{name: "fast flag conflict", args: []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--no-fast"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1626,7 +1540,7 @@ func TestReviewDryRunJSONHasNoTextQuotaPrefix(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if strings.Contains(out.String(), "Quota:") {
@@ -1648,7 +1562,7 @@ func TestReviewDryRunProgressWritesToStderr(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, out, errOut := newTestCommandWithStderr(t, testConfig(), fakeFactory(runner), false)
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	stderr := errOut.String()
@@ -1673,7 +1587,7 @@ func TestReviewQuietSuppressesProgressOnly(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, out, errOut := newTestCommandWithStderr(t, testConfig(), fakeFactory(runner), true)
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if errOut.Len() != 0 {
@@ -1692,7 +1606,7 @@ func TestReviewQuietSuppressesProgressOnlyForTextOutput(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, out, errOut := newTestCommandWithStderr(t, testConfig(), fakeFactory(runner), true)
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if errOut.Len() != 0 {
@@ -1710,7 +1624,7 @@ func TestReviewDryRunTextProgressWritesStructuredStderrWithoutStdoutLeak(t *test
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, out, errOut := newTestCommandWithStderr(t, testConfig(), fakeFactory(runner), false)
 
-	if err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if strings.Contains(out.String(), "cr progress") {
@@ -1751,7 +1665,7 @@ func TestReviewFailOnReturnsFailureAfterRendering(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(true)}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fail-on", "major"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fail-on", "major"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want fail-on failure")
 	}
@@ -1767,7 +1681,7 @@ func TestReviewLiveFailOnReturnsFailureAfterRendering(t *testing.T) {
 	runner := &fakeRunner{liveResult: testLiveResult(true)}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--fail-on", "major"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--fail-on", "major"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want fail-on failure")
 	}
@@ -1790,7 +1704,7 @@ func TestReviewLiveOutboxExitReturnsAfterRendering(t *testing.T) {
 	runner := &fakeRunner{liveResult: live}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want upstream failure")
 	}
@@ -1818,7 +1732,7 @@ func TestReviewLiveNonUpstreamExitCodesReturnAfterRendering(t *testing.T) {
 			runner := &fakeRunner{liveResult: live}
 			cmd, out := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-			err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
+			err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
 			if err == nil {
 				t.Fatal("Execute error = nil, want live exit failure")
 			}
@@ -1908,7 +1822,7 @@ func TestReviewMapsRunnerError(t *testing.T) {
 	runner := &fakeRunner{err: gitprovider.ErrRetryable}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want runner error")
 	}
@@ -1921,7 +1835,7 @@ func TestReviewMapsUnsafeAgentSourceError(t *testing.T) {
 	runner := &fakeRunner{err: fmt.Errorf("%w: profile agent source agents is not trusted", agents.ErrUnsafeSource)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
 
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want runner error")
 	}
@@ -2228,7 +2142,7 @@ func TestFakeFactoryErrorIsReturned(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), func(context.Context, app.OpenRequest) (app.Runtime, error) {
 		return app.Runtime{}, factoryErr
 	})
-	err := root.Execute(cmd, []string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
+	err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
 	if !errors.Is(err, factoryErr) {
 		t.Fatalf("Execute error = %v, want factory error", err)
 	}

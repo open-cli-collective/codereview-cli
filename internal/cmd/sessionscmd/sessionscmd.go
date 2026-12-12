@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -26,10 +27,11 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	cmd := &cobra.Command{
 		Use:   "sessions",
 		Short: "Manage named orchestrator sessions",
-		Long:  "Manage named orchestrator sessions. PR-scoped reviewer cohorts are reused automatically and reset with cr review --fresh-session.",
+		Long:  "Manage named orchestrator sessions. PR-scoped reviewer cohorts are reused automatically and reset with cr --profile <name> review --fresh-session.",
 	}
 	cmd.AddCommand(newListCommand(opts), newShowCommand(opts), newDeleteCommand(opts))
-	rootCmd.AddCommand(cmd)
+	// Sessions live in the local ledger; no account is touched.
+	rootCmd.AddCommand(profilecmd.NoProfile(cmd))
 }
 
 func newListCommand(opts *root.Options) *cobra.Command {

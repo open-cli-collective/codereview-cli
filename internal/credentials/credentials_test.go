@@ -991,3 +991,35 @@ func missingKeyStatus(key string, required bool) KeyStatus {
 func unknownKeyStatus(key string, required bool, message string) KeyStatus {
 	return KeyStatus{Key: key, Required: required, Status: "unknown", Error: message}
 }
+
+func TestCheckOwnerAndCovers(t *testing.T) {
+	store := config.LocalOSCredentialStoreID
+	cfg := config.File{Profiles: map[string]config.Profile{
+		"home":  matrixProfile("codereview/shared", "codereview/home-llm", config.LLMProviderAnthropic),
+		"work":  matrixProfile("codereview/shared", "codereview/home-llm", config.LLMProviderAnthropic),
+		"other": matrixProfile("codereview/other", "codereview/home-llm", config.LLMProviderAnthropic),
+	}}
+	for _, tt := range []struct {
+		selected, store, name string
+		refused               bool
+	}{
+		{"home", store, "codereview/shared", false},
+		{"other", store, "codereview/shared", true},
+		{"other", "elsewhere", "codereview/shared", false},
+		{"home", store, "codereview/judge", false},
+	} {
+		err := CheckOwner(cfg, tt.selected, config.CredentialLocation{Store: tt.store, Name: tt.name})
+		if refused := errors.Is(err, config.ErrInvalid); refused != tt.refused || (err != nil) != tt.refused {
+			t.Errorf("CheckOwner(%s, %s, %s) = %v, want refused %v", tt.selected, tt.store, tt.name, err, tt.refused)
+		}
+	}
+	if err := CheckCovers(cfg, "home", "work"); err != nil {
+		t.Errorf("CheckCovers with the same credentials = %v", err)
+	}
+	if err := CheckCovers(cfg, "home", "other"); !errors.Is(err, config.ErrInvalid) {
+		t.Errorf("CheckCovers with another account = %v, want ErrInvalid", err)
+	}
+	if err := CheckCovers(cfg, "home", "missing"); !errors.Is(err, config.ErrProfileNotFound) {
+		t.Errorf("CheckCovers with a missing profile = %v, want ErrProfileNotFound", err)
+	}
+}
