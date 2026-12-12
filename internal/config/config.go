@@ -1143,6 +1143,28 @@ func Edit(path string, catalog *modelcatalog.Catalog, edit func(*File) error) er
 	}
 }
 
+// CheckCurrent returns ErrChanged when the file at path is no longer the one
+// cfg was loaded from. A cfg that was not loaded from path has no file to
+// compare with.
+func CheckCurrent(path string, cfg File) error {
+	if cfg.sourcePath != path {
+		return nil
+	}
+	// #nosec G304 -- path is the caller-selected config file.
+	body, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	digest := absentDigest
+	if err == nil {
+		digest = sha256.Sum256(body)
+	}
+	if digest != cfg.sourceDigest {
+		return ErrChanged
+	}
+	return nil
+}
+
 // Save validates and atomically writes config.yml, rejecting stale loaded drafts.
 func Save(path string, cfg File) error {
 	if strings.TrimSpace(path) == "" {
@@ -1160,19 +1182,8 @@ func Save(path string, cfg File) error {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
-	if cfg.sourcePath == path {
-		// #nosec G304 -- path is the caller-selected config file.
-		body, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		digest := absentDigest
-		if err == nil {
-			digest = sha256.Sum256(body)
-		}
-		if digest != cfg.sourceDigest {
-			return ErrChanged
-		}
+	if err := CheckCurrent(path, cfg); err != nil {
+		return err
 	}
 
 	dir := filepath.Dir(path)

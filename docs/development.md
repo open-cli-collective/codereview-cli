@@ -114,7 +114,13 @@ code that deletes or overwrites a credential must use them.
 The ledger keys runs, reviewer cohorts, and named sessions by profile name.
 `datalifecycle.RenameProfiles` moves them with a config rename, so every rename
 goes through it. A new table or name with a profile in it belongs in
-`ledger.Store.RenameProfiles`.
+`ledger.Store.RenameProfiles` and its `profileTables`; a ledger test fails for a
+table with a profile column that is not there.
+
+A command that records review state under a profile takes the profile's lock with
+`datalifecycle.HoldProfile` before it loads the profile, and keeps it until it
+exits. A rename holds the locks of its old and new names exclusively while it
+checks the config, moves the records, and saves.
 
 ## Author preflight
 

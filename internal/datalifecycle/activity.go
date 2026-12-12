@@ -42,7 +42,7 @@ func HoldRun(ctx context.Context, layout statepaths.Layout, runID string, warn f
 	path, err := layout.RunActivityLock(runID)
 	if err == nil {
 		var lock *runlock.Lock
-		lock, err = acquireWithin(ctx, func() (*runlock.Lock, error) { return acquireCurrentShared(path) }, holdRunWait)
+		lock, err = acquireWithin(ctx, func() (*runlock.Lock, error) { return acquireCurrent(path, acquireSharedLock) }, holdRunWait)
 		if err == nil {
 			return func() { _ = lock.Release() }
 		}
@@ -60,11 +60,11 @@ var (
 	removeLockFile    = os.Remove
 )
 
-// acquireCurrentShared takes path's lock shared, and reports it as held when
-// the file it locked is no longer the one at path: a prune unlinked it between
+// acquireCurrent takes path's lock with acquire, and reports it as held when
+// the file it locked is no longer the one at path: a prune or purge unlinked it between
 // the open and the lock, and the next attempt opens the file now there.
-func acquireCurrentShared(path string) (*runlock.Lock, error) {
-	lock, err := acquireSharedLock(path)
+func acquireCurrent(path string, acquire func(string) (*runlock.Lock, error)) (*runlock.Lock, error) {
+	lock, err := acquire(path)
 	if err != nil {
 		return nil, err
 	}

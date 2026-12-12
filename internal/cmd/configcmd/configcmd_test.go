@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2498,6 +2499,89 @@ func TestConfigClearDeletesEachCredentialFromItsOwnStore(t *testing.T) {
 	assertFileBackendPresent(t, "work", credentials.GitTokenKey)
 }
 
+func TestConfigClearListsNothingClearedAsAnArray(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	cfg.Profiles["home"] = cfg.Profiles["work"]
+	path := saveTestConfig(t, cfg)
+	for _, args := range [][]string{{}, {"--dry-run"}} {
+		cmd, out := newTestCommand(path)
+		if err := root.Execute(cmd, append([]string{"--profile", "work", "config", "clear", "--json"}, args...)); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
+		}
+		if string(got["cleared"]) != "[]" || len(got["kept"]) == 0 {
+			t.Errorf("config clear %v = %s, want an empty cleared array and kept credentials", args, out.String())
+		}
+	}
+}
+
+func TestConfigClearListsNoStoredKeysAsAnArray(t *testing.T) {
+	path := saveTestConfig(t, fileBackendConfig(t))
+	cmd, out := newTestCommand(path)
+	if err := root.Execute(cmd, []string{"--profile", "home", "config", "clear", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "null") || !strings.Contains(out.String(), `"keys": []`) {
+		t.Errorf("config clear with nothing stored = %s, want empty key arrays", out.String())
+	}
+}
+
+func TestConfigClearStoreFailuresNameTheCredential(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		args []string
+		fail func(*testing.T, string)
+	}{
+		{"list", []string{"--dry-run"}, func(t *testing.T, dir string) {
+			// A file where the directory's parent was.
+			parent := filepath.Dir(dir)
+			if err := errors.Join(os.RemoveAll(parent), os.WriteFile(parent, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"delete", nil, func(t *testing.T, dir string) {
+			if os.Geteuid() <= 0 {
+				t.Skip("needs directory permissions that apply to this user")
+			}
+			// #nosec G302 -- a directory, made read-only.
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a directory.
+		}},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			path := saveTestConfig(t, fileBackendConfig(t))
+			seedFileBackend(t, "home", map[string]string{credentials.GitTokenKey: "home-token"})
+			tc.fail(t, fileBackendDir(t))
+			cmd, _ := newTestCommand(path)
+			err := root.Execute(cmd, append([]string{"--profile", "home", "config", "clear"}, tc.args...))
+			want := tc.op + " credential codereview/home in store " + testFileCredentialStoreID + ":"
+			if exitcode.FromError(err) != exitcode.Failure || !strings.Contains(err.Error(), want) {
+				t.Errorf("config clear = %v (exit %d), want exit %d with %q", err, exitcode.FromError(err), exitcode.Failure, want)
+			}
+		})
+	}
+}
+
+// A credential whose store does not open is an authentication failure, also
+// when the profile's first store opens.
+func TestConfigClearMapsAStoreThatDoesNotOpen(t *testing.T) {
+	cfg := fileBackendConfig(t)
+	work := cfg.Profiles["work"]
+	work.Git.Credential.Store = "test-memory"
+	cfg.Profiles["work"] = work
+	path := saveTestConfig(t, cfg)
+	t.Setenv("CODEREVIEW_KEYRING_PASSPHRASE", "")
+	cmd, _ := newTestCommand(path)
+	if err := root.Execute(cmd, []string{"--profile", "work", "config", "clear"}); exitcode.FromError(err) != exitcode.AuthConfigError || !errors.Is(err, credstore.ErrFilePassphraseRequired) {
+		t.Errorf("config clear = %v (exit %d), want exit %d for the missing passphrase", err, exitcode.FromError(err), exitcode.AuthConfigError)
+	}
+}
+
 func TestConfigClearDryRunReportsActiveProfileAndPreservesState(t *testing.T) {
 	path := saveTestConfig(t, fileBackendConfig(t))
 	// #nosec G304 -- test path is controlled by t.TempDir via saveTestConfig.
@@ -3502,4 +3586,20 @@ func testConfig() config.File {
 
 func intPtr(value int) *int {
 	return &value
+}
+
+// fileBackendDir returns the directory the file backend keeps its items in.
+func fileBackendDir(t *testing.T) string {
+	t.Helper()
+	dir := ""
+	// #nosec G703 -- HOME is below t.TempDir here.
+	if err := filepath.WalkDir(filepath.Dir(os.Getenv("HOME")), func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.Contains(entry.Name(), credentials.GitTokenKey) {
+			dir = filepath.Dir(path)
+		}
+		return err
+	}); err != nil || dir == "" {
+		t.Fatalf("file backend directory = %q, %v", dir, err)
+	}
+	return dir
 }

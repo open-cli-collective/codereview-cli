@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/app"
@@ -15,6 +17,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/config/configtest"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/outbox"
@@ -24,6 +27,19 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/threadcontext"
 	"github.com/open-cli-collective/codereview-cli/internal/threadrespond"
 )
+
+func TestRespondHoldsItsProfileFromTheStart(t *testing.T) {
+	fail := func() error { t.Error("rename went ahead while respond was starting"); return nil }
+	cmd, _ := newTestCommand(t, testConfig(), func(ctx context.Context, _ app.OpenRequest) (app.Runtime, error) {
+		if err := datalifecycle.RenameProfiles(ctx, nil, map[string]string{"home": "office"}, fail, fail); !errors.Is(err, datalifecycle.ErrProfileBusy) {
+			t.Errorf("rename while respond starts = %v, want ErrProfileBusy", err)
+		}
+		return app.Runtime{Responder: &fakeResponder{result: testThreadRespondResult(ledger.OutcomeDryRun)}}, nil
+	})
+	if err := root.Execute(cmd, []string{"--profile", "home", "respond", "--dry-run", "https://github.com/open-cli-collective/codereview-cli/pull/29"}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRespondDryRunCallsResponderAndRendersText(t *testing.T) {
 	responder := &fakeResponder{result: testThreadRespondResult(ledger.OutcomeDryRun)}
@@ -303,6 +319,7 @@ func fakeFactory(responder *fakeResponder) RuntimeFactory {
 
 func newTestCommand(t *testing.T, cfg config.File, factory RuntimeFactory) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	path := t.TempDir() + "/config.yml"
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save config: %v", err)

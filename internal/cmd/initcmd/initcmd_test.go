@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdtest"
@@ -6204,6 +6205,7 @@ func TestInitReviewerModelTierCopy(t *testing.T) {
 }
 
 func TestInitInteractivePromptBuildsPlanAndPreservesOutOfScopeFields(t *testing.T) {
+	statedirtest.Hermetic(t)
 	path := filepath.Join(t.TempDir(), "config.yml")
 	existing := apiKeyProfile("work", config.LLMProviderOpenAI)
 	existing.AgentSources = []string{"/tmp/agents"}
@@ -12381,6 +12383,7 @@ func TestInitInteractiveMenuFallbackDefaultPreservedWhenCreatingAnotherProfile(t
 }
 
 func TestInitInteractiveMenuRenameProfileReconcilesRoutes(t *testing.T) {
+	recorded := recordReviewRun(t, "work")
 	path := filepath.Join(t.TempDir(), "config.yml")
 	saveCredentialTestConfig(t, path, config.File{
 		RepositoryProfiles: []config.RepositoryProfile{
@@ -12474,19 +12477,15 @@ func TestInitInteractiveMenuRenameProfileReconcilesRoutes(t *testing.T) {
 		configPath: func(*root.Options) (string, error) { return path, nil },
 		loadConfig: loadConfigForInit,
 		saveConfig: config.Save,
-		renameProfiles: func(renames map[string]string, save func() error) error {
-			if want := map[string]string{"work": "office"}; !reflect.DeepEqual(renames, want) {
-				t.Fatalf("renamed profiles = %v, want %v", renames, want)
-			}
-			if index, err := config.LoadProfileIndex(path); err != nil || !slices.Contains(index.Names, "work") {
-				t.Fatalf("profiles before the save = %v, %v", index.Names, err)
-			}
-			return save()
-		},
 	}
 
-	if err := runInitWithDeps(&cobra.Command{}, opts, initOptions{}, deps); err != nil {
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runInitWithDeps(cmd, opts, initOptions{}, deps); err != nil {
 		t.Fatalf("runInitWithDeps: %v", err)
+	}
+	if got := recorded(); got != "office" {
+		t.Fatalf("review run under %q after the rename, want office", got)
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -16667,7 +16666,7 @@ func TestApplyInteractiveInitSessionPlanRejectsInvalidConfigBeforeKeyringWrite(t
 			"codereview/broken": {credentials.GitTokenKey: "git-token"},
 		},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			storeOpened = true
 			return newFakeInitStore(nil), nil
@@ -16705,7 +16704,7 @@ func TestApplyInteractiveInitSessionPlanConfigSaveFailureAfterKeyringWritesRepor
 			"codereview/default": {credentials.GitTokenKey: "git-token"},
 		},
 	}
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			return errors.New("disk full")
@@ -16748,7 +16747,7 @@ func TestApplyInteractiveInitSessionPlanSummarizesSecretsStorageOnlyChanges(t *t
 		originalCfg: original,
 		cfg:         next,
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		saveConfig: func(string, config.File) error { return nil },
 	}, plan)
 	if err != nil {
@@ -16794,7 +16793,7 @@ func TestApplyInteractiveInitSessionPlanPartialKeyringWriteFailureReportsCleanup
 			"codereview/b": {credentials.GitTokenKey: "token-b"},
 		},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			t.Fatal("saveConfig called despite partial keyring write failure")
@@ -16826,7 +16825,7 @@ func TestApplyInteractiveInitSessionPlanOverwriteConflictFailsBeforeWrite(t *tes
 		},
 		overwriteRefs: map[string]bool{},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			t.Fatal("saveConfig called despite overwrite conflict")
@@ -16894,7 +16893,7 @@ func TestApplyInteractiveInitSessionPlanWritesSeparateSecretsStoresIndependently
 		},
 	}
 	var opened []string
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			t.Fatal("legacy openStore called for named secrets-profile writes")
 			return nil, nil
@@ -16973,7 +16972,7 @@ func TestApplyInteractiveInitSessionPlanWritesReviewerSecretsToResolvedStore(t *
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			t.Fatal("legacy openStore called for named reviewer secrets")
 			return nil, nil
@@ -17048,7 +17047,7 @@ func TestApplyInteractiveInitSessionPlanNamedSecretsStoreWriteFailureStopsConfig
 			SecretsStore: resolved,
 		}},
 	}
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openResolvedStore: func(resolved credentials.ResolvedSecretsStore, _ string, _ bool, _ config.File) (initStore, error) {
 			if resolved.ID != "work-1password" {
 				t.Fatalf("opened secrets profile %q, want work-1password", resolved.ID)
@@ -18001,7 +18000,7 @@ func TestApplyInteractiveInitSessionPlanDeletesStaleReviewerKeyWithoutWrites(t *
 		}},
 	}
 	var saved bool
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			saved = true
@@ -18074,7 +18073,7 @@ func TestApplyInteractiveInitSessionPlanSaveFailureDoesNotDeleteStaleReviewerKey
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore:  func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error { return errors.New("disk full") },
 	}, plan)
@@ -18139,7 +18138,7 @@ func TestApplyInteractiveInitSessionPlanKeepsSharedRefPATKeyAfterStagedAuthSwitc
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore:  func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error { return nil },
 	}, plan)
@@ -18198,7 +18197,7 @@ func TestApplyInitPlanDeletesStaleReviewerKeyWithoutWrites(t *testing.T) {
 		}},
 	}
 
-	err = applyInitPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
+	err = applyInitPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			return nil
@@ -18265,7 +18264,7 @@ func TestApplyInitPlanCleanupFailureLeavesSavedConfigAndReportsPartialCleanup(t 
 		}},
 	}
 	var saved bool
-	err = applyInitPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
+	err = applyInitPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			saved = true

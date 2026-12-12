@@ -1092,8 +1092,10 @@ defaults and prints the `set-credential` command that gives it a token; use
 review state recorded under it: runs, reviewer cohorts, and named sessions. A
 review that was partly posted under the old name continues under the new one.
 The credentials keep their names, so nothing is entered again. A rename is
-refused while a review under that profile is running. If one is interrupted, run
-the same command again to finish it.
+refused while a `review`, `preflight`, or `respond` under the old or the new name
+is running, and one of these that starts during a rename waits for it. If a
+rename is interrupted, run the same command again to finish it. If it cannot
+save the config, the review state goes back to what it was.
 
 `remove` deletes the profile, its routes, and the stored credentials nothing else
 in the config uses. It names each credential it keeps. It asks for confirmation

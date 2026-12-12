@@ -98,6 +98,11 @@ Profile selection and mutation is shared by #177 and consumed by #180:
 - A wizard may offer credential-name regeneration only when #181 has explicit
   migration or overwrite behavior for the affected credential-store entries.
 - Rename never deletes old credential-store entries implicitly.
+- Renaming a profile moves its local review state (runs, reviewer cohorts, and
+  named sessions) to the new name. It is refused while a review, preflight, or
+  respond under the old or the new name is running.
+- A credential name derived from a profile or definition name is refused when
+  another profile uses that credential, as after a rename. Enter another name.
 - Rename preserves `git.identity_cache` and
   `reviewer_credentials.identity_cache`. Cache invalidation requires a future
   dedicated owner.
@@ -259,7 +264,7 @@ The following flags are intentionally not durable init configuration.
 | `cr review` run-data retention | `--keep-workbench` | Per-run override of durable `data.keep_workbench`. |
 | `cr init` control | `--non-interactive`, `--replace-profile` | Command flow controls. They select scripted mode and replacement behavior but do not create durable config fields. |
 | `cr init` secret ingress | `--git-token-stdin`, `--git-token-from-env`, `--reviewer-token-stdin`, `--reviewer-token-from-env`, `--llm-api-key-stdin`, `--llm-api-key-from-env`, `--overwrite` | Secret ingress and overwrite controls. They may be part of init interaction, but their values must never become config. |
-| `cr set-credential` | `--store`, `--name`, `--key`, `--stdin`, `--from-env`, `--overwrite`, `--json` | Credential-store operation, not config schema. |
+| `cr set-credential` | `--store`, `--name`, `--key`, `--stdin`, `--from-env`, `--overwrite`, `--json` | Credential-store operation, not config schema. A credential that only other profiles declare, or that the config also reaches through another store id, is refused. |
 | `cr config` read/output | `--json`, `--dry-run` where present | Presentation or preview-only behavior. |
 | `cr config route` | `--host`, `--namespace`, `--repo` | Command arguments for route mutation. The durable result is `repository_profiles`. |
 | `cr config llm models reset` | `--provider` | Safety guard for reset, not stored config. |

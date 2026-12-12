@@ -20,34 +20,37 @@ const (
 // profile name when another profile already uses that credential. A renamed
 // profile keeps its credentials, so the name of a new profile can lead to the
 // account of an old one. flag is the option that names the credential instead.
-func checkDerivedCredential(cfg config.File, profileName, flag string, location config.CredentialLocation) error {
+// Only a new profile gets a command to copy: for an existing one, init resets
+// every setting the command leaves out.
+func checkDerivedCredential(cfg config.File, profileName string, exists bool, flag string, location config.CredentialLocation) error {
 	err := credentials.CheckOwner(cfg, profileName, location)
 	if err == nil {
 		return nil
 	}
-	command := fmt.Sprintf("%s --profile %s init --non-interactive", root.Bin, profileName)
-	if _, exists := cfg.Profiles[profileName]; exists {
-		command += " --replace-profile"
+	if exists {
+		return fmt.Errorf("%w; give this profile its own credential name: run the same command again with --%s <credential-name> added, or enter another name in the editor", err, flag)
 	}
-	return fmt.Errorf("%w; give this profile its own credential name: %s --%s <credential-name>", err, command, flag)
+	return fmt.Errorf("%w; give this profile its own credential name: %s --profile %s init --non-interactive --%s <credential-name>", err, root.Bin, profileName, flag)
 }
 
 // checkDerivedProfileCredentials checks the credentials of profile whose names
 // draft leaves open, which init derives from the profile name. cfg has the
 // profile as it was before the draft.
 func checkDerivedProfileCredentials(cfg config.File, profileName string, profile config.Profile, draft initDraft) error {
+	_, exists := cfg.Profiles[profileName]
+	exists = exists || strings.TrimSpace(draft.OriginalProfileName) != ""
 	if strings.TrimSpace(draft.GitCredentialRef) == "" {
-		if err := checkDerivedCredential(cfg, profileName, gitCredentialRefFlag, profile.Git.Credential); err != nil {
+		if err := checkDerivedCredential(cfg, profileName, exists, gitCredentialRefFlag, profile.Git.Credential); err != nil {
 			return err
 		}
 	}
 	if profile.ReviewerCredentials != nil && strings.TrimSpace(draft.ReviewerCredentialRef) == "" {
-		if err := checkDerivedCredential(cfg, profileName, reviewerCredentialRefFlag, profile.ReviewerCredentials.Credential); err != nil {
+		if err := checkDerivedCredential(cfg, profileName, exists, reviewerCredentialRefFlag, profile.ReviewerCredentials.Credential); err != nil {
 			return err
 		}
 	}
 	if profile.LLM.Auth == config.LLMAuthAPIKey && strings.TrimSpace(draft.LLMCredentialRef) == "" {
-		return checkDerivedCredential(cfg, profileName, llmCredentialRefFlag, profile.LLM.Credential)
+		return checkDerivedCredential(cfg, profileName, exists, llmCredentialRefFlag, profile.LLM.Credential)
 	}
 	return nil
 }

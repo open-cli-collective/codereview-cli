@@ -20,6 +20,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/modelprefs"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
@@ -309,6 +310,13 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 
 	logger := root.NewProgressLogger(opts)
 	command := commandName(cmd)
+	lockSpan := logger.Start(command, "hold_profile", "profile")
+	releaseProfile, err := datalifecycle.HoldProfile(ctx, opts.Profile, opts.Stderr)
+	if err != nil {
+		return lockSpan.End(err)
+	}
+	defer releaseProfile()
+	_ = lockSpan.End(nil)
 	configSpan := logger.Start(command, "load_config", "config")
 	path, err := cmdruntime.ConfigPath(opts)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/config/configtest"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gateio"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
@@ -41,6 +43,34 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/threadrespond"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
 )
+
+// A review that is still building its runtime has no run row yet.
+func TestReviewHoldsItsProfileFromTheStart(t *testing.T) {
+	const prURL = "https://github.com/open-cli-collective/codereview-cli/pull/29"
+	for _, command := range []string{"preflight", "review"} {
+		t.Run(command, func(t *testing.T) {
+			renames := map[string]string{"home": "office"}
+			fail := func() error { t.Error("rename went ahead while a review was starting"); return nil }
+			cmd, _ := newTestCommand(t, testConfig(), func(ctx context.Context, _ app.OpenRequest) (app.Runtime, error) {
+				if err := datalifecycle.RenameProfiles(ctx, nil, renames, fail, fail); !errors.Is(err, datalifecycle.ErrProfileBusy) {
+					t.Errorf("rename while %s starts = %v, want ErrProfileBusy", command, err)
+				}
+				return app.Runtime{Runner: &fakeRunner{result: testPipelineResult(false)}}, nil
+			})
+			args := []string{"--profile", "home", command, prURL}
+			if command == "review" {
+				args = append(args, "--dry-run")
+			}
+			if err := root.Execute(cmd, args); err != nil {
+				t.Fatal(err)
+			}
+			ok := func() error { return nil }
+			if err := datalifecycle.RenameProfiles(context.Background(), nil, renames, ok, ok); err != nil {
+				t.Errorf("rename after %s = %v", command, err)
+			}
+		})
+	}
+}
 
 func TestAuthorPreflightUsesDryRunAndOptionalJudge(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
@@ -1947,6 +1977,7 @@ func assertJSONOmitsKeys(t *testing.T, value any, forbidden map[string]bool) {
 
 func newTestCommand(t *testing.T, cfg config.File, factory RuntimeFactory) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	path := filepath.Join(t.TempDir(), "config.yml")
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save config: %v", err)
@@ -1966,6 +1997,7 @@ func newTestCommand(t *testing.T, cfg config.File, factory RuntimeFactory) (*cob
 
 func newTestCommandWithCatalog(t *testing.T, cfg config.File, catalogDir string, factory RuntimeFactory) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	path := filepath.Join(t.TempDir(), "config.yml")
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save config: %v", err)
@@ -1985,6 +2017,7 @@ func newTestCommandWithCatalog(t *testing.T, cfg config.File, catalogDir string,
 
 func newTestCommandWithStderr(t *testing.T, cfg config.File, factory RuntimeFactory, quiet bool) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	path := filepath.Join(t.TempDir(), "config.yml")
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save config: %v", err)

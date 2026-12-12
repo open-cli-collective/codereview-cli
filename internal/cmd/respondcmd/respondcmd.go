@@ -17,6 +17,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
@@ -76,6 +77,11 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 	if retryRunID != "" && flags.rerun {
 		return exitcode.Usage(fmt.Errorf("--retry-posts cannot be used with --rerun"))
 	}
+	releaseProfile, err := datalifecycle.HoldProfile(ctx, opts.Profile, opts.Stderr)
+	if err != nil {
+		return err
+	}
+	defer releaseProfile()
 	cfg, err := cmdruntime.LoadConfig(opts)
 	if err != nil {
 		return cmderr.Config(err)

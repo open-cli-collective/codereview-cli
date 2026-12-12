@@ -89,15 +89,15 @@ func (h *host) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	// Review state moves only for a rename the config accepts.
-	cfg, err := config.LoadWithCatalog(path, catalog)
-	if err != nil {
-		return cmderr.Config(err)
+	// Review state moves only for a rename the config accepts now.
+	current := func() error {
+		cfg, err := config.LoadWithCatalog(path, catalog)
+		if err != nil {
+			return cmderr.Config(err)
+		}
+		return cmderr.Config(rename(&cfg))
 	}
-	if err := rename(&cfg); err != nil {
-		return cmderr.Config(err)
-	}
-	return datalifecycle.RenameProfiles(h.root.Context(), root.NewProgressLogger(h.opts), map[string]string{from: to}, func() error {
+	return datalifecycle.RenameProfiles(h.root.Context(), root.NewProgressLogger(h.opts), map[string]string{from: to}, current, func() error {
 		return h.edit(rename)
 	})
 }

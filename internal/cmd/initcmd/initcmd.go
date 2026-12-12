@@ -2,6 +2,7 @@
 package initcmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/modelcatalog"
+	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
 )
 
@@ -268,9 +270,8 @@ type initDeps struct {
 	configPath         func(*root.Options) (string, error)
 	loadConfig         func(string) (config.File, bool, error)
 	saveConfig         func(string, config.File) error
-	// renameProfiles moves local review state from the old profile names to
-	// the new ones around save, which writes the config with the new names.
-	renameProfiles    func(renames map[string]string, save func() error) error
+	// renameProfiles is datalifecycle.RenameProfiles outside tests.
+	renameProfiles    func(ctx context.Context, logger *progress.Logger, renames map[string]string, current, save func() error) error
 	openStore         func(string, bool, config.File) (initStore, error)
 	openResolvedStore func(credentials.ResolvedSecretsStore, string, bool, config.File) (initStore, error)
 	readSecret        func(io.Reader, bool, string, string, string) (string, bool, error)
@@ -535,7 +536,8 @@ func defaultInitDeps() initDeps {
 		openResolvedStore: func(resolved credentials.ResolvedSecretsStore, flagValue string, flagSet bool, cfg config.File) (initStore, error) {
 			return credentials.OpenResolvedStore(flagValue, flagSet, cfg, resolved)
 		},
-		readSecret: cmdruntime.ReadOptionalSecretIngress,
+		readSecret:     cmdruntime.ReadOptionalSecretIngress,
+		renameProfiles: datalifecycle.RenameProfiles,
 	}
 }
 
@@ -558,7 +560,7 @@ func (deps initDeps) withDefaults() initDeps {
 		deps.saveConfig = defaults.saveConfig
 	}
 	if deps.renameProfiles == nil {
-		deps.renameProfiles = func(_ map[string]string, save func() error) error { return save() }
+		deps.renameProfiles = defaults.renameProfiles
 	}
 	if deps.openStore == nil {
 		deps.openStore = defaults.openStore
@@ -673,9 +675,6 @@ func runInit(cmd *cobra.Command, opts *root.Options, flags initOptions) error {
 		return cmderr.Config(err)
 	}
 	deps := defaultInitDeps()
-	deps.renameProfiles = func(renames map[string]string, save func() error) error {
-		return datalifecycle.RenameProfiles(cmd.Context(), root.NewProgressLogger(opts), renames, save)
-	}
 	deps.loadConfig = func(path string) (config.File, bool, error) {
 		return loadConfigForInitWithCatalog(path, catalog)
 	}
@@ -696,7 +695,7 @@ func runInitWithDeps(cmd *cobra.Command, opts *root.Options, flags initOptions, 
 	if err != nil {
 		return err
 	}
-	return applyInitPlan(opts, flags, deps, plan)
+	return applyInitPlan(cmd.Context(), opts, flags, deps, plan)
 }
 
 func resolveInitSecretsBackendDiscoveryMode(cmd *cobra.Command, flags initOptions) (initSecretsBackendDiscoveryMode, error) {
@@ -741,7 +740,7 @@ func runInteractiveInit(cmd *cobra.Command, opts *root.Options, flags initOption
 			if err != nil {
 				return err
 			}
-			return applyInteractiveInitSessionPlan(opts, deps, plan)
+			return applyInteractiveInitSessionPlan(cmd.Context(), opts, deps, plan)
 		}
 		plan, err := buildInteractiveInitSessionPlan(opts, session)
 		if err != nil {
@@ -755,7 +754,7 @@ func runInteractiveInit(cmd *cobra.Command, opts *root.Options, flags initOption
 			return err
 		}
 		if deps.prompters.chooseFinalizeAction == nil {
-			return applyInteractiveInitSessionPlan(opts, deps, plan)
+			return applyInteractiveInitSessionPlan(cmd.Context(), opts, deps, plan)
 		}
 		action, err := chooseInteractiveInitFinalizeAction(opts, deps, plan)
 		if errors.Is(err, errInitNavigateBack) {
@@ -770,7 +769,7 @@ func runInteractiveInit(cmd *cobra.Command, opts *root.Options, flags initOption
 		case initFinalizeActionCancel:
 			return nil
 		case initFinalizeActionSave:
-			return applyInteractiveInitSessionPlan(opts, deps, plan)
+			return applyInteractiveInitSessionPlan(cmd.Context(), opts, deps, plan)
 		default:
 			return fmt.Errorf("unsupported init finalize action %q", action)
 		}
@@ -3486,7 +3485,7 @@ func buildNonInteractiveInitPlan(cmd *cobra.Command, opts *root.Options, flags i
 		if derived.given != "" || derived.name == "" {
 			continue
 		}
-		if err := checkDerivedCredential(cfg, profileName, derived.flag, config.CredentialLocation{Store: derived.store, Name: derived.name}); err != nil {
+		if err := checkDerivedCredential(cfg, profileName, previousProfile != nil, derived.flag, config.CredentialLocation{Store: derived.store, Name: derived.name}); err != nil {
 			return initPlan{}, cmderr.Config(err)
 		}
 	}
@@ -6357,8 +6356,8 @@ func initCredentialOptionalKeySummary(entry initCredentialPlanEntry) string {
 	return " (optional: " + strings.Join(optional, ", ") + ")"
 }
 
-func applyInteractiveInitSessionPlan(opts *root.Options, deps initDeps, plan initSessionPlan) error {
-	if err := applyInitApplicationPlan(opts, deps, initApplicationPlan{
+func applyInteractiveInitSessionPlan(ctx context.Context, opts *root.Options, deps initDeps, plan initSessionPlan) error {
+	if err := applyInitApplicationPlan(ctx, opts, deps, initApplicationPlan{
 		path:           plan.path,
 		cfg:            plan.cfg,
 		renames:        plan.renames,
@@ -6533,7 +6532,7 @@ func applyStaleReviewerCredentialCleanups(opts *root.Options, deps initDeps, bac
 	return nil
 }
 
-func applyInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplicationPlan) error {
+func applyInitApplicationPlan(ctx context.Context, opts *root.Options, deps initDeps, plan initApplicationPlan) error {
 	if err := config.Validate(plan.cfg); err != nil {
 		if errors.Is(err, config.ErrInvalid) || errors.Is(err, config.ErrProfileNotFound) {
 			return cmderr.Config(err)
@@ -6561,7 +6560,9 @@ func applyInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplic
 	}
 	save := func() error { return saveInitApplicationPlan(opts, deps, plan, writeGroups) }
 	if len(plan.renames) > 0 {
-		err = deps.renameProfiles(plan.renames, save)
+		// Review state moves only while config.yml is the one this session edited.
+		current := func() error { return cmderr.Config(config.CheckCurrent(plan.path, plan.cfg)) }
+		err = deps.renameProfiles(ctx, root.NewProgressLogger(opts), plan.renames, current, save)
 	} else {
 		err = save()
 	}
@@ -6625,7 +6626,7 @@ func saveInitApplicationPlan(opts *root.Options, deps initDeps, plan initApplica
 	return nil
 }
 
-func applyInitPlan(opts *root.Options, flags initOptions, deps initDeps, plan initPlan) error {
+func applyInitPlan(ctx context.Context, opts *root.Options, flags initOptions, deps initDeps, plan initPlan) error {
 	var store initStore
 	var primaryResolved credentials.ResolvedSecretsStore
 	needsPrimaryStore := len(plan.writes) > 0 || (plan.profile.LLM.Auth == config.LLMAuthAPIKey && !plan.allowDeferredLLM)
@@ -6682,7 +6683,7 @@ func applyInitPlan(opts *root.Options, flags initOptions, deps initDeps, plan in
 			return exitcode.Usage(fmt.Errorf("api_key LLM auth requires --llm-api-key-stdin or --llm-api-key-from-env"))
 		}
 	}
-	if err := applyInitApplicationPlan(opts, deps, initApplicationPlan{
+	if err := applyInitApplicationPlan(ctx, opts, deps, initApplicationPlan{
 		path:            plan.path,
 		cfg:             plan.cfg,
 		credentialPlan:  plan.credentialPlan,

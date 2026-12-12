@@ -41,7 +41,8 @@ func newSetCredentialCommand(opts *root.Options) *cobra.Command {
 		Short: "Write one secret value to a credential store",
 		Long: `Write one secret value to a credential store. --store and --name name the
 credential; --profile names the profile it is for. A credential that only other
-profiles declare is refused.`,
+profiles declare is refused. A credential that the config also reaches through
+another store id is refused too.`,
 		Example: `  <command that prints the token> | cr --profile work set-credential --store local-os --name codereview/work --key git_token --stdin`,
 		Args:    exitcode.NoArgs("set-credential takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {

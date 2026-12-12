@@ -409,17 +409,18 @@ request still take --profile.`,
 				BackendSource:      string(source),
 				ActiveSecretsStore: resolvedSecretsStoreViewPtr(resolvedSecretsStore),
 				DryRun:             clearDryRun,
+				Cleared:            []view.ClearedCredentialRef{},
 			}
 			clearSpan := logger.Start("config.clear", "clear_credentials", "active-profile")
 			for _, location := range removable {
 				keys, err := clearCredential(cmderr.BackendFlagChanged(cmd), cfg, location, clearDryRun)
 				if err != nil {
-					return cmderr.Classify(clearSpan.End(err))
+					return clearSpan.End(err)
 				}
 				result.Cleared = append(result.Cleared, view.ClearedCredentialRef{
 					Ref:   location.Name,
 					Store: location.Store,
-					Keys:  keys,
+					Keys:  append([]string{}, keys...),
 				})
 			}
 			for _, location := range kept {
@@ -1043,13 +1044,21 @@ func removeEmptyConfigDir(dir string) {
 func clearCredential(backendFlagSet bool, cfg config.File, location config.CredentialLocation, dryRun bool) ([]string, error) {
 	store, bundle, err := credentials.OpenLocation(backendFlagSet, cfg, location)
 	if err != nil {
-		return nil, err
+		return nil, cmderr.Classify(err)
 	}
 	defer store.Close()
 	if dryRun {
-		return store.ListBundle(bundle)
+		keys, err := store.ListBundle(bundle)
+		if err != nil {
+			return nil, cmderr.Credential(fmt.Errorf("list credential %s in store %s: %w", location.Name, location.Store, err))
+		}
+		return keys, nil
 	}
-	return store.DeleteBundle(bundle)
+	keys, err := store.DeleteBundle(bundle)
+	if err != nil {
+		return nil, cmderr.Credential(fmt.Errorf("delete credential %s in store %s: %w", location.Name, location.Store, err))
+	}
+	return keys, nil
 }
 
 func resolvedSecretsStoreViewPtr(resolved credentials.ResolvedSecretsStore) *view.ConfigSecretsStore {

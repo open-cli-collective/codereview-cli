@@ -226,7 +226,8 @@ func TestProfilesRenameMovesReviewState(t *testing.T) {
 
 	// An earlier rename stopped after it moved the records.
 	withLedger(func(store *ledger.Store) error {
-		return store.RenameProfiles(context.Background(), map[string]string{"default": "work"})
+		_, err := store.RenameProfiles(context.Background(), map[string]string{"default": "work"})
+		return err
 	})
 	if code, _, stderr := runCR("", "profiles", "rename", "default", "work"); code != 0 {
 		t.Fatalf("rename = %d, %q", code, stderr)
@@ -236,6 +237,20 @@ func TestProfilesRenameMovesReviewState(t *testing.T) {
 	}
 	if code, _, stderr := runCR("", "profiles", "rename", "work", "home"); code != 0 || recorded() != "home" {
 		t.Fatalf("second rename = %d, %q, run under %s", code, stderr, recorded())
+	}
+
+	// The same rename twice at once: one does it, the other finds the old name
+	// gone and leaves the records where they are.
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			code, _, _ := runCR("", "profiles", "rename", "home", "office")
+			codes <- code
+		}()
+	}
+	got := []int{<-codes, <-codes}
+	if slices.Sort(got); !slices.Equal(got, []int{exitcode.Success, exitcode.UsageError}) || recorded() != "office" || !slices.Equal(configured(), []string{"office"}) {
+		t.Fatalf("two renames at once = %v, run under %s, profiles %v", got, recorded(), configured())
 	}
 }
 

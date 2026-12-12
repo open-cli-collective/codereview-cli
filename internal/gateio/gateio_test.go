@@ -1263,7 +1263,7 @@ func TestEvaluateContinuesAPartlyPostedRunAfterAProfileRename(t *testing.T) {
 		t.Fatalf("Evaluate with the run under the old name = %#v, want an error", result)
 	}
 
-	if err := fixture.store.RenameProfiles(context.Background(), map[string]string{"default": "work"}); err != nil {
+	if _, err := fixture.store.RenameProfiles(context.Background(), map[string]string{"default": "work"}); err != nil {
 		t.Fatalf("RenameProfiles: %v", err)
 	}
 	result, err = Evaluate(context.Background(), fixture.opts(), fixture.req)

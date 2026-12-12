@@ -202,6 +202,19 @@ func (l Layout) LocksRoot() string {
 	return filepath.Join(l.DataRoot, "locks")
 }
 
+// ProfileLock returns the advisory lock path of a profile: a review holds it
+// shared from before it loads the profile until it exits, and a rename holds it
+// exclusively. Names that differ only by letter case get different files.
+func (l Layout) ProfileLock(profile string) (string, error) {
+	if err := requireNonEmpty("profile", profile); err != nil {
+		return "", err
+	}
+	// Only the hash: a name from before names were checked can be too long for
+	// a file name.
+	hash := sha256.Sum256([]byte(profile))
+	return filepath.Join(l.LocksRoot(), "profiles", hex.EncodeToString(hash[:])+".lock"), nil
+}
+
 // RunActivityLocksRoot returns the directory holding per-run activity locks.
 func (l Layout) RunActivityLocksRoot() string {
 	return filepath.Join(l.LocksRoot(), "runs")
