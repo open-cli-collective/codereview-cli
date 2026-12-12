@@ -10,11 +10,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/open-cli-collective/cli-common/statedirtest"
 
 	"github.com/open-cli-collective/codereview-cli/internal/app"
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdtest"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
+	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/configedit"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
@@ -44,6 +51,7 @@ func TestRunRejectsInProcessWithCRBinBeforeArtifacts(t *testing.T) {
 }
 
 func TestRunInProcessManifestUsesExplicitMarker(t *testing.T) {
+	statedirtest.Hermetic(t)
 	cmd, out := newTestCommand(t)
 	suitePath := writeBenchmarkSuite(t, validBenchmarkSuite(t))
 	resultsDir := filepath.Join(t.TempDir(), "results")
@@ -78,6 +86,194 @@ func TestRunInProcessManifestUsesExplicitMarker(t *testing.T) {
 	}
 	if manifest.CRBin != benchmarkInProcessCRBin {
 		t.Fatalf("manifest cr_bin = %q, want %q", manifest.CRBin, benchmarkInProcessCRBin)
+	}
+}
+
+// saveTeamConfig saves the test config with a profile team that uses home's
+// credentials, and returns its path.
+func saveTeamConfig(t *testing.T) string {
+	t.Helper()
+	statedirtest.Hermetic(t)
+	cfg := testConfig()
+	cfg.Profiles["team"] = cfg.Profiles["home"]
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func renameProfile(path, from, to string) func() error {
+	return func() error {
+		return config.Edit(path, nil, func(cfg *config.File) error {
+			renamed, _, err := configedit.RenameProfile(*cfg, from, to)
+			*cfg = renamed
+			return err
+		})
+	}
+}
+
+// inProcessRun is a benchmark command line and the suite it reads.
+type inProcessRun struct {
+	profile       string // --profile
+	first, second string // the candidates' profiles
+	selected      string // --candidate
+}
+
+func (r inProcessRun) args(t *testing.T) (args []string, resultsDir string) {
+	t.Helper()
+	parts := strings.Split(validBenchmarkSuite(t), "profile: home")
+	if len(parts) != 3 {
+		t.Fatalf("suite names profile home %d times, want 2", len(parts)-1)
+	}
+	suitePath := writeBenchmarkSuite(t, parts[0]+"profile: "+r.first+parts[1]+"profile: "+r.second+parts[2])
+	resultsDir = filepath.Join(t.TempDir(), "results")
+	args = []string{"--profile", r.profile, "benchmark", "run", suitePath, "--case", "case_one", "--results-dir", resultsDir, "--in-process"}
+	if r.selected != "" {
+		args = append(args, "--candidate", r.selected)
+	}
+	return args, resultsDir
+}
+
+func TestRunInProcessHoldsEveryCandidatesProfile(t *testing.T) {
+	path := saveTeamConfig(t)
+	still := func() error { return nil }
+	renames := []map[string]string{{"team": "staff"}, {"home": "house"}}
+	runs := 0
+	withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(ctx context.Context, _ string, _ []string) reviewCommandResult {
+		// The profile that this candidate does not use is held too.
+		if err := datalifecycle.RenameProfiles(ctx, nil, renames[runs], still, still); !errors.Is(err, datalifecycle.ErrProfileBusy) {
+			t.Errorf("rename %v during the run = %v, want ErrProfileBusy", renames[runs], err)
+		}
+		runs++
+		return reviewCommandResult{Stdout: reviewDryRunJSON(t, "run"), ExitCode: exitcode.Success}
+	})
+	cmd, _, _ := cmdtest.New(&root.Options{ConfigPath: path, Quiet: true}, Register)
+	args, _ := inProcessRun{profile: "home", first: "home", second: "team"}.args(t)
+	if err := root.Execute(cmd, args); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 2 {
+		t.Fatalf("runs = %d, want 2", runs)
+	}
+	for _, rename := range renames {
+		if err := datalifecycle.RenameProfiles(context.Background(), nil, rename, still, still); err != nil {
+			t.Errorf("rename %v after the run = %v", rename, err)
+		}
+	}
+}
+
+// Each case does what the error says, literally, and runs again.
+func TestRunInProcessStopsWhenTheConfigChangedWhileItWaited(t *testing.T) {
+	const suiteRemedy = "update the suite file with the new name, or another profile"
+	for _, tc := range []struct {
+		name      string
+		run       inProcessRun
+		renames   [][2]string // none is an unrelated edit
+		exit      int
+		want      string
+		unwanted  string
+		corrected inProcessRun
+	}{
+		{
+			name:    "only --profile is gone",
+			run:     inProcessRun{profile: "home", first: "team", second: "team"},
+			renames: [][2]string{{"home", "house"}},
+			exit:    exitcode.UsageError,
+			want:    `no profile "home"; profiles: house, team — it was renamed or removed while this command was starting; pass the new name, or another profile, to --profile`, unwanted: "suite file",
+			corrected: inProcessRun{profile: "house", first: "team", second: "team"},
+		},
+		{
+			name:    "only a candidate's is gone",
+			run:     inProcessRun{profile: "home", first: "home", second: "team"},
+			renames: [][2]string{{"team", "staff"}},
+			exit:    exitcode.UsageError,
+			want:    `candidate second names profile "team", which is no longer configured; profiles: home, staff`, unwanted: "to --profile",
+			corrected: inProcessRun{profile: "home", first: "home", second: "staff"},
+		},
+		{
+			name:      "both are gone, one profile",
+			run:       inProcessRun{profile: "home", first: "home", second: "team"},
+			renames:   [][2]string{{"home", "house"}},
+			exit:      exitcode.UsageError,
+			want:      `candidate first names profile "home", which is no longer configured; profiles: house, team — a rename or removal finished while this command was starting; ` + suiteRemedy + `; "home" is gone too, so pass its new name, or another profile, to --profile`,
+			corrected: inProcessRun{profile: "house", first: "house", second: "team"},
+		},
+		{
+			name:      "both are gone, two profiles",
+			run:       inProcessRun{profile: "home", first: "team", second: "team"},
+			renames:   [][2]string{{"home", "house"}, {"team", "staff"}},
+			exit:      exitcode.UsageError,
+			want:      `candidate first names profile "team"; candidate second names profile "team", which is no longer configured; profiles: house, staff — a rename or removal finished while this command was starting; ` + suiteRemedy + `; "home" is gone too, so pass its new name, or another profile, to --profile`,
+			corrected: inProcessRun{profile: "house", first: "staff", second: "staff"},
+		},
+		{
+			name:      "an unselected candidate's and --profile are gone",
+			run:       inProcessRun{profile: "home", first: "home", second: "team", selected: "second"},
+			renames:   [][2]string{{"home", "house"}},
+			exit:      exitcode.UsageError,
+			want:      `candidate first names profile "home"`,
+			corrected: inProcessRun{profile: "house", first: "house", second: "team", selected: "second"},
+		},
+		{
+			name: "neither, an unrelated edit",
+			run:  inProcessRun{profile: "home", first: "home", second: "team"},
+			exit: exitcode.Failure, want: config.ErrChanged.Error(),
+			corrected: inProcessRun{profile: "home", first: "home", second: "team"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := saveTeamConfig(t)
+			runs := 0
+			withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(context.Context, string, []string) reviewCommandResult {
+				runs++
+				return reviewCommandResult{Stdout: reviewDryRunJSON(t, "run"), ExitCode: exitcode.Success}
+			})
+			execute := func(args []string) error {
+				cmd, _, _ := cmdtest.New(&root.Options{ConfigPath: path, Quiet: true}, Register)
+				return root.Execute(cmd, args)
+			}
+			args, resultsDir := tc.run.args(t)
+			done := make(chan error, 1)
+			// The command waits for team's lock while the config changes.
+			if err := datalifecycle.RenameProfiles(context.Background(), nil, map[string]string{"team": "staff"}, func() error { return nil }, func() error {
+				go func() { done <- execute(args) }()
+				select {
+				case err := <-done:
+					t.Errorf("benchmark ended before the config changed: %v", err)
+					done <- err
+				case <-time.After(300 * time.Millisecond):
+				}
+				for _, rename := range tc.renames {
+					if err := renameProfile(path, rename[0], rename[1])(); err != nil {
+						return err
+					}
+				}
+				if len(tc.renames) > 0 {
+					return nil
+				}
+				return config.Edit(path, nil, func(cfg *config.File) error {
+					cfg.Data.KeepWorkbench = !cfg.Data.KeepWorkbench
+					return nil
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := <-done
+			if exitcode.FromError(err) != tc.exit || runs != 0 {
+				t.Fatalf("benchmark = %v (exit %d) after %d runs, want exit %d before any", err, exitcode.FromError(err), runs, tc.exit)
+			}
+			if !strings.Contains(err.Error(), tc.want) || tc.unwanted != "" && strings.Contains(err.Error(), tc.unwanted) {
+				t.Errorf("benchmark = %q\nwant it to contain %q and not %q", err, tc.want, tc.unwanted)
+			}
+			if _, err := os.Stat(resultsDir); !os.IsNotExist(err) {
+				t.Errorf("results dir = %v, want not created", err)
+			}
+			args, _ = tc.corrected.args(t)
+			if err := execute(args); err != nil || runs == 0 {
+				t.Errorf("benchmark run as the error says = %v after %d runs", err, runs)
+			}
+		})
 	}
 }
 

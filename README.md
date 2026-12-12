@@ -1092,10 +1092,12 @@ defaults and prints the `set-credential` command that gives it a token; use
 review state recorded under it: runs, reviewer cohorts, and named sessions. A
 review that was partly posted under the old name continues under the new one.
 The credentials keep their names, so nothing is entered again. A rename is
-refused while a `review`, `preflight`, or `respond` under the old or the new name
-is running, and one of these that starts during a rename waits for it. If a
-rename is interrupted, run the same command again to finish it. If it cannot
-save the config, the review state goes back to what it was.
+refused while a `review`, `preflight`, `respond`, or `benchmark run --in-process`
+under the old or the new name is running. One of these started during a rename
+may fail; run it again with the new name, after changing it in a benchmark suite
+that names the old one. If a rename is interrupted, run the same command again
+to finish it. If it cannot save the config, the review state goes back to what it
+was.
 
 `remove` deletes the profile, its routes, and the stored credentials nothing else
 in the config uses. It names each credential it keeps. It asks for confirmation
@@ -1969,7 +1971,8 @@ the `cr` binary and includes:
 - `ledger.db`: runs, sessions, findings, planned actions, and named sessions;
 - `runs/...`: per-run artifacts such as `diff.patch`, `findings.json`,
   `rollup.md`, diff slices, and agent JSONL logs;
-- `locks/...`: live-review advisory locks.
+- `locks/...`: advisory locks for running reviews and responses, and per-profile
+  locks that keep a profile rename and those commands apart.
 
 The HTTP cache is under the OS cache directory for the `cr` binary.
 

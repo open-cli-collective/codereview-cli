@@ -316,6 +316,9 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return lockSpan.End(err)
 	}
 	defer releaseProfile()
+	if err := root.RecheckProfile(opts); err != nil {
+		return lockSpan.End(err)
+	}
 	_ = lockSpan.End(nil)
 	configSpan := logger.Start(command, "load_config", "config")
 	path, err := cmdruntime.ConfigPath(opts)

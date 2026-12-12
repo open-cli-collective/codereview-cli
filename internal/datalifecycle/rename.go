@@ -43,7 +43,8 @@ var (
 // exit. It returns ErrProfileRenaming when a rename does not finish in time.
 // When the lock cannot be taken for another reason it says so on warnings
 // and the caller proceeds: a rename fails without the lock, so none can run. An
-// empty profile holds nothing.
+// empty profile holds nothing. The wait may have been for a rename of profile,
+// so callers check that it is still configured.
 func HoldProfile(ctx context.Context, profile string, warnings io.Writer) (release func(), err error) {
 	profile = strings.TrimSpace(profile)
 	if profile == "" {

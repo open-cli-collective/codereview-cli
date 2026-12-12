@@ -20,7 +20,9 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/configedit"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
@@ -251,6 +253,44 @@ func TestProfilesRenameMovesReviewState(t *testing.T) {
 	got := []int{<-codes, <-codes}
 	if slices.Sort(got); !slices.Equal(got, []int{exitcode.Success, exitcode.UsageError}) || recorded() != "office" || !slices.Equal(configured(), []string{"office"}) {
 		t.Fatalf("two renames at once = %v, run under %s, profiles %v", got, recorded(), configured())
+	}
+}
+
+// The guard accepts the old name before the command waits for the rename.
+func TestReviewStartedDuringARenameListsTheNewName(t *testing.T) {
+	const prURL = "https://github.com/example/widget/pull/1"
+	for _, args := range [][]string{{"review", "--dry-run", prURL}, {"preflight", prURL}, {"respond", "--dry-run", prURL}} {
+		t.Run(args[0], func(t *testing.T) {
+			path := saveMainConfig(t, mainCredentialCommandTestConfig())
+			type outcome struct {
+				code   int
+				stderr string
+			}
+			done := make(chan outcome, 1)
+			current := func() error { return nil }
+			if err := datalifecycle.RenameProfiles(context.Background(), nil, map[string]string{"default": "work"}, current, func() error {
+				go func() {
+					code, _, stderr := runCR("", append([]string{"--profile", "default"}, args...)...)
+					done <- outcome{code, stderr}
+				}()
+				select {
+				case got := <-done:
+					t.Errorf("command ended during the rename: %d, %q", got.code, got.stderr)
+					done <- got
+				case <-time.After(300 * time.Millisecond):
+				}
+				return config.Edit(path, nil, func(cfg *config.File) error {
+					renamed, _, err := configedit.RenameProfile(*cfg, "default", "work")
+					*cfg = renamed
+					return err
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-done; got.code != exitcode.UsageError || !strings.Contains(got.stderr, `"default"`) || !strings.Contains(got.stderr, "profiles: work") || !strings.Contains(got.stderr, "pass the new name, or another profile, to --profile") {
+				t.Errorf("command after the rename = %d, %q; want exit 2 naming default, listing work and pointing to --profile", got.code, got.stderr)
+			}
+		})
 	}
 }
 

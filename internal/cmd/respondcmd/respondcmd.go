@@ -82,6 +82,9 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 		return err
 	}
 	defer releaseProfile()
+	if err := root.RecheckProfile(opts); err != nil {
+		return err
+	}
 	cfg, err := cmdruntime.LoadConfig(opts)
 	if err != nil {
 		return cmderr.Config(err)

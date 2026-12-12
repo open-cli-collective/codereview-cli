@@ -84,6 +84,30 @@ func requireProfile(cmd *cobra.Command, args []string, opts *Options) error {
 	return err
 }
 
+// RecheckProfile fails when the --profile that the guard accepted is gone. A
+// command calls it after waiting for its profile lock: a rename or removal may
+// have finished meanwhile.
+func RecheckProfile(opts *Options) error {
+	path, err := opts.ResolveConfigPath()
+	if err != nil {
+		return exitcode.AuthConfig(err)
+	}
+	index, err := config.LoadProfileIndex(path)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	if slices.Contains(index.Names, opts.Profile) {
+		return nil
+	}
+	err = profile.Unknown(opts.Profile, index.Names, Bin)
+	var usage *profile.UsageError
+	if len(index.Names) > 0 && errors.As(err, &usage) {
+		// Not profiles add: that would make a new profile with the old name.
+		usage.Remedy = "it was renamed or removed while this command was starting; pass the new name, or another profile, to --profile"
+	}
+	return err
+}
+
 // withMappedProfile tells a caller that relied on repository routing that
 // repository_profiles no longer selects a profile, and which one it names.
 func withMappedProfile(usage *profile.UsageError, routes []config.RepositoryProfile, args []string) error {

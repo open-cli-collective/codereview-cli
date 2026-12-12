@@ -6,23 +6,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmderr"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdruntime"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -332,6 +338,16 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 		return benchmarkSuiteSummary{}, selectSpan.End(err)
 	}
 	_ = selectSpan.End(nil)
+	if flags.inProcess {
+		// A child review holds its profile itself.
+		lockSpan := logger.Start("benchmark.run", "hold_profiles", suite.Suite.ID)
+		release, err := holdCandidateProfiles(ctx, opts, cfg, suite.Candidates, selectedCandidates)
+		if err != nil {
+			return benchmarkSuiteSummary{}, lockSpan.End(err)
+		}
+		defer release()
+		_ = lockSpan.End(nil)
+	}
 	crBin := benchmarkInProcessCRBin
 	executor := ReviewExecutor(inProcessExecutor{
 		opts:               opts,
@@ -426,6 +442,80 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	}
 	_ = compareSpan.End(nil)
 	return summary, nil
+}
+
+// holdCandidateProfiles keeps the profiles of the selected candidates from being
+// renamed until release is called. It fails when cfg is no longer the saved
+// config once the locks are held, as after a rename it waited for.
+func holdCandidateProfiles(ctx context.Context, opts *root.Options, cfg config.File, all, selected []benchmark.Candidate) (release func(), err error) {
+	var held []func()
+	releaseAll := func() {
+		for _, releaseOne := range held {
+			releaseOne()
+		}
+	}
+	defer func() {
+		if err != nil {
+			releaseAll()
+		}
+	}()
+	names := map[string]bool{}
+	for _, candidate := range selected {
+		names[strings.TrimSpace(candidate.Profile)] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		releaseOne, err := datalifecycle.HoldProfile(ctx, name, opts.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		held = append(held, releaseOne)
+	}
+	path, err := cmdruntime.ConfigPath(opts)
+	if err != nil {
+		return nil, exitcode.AuthConfig(err)
+	}
+	if err := config.CheckCurrent(path, cfg); err != nil {
+		if errors.Is(err, config.ErrChanged) {
+			// Candidates first: their error covers a gone --profile too.
+			if err := checkCandidateProfilesExist(path, opts.Profile, all); err != nil {
+				return nil, err
+			}
+			if err := root.RecheckProfile(opts); err != nil {
+				return nil, err
+			}
+		}
+		return nil, cmderr.Config(err)
+	}
+	return releaseAll, nil
+}
+
+// checkCandidateProfilesExist returns a usage error when config.yml no longer
+// has the profile of a candidate. The suite names it, so running the same
+// command again cannot help. candidates are all those of the suite, selected or
+// not: the next run validates them all. With no profile left it returns nil;
+// RecheckProfile reports that.
+func checkCandidateProfilesExist(path, profileName string, candidates []benchmark.Candidate) error {
+	index, err := config.LoadProfileIndex(path)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	var gone []string
+	for _, candidate := range candidates {
+		if name := strings.TrimSpace(candidate.Profile); !slices.Contains(index.Names, name) {
+			gone = append(gone, fmt.Sprintf("candidate %s names profile %q", candidate.ID, name))
+		}
+	}
+	if len(gone) == 0 || len(index.Names) == 0 {
+		return nil
+	}
+	remedy := "a rename or removal finished while this command was starting; update the suite file with the new name, or another profile"
+	if !slices.Contains(index.Names, profileName) {
+		remedy += fmt.Sprintf("; %q is gone too, so pass its new name, or another profile, to --profile", profileName)
+	}
+	return &profile.UsageError{
+		Msg:    fmt.Sprintf("%s, which is no longer configured; profiles: %s", strings.Join(gone, "; "), strings.Join(slices.Sorted(slices.Values(index.Names)), ", ")),
+		Remedy: remedy,
+	}
 }
 
 // checkCandidateProfiles refuses, before anything runs, a candidate whose
