@@ -3,7 +3,6 @@
 package reviewfeed
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
@@ -30,8 +29,9 @@ type Feed struct {
 	open     map[string]int
 	failed   map[string]string
 	finished map[string]bool
-	msg      string
 	outcome  map[string]any
+	// endMsg is what the review came to, for the end.
+	endMsg string
 }
 
 // Start begins the feed of command on the pull request named pr ("owner/repo#1")
@@ -55,16 +55,16 @@ func (f *Feed) Observe(e progress.Event) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch e.Op {
-	case "select_reviewers":
-		f.selected, _ = strconv.Atoi(e.Field("selected_count"))
+	case progress.OpSelectReviewers:
+		f.selected, _ = strconv.Atoi(e.Field(progress.FieldSelectedCount))
 		f.root("Reviewing")
-	case "run_llm_task", "load_llm_task":
+	case progress.OpRunLLMTask, progress.OpLoadLLMTask:
 		f.task(e)
 	}
 }
 
 func (f *Feed) task(e progress.Event) {
-	id, title := record(e.Field("phase"), e.Field("agent_id"))
+	id, title := record(e.Field(progress.FieldPhase), e.Field(progress.FieldAgentID))
 	if id == "" {
 		return
 	}
@@ -74,11 +74,19 @@ func (f *Feed) task(e progress.Event) {
 		}
 		f.open[id]++
 		_ = f.run.Status(statusfeed.Record{ID: id, Title: title, State: statusfeed.Working})
+		// A reviewer asked to go on, to cover what it missed, is not finished.
+		if f.finished[id] {
+			delete(f.finished, id)
+			f.root("")
+		}
 		return
 	}
 	f.open[id]--
 	if e.Kind == "error" {
 		f.failed[id] = e.Err
+	} else if strings.HasPrefix(e.Field(progress.FieldTaskStatus), "failed") {
+		// A failure loaded from an earlier run is not an error of this one.
+		f.failed[id] = "Failed in an earlier run"
 	}
 	if f.open[id] > 0 {
 		return
@@ -86,20 +94,20 @@ func (f *Feed) task(e progress.Event) {
 	rec := statusfeed.Record{ID: id, Title: title, State: statusfeed.Done}
 	if msg, bad := f.failed[id]; bad {
 		rec.State, rec.Msg = statusfeed.Error, msg
-	} else if e.Op == "load_llm_task" {
+	} else if e.Op == progress.OpLoadLLMTask {
 		rec.Msg = "Reused from an earlier run"
 	}
 	_ = f.run.Status(rec)
 	if strings.HasPrefix(id, "review/") && !f.finished[id] {
 		f.finished[id] = true
-		f.root(f.msg)
+		f.root("")
 	}
 }
 
 // root reports the review as a whole. Progress is the share of selected
-// reviewers that finished, left out until they are selected.
+// reviewers that finished, left out until they are selected; from then on the
+// count is the message.
 func (f *Feed) root(msg string) {
-	f.msg = msg
 	rec := statusfeed.Record{State: statusfeed.Working, Msg: msg}
 	if f.selected > 0 {
 		done := min(len(f.finished), f.selected)
@@ -110,35 +118,34 @@ func (f *Feed) root(msg string) {
 	_ = f.run.Status(rec)
 }
 
-// Outcome keeps how a posted review came out, for the end.
+// Outcome keeps how a live review came out, for the end: its outcome, or the
+// message that says why there was none to give.
 func (f *Feed) Outcome(outcome, message string) {
 	if f == nil || f.run == nil || outcome == "" && message == "" {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.msg = message
+	f.endMsg = message
 	if outcome != "" {
 		f.outcome = map[string]any{"outcome": outcome}
-		f.msg = "Outcome: " + outcome
+		f.endMsg = "Outcome: " + outcome
 	}
 }
 
-// Finish ends the feed with the exit code cr exits with for err.
-func (f *Feed) Finish(ctx context.Context, exit int, err error) {
+// Finish ends the feed with the exit code cr exits with for err. A cr that a
+// signal ends never gets here; a reader sees its process gone and no end.
+func (f *Feed) Finish(exit int, err error) {
 	if f == nil || f.run == nil {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	end := statusfeed.End{Exit: exit, State: statusfeed.Done, Msg: "Finished", Outcome: f.outcome}
-	if f.outcome != nil {
-		end.Msg = f.msg
+	if f.endMsg != "" {
+		end.Msg = f.endMsg
 	}
-	switch {
-	case err != nil && ctx.Err() != nil:
-		end.State, end.Msg = statusfeed.Idle, "Interrupted"
-	case err != nil:
+	if err != nil {
 		end.State, end.Msg = statusfeed.Error, "Failed: "+err.Error()
 	}
 	_ = f.run.End(end)

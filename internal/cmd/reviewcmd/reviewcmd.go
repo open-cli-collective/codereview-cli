@@ -339,7 +339,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 	_ = parseSpan.End(nil)
 	feed := reviewfeed.Start(nil, command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
 	logger.Observe(feed.Observe)
-	defer func() { feed.Finish(ctx, exitcode.FromError(err), err) }()
+	defer func() { feed.Finish(exitcode.FromError(err), err) }()
 	profileSpan := logger.Start(command, "resolve_profile", "profile")
 	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {

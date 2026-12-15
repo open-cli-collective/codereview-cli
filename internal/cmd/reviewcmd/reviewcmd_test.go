@@ -2228,6 +2228,9 @@ func TestReviewWritesAStatusFeedAndLeavesItsOutputAlone(t *testing.T) {
 			if feed.Run.Title != "review open-cli-collective/codereview-cli#29" || feed.End == nil || feed.End.State != tt.state || feed.End.Exit != exitcode.FromError(err) {
 				t.Errorf("run %+v end %+v, cr exits %d", feed.Run, feed.End, exitcode.FromError(err))
 			}
+			if tt.state == statusfeed.Done && (feed.End.Outcome["outcome"] != ledger.OutcomeComment.String() || feed.End.Msg != "Outcome: "+ledger.OutcomeComment.String()) {
+				t.Errorf("end %+v, want the posted outcome", feed.End)
+			}
 		})
 	}
 }

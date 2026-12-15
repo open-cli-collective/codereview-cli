@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+// Names of the review records that internal/reviewfeed reads back, shared so a
+// rename on one side does not build.
+const (
+	OpSelectReviewers = "select_reviewers"
+	OpRunLLMTask      = "run_llm_task"
+	OpLoadLLMTask     = "load_llm_task"
+
+	FieldSelectedCount = "selected_count"
+	FieldPhase         = "phase"
+	FieldAgentID       = "agent_id"
+	FieldTaskStatus    = "task_status"
+)
+
 // Clock returns the current time.
 type Clock func() time.Time
 
@@ -127,15 +140,16 @@ func (l *Logger) InfoReason(command, op, target, reason string, fields ...Field)
 	l.writeLine(line)
 }
 
-// End writes a finish or error line and returns err. It is a no-op for disabled
-// loggers or a span that has already ended.
+// End writes a finish or error line and returns err. It is a no-op for a span
+// that has already ended, and for a disabled logger with no observer.
 func (s *Span) End(err error) error {
 	s.EndFields(err)
 	return err
 }
 
 // EndFields writes a finish or error line with additional structured fields.
-// It is a no-op for disabled loggers or a span that has already ended.
+// It is a no-op for a span that has already ended, and for a disabled logger
+// with no observer.
 func (s *Span) EndFields(err error, fields ...Field) {
 	if s == nil || s.logger == nil || s.done || s.logger.disabled && s.logger.observe == nil {
 		return
