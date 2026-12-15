@@ -1483,6 +1483,12 @@ Review progress on stderr reports the merged reviewer catalog, final selected
 IDs and reasoning, and each reviewer assignment with winning provenance and
 file scope. `--quiet` suppresses these records.
 
+An app that runs `cr` can show a review as it goes. Set `STATUS_FEED_DIR` to a
+directory that exists, and `cr review` and `cr preflight` write a
+[status feed](https://github.com/piekstra/status-feed) there: the pull request,
+each reviewer as it works and ends, the share finished, and the exit code and
+outcome. It changes nothing cr prints, and `--quiet` does not turn it off.
+
 Policy and output flags:
 
 | Flag | Semantics |

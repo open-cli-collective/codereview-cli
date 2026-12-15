@@ -115,6 +115,8 @@ github.com/open-cli-collective/cli-common v0.7.1 h1:EMksRiYBgRzs6AGhE2W3jV7xtgQ7
 github.com/open-cli-collective/cli-common v0.7.1/go.mod h1:6a14r5sgy717932u9fLDhQn7OA+n0xqzpBav/6MrFKY=
 github.com/opentracing/opentracing-go v1.2.0 h1:uEJPy/1a5RIPAJ0Ov+OIO8OxWu77jEv+1B0VhjKrZUs=
 github.com/opentracing/opentracing-go v1.2.0/go.mod h1:GxEUsuufX4nBwe+T+Wl9TAgYrxe9dPLANfrWvHYVTgc=
+github.com/piekstra/status-feed v0.1.1 h1:wjl5W1MzIcxFAANLdsgY/NHQpN4vgyMbix8iedT7nWo=
+github.com/piekstra/status-feed v0.1.1/go.mod h1:ibHemg9emtciftU6/xdWdlEod8iW2MgpmoxjiblT9/Y=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
