@@ -191,3 +191,22 @@ func TestLongReviewerNamesStayApart(t *testing.T) {
 		t.Errorf("%q %q", a, b)
 	}
 }
+
+func TestWhatCrStartsDoesNotInheritTheFeed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(statusfeed.EnvDir, dir)
+	t.Setenv(statusfeed.EnvParent, "outer")
+	Start(nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7").Finish(0, nil)
+	for _, key := range []string{statusfeed.EnvDir, statusfeed.EnvParent} {
+		if value, ok := os.LookupEnv(key); ok {
+			t.Errorf("%s = %q is left for reviewers", key, value)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if len(files) != 1 {
+		t.Fatalf("feeds = %v, want one", files)
+	}
+	if read, err := statusfeed.ReadFile(files[0]); err != nil || read.Run.Parent != "outer" {
+		t.Errorf("run %+v, %v: want its own parent kept", read, err)
+	}
+}

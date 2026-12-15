@@ -5,6 +5,7 @@ package reviewfeed
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,9 +36,15 @@ type Feed struct {
 }
 
 // Start begins the feed of command on the pull request named pr ("owner/repo#1")
-// at url. A nil getenv reads the process environment.
+// at url. A nil getenv takes the variables out of the process environment: the
+// reviewers cr starts inherit it, and what they run, a test suite of cr among
+// it, must not report to the app as runs of its own.
 func Start(getenv func(string) string, command, pr, url string) *Feed {
 	run, err := statusfeed.Start(statusfeed.Options{App: "cr", Version: version.Version, Title: command + " " + pr, Getenv: getenv})
+	if getenv == nil {
+		_ = os.Unsetenv(statusfeed.EnvDir)
+		_ = os.Unsetenv(statusfeed.EnvParent)
+	}
 	if err != nil || !run.Enabled() {
 		return &Feed{}
 	}
