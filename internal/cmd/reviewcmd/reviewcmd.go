@@ -26,6 +26,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/review"
+	"github.com/open-cli-collective/codereview-cli/internal/reviewfeed"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -184,7 +185,7 @@ func registerPreflightWithFactory(rootCmd *cobra.Command, opts *root.Options, fa
 	rootCmd.AddCommand(cmd)
 }
 
-func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) error {
+func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) (err error) {
 	if cmd.Flags().Changed("judge-config") {
 		if cmd.Flags().Changed("no-judge") {
 			return exitcode.Usage(fmt.Errorf("--judge-config and --no-judge are mutually exclusive"))
@@ -336,6 +337,9 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return exitcode.Usage(parseSpan.End(err))
 	}
 	_ = parseSpan.End(nil)
+	feed := reviewfeed.Start(nil, command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
+	logger.Observe(feed.Observe)
+	defer func() { feed.Finish(ctx, exitcode.FromError(err), err) }()
 	profileSpan := logger.Start(command, "resolve_profile", "profile")
 	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
@@ -464,7 +468,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		ToolVersion:                 version.Version,
 	}
 	if !flags.dryRun {
-		return runLive(ctx, logger, opts, flags, runtime.Runner, pipelineReq, failOn)
+		return runLive(ctx, logger, feed, opts, flags, runtime.Runner, pipelineReq, failOn)
 	}
 
 	execSpan := logger.Start(command, "execute_dry_run", "pr")
@@ -556,7 +560,7 @@ func commandName(cmd *cobra.Command) string {
 	return name
 }
 
-func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
+func runLive(ctx context.Context, logger *progress.Logger, feed *reviewfeed.Feed, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
 	execSpan := logger.Start("review", "execute_live", "pr")
 	result, err := runner.Live(ctx, req, reviewrun.Flags{Rerun: flags.rerun, RetryPosts: flags.retryPosts})
 	if err != nil {
@@ -567,6 +571,7 @@ func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, f
 	_ = execSpan.End(nil)
 	renderSpan := logger.Start("review", "render_result", "stdout")
 	rendered := newReviewLive(result)
+	feed.Outcome(rendered.Run.Outcome, rendered.Message)
 	if result.ExitCode != exitcode.Success && rendered.Message == "" {
 		rendered.Message = liveResultError(result).Error()
 	}

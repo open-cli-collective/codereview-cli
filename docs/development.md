@@ -190,6 +190,15 @@ Retries during a review are `event=info` records with `op="retry_read"`,
 `delay_ms` where a wait is scheduled, and the cause in `error`; `retry_post` adds the
 recovery `phase` (`waiting`, `reconciled`, `resending` or `abandoned`).
 
+`cr review` and `cr preflight` also report to the app that runs them, when it
+asks: with `STATUS_FEED_DIR` set to a directory, `internal/reviewfeed` turns
+the same records into a [status feed](https://github.com/piekstra/status-feed)
+there. The run names the pull request, each reviewer is a record of its own
+(`review/<agent id>`), the share of selected reviewers that finished is the
+run's progress, and its end carries the exit code and the review's outcome. It
+observes the logger, so `--quiet` does not turn it off, and it writes nothing to
+stdout or stderr. A feed that cannot be written never fails a review.
+
 Current command coverage is `benchmark run`, `benchmark select`,
 `benchmark compare`, `data prune`, `data purge`, `config clear`, `me`, and
 `sessions delete`.

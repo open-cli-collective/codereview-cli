@@ -19,6 +19,27 @@ type Logger struct {
 	disabled bool
 	now      Clock
 	mu       sync.Mutex
+	observe  func(Event)
+}
+
+// Event is one progress record as an observer receives it.
+type Event struct {
+	// Kind is start, finish, error or info.
+	Kind   string
+	Op     string
+	Fields []Field
+	// Err is the redacted summary of an error record.
+	Err string
+}
+
+// Field returns the value of a field, or "".
+func (e Event) Field(key string) string {
+	for _, field := range e.Fields {
+		if field.Key == key {
+			return field.Value
+		}
+	}
+	return ""
 }
 
 // Field is one additional structured progress attribute.
@@ -44,6 +65,13 @@ func New(w io.Writer, disabled bool, now Clock) *Logger {
 		now = time.Now
 	}
 	return &Logger{w: w, disabled: disabled, now: now}
+}
+
+// Observe sends every later record to fn as well, also when --quiet disables
+// the lines. Set it before the logger is shared; fn may be called from several
+// goroutines at once.
+func (l *Logger) Observe(fn func(Event)) {
+	l.observe = fn
 }
 
 // Start writes a start line and returns a span that can be ended exactly once.
@@ -109,7 +137,7 @@ func (s *Span) End(err error) error {
 // EndFields writes a finish or error line with additional structured fields.
 // It is a no-op for disabled loggers or a span that has already ended.
 func (s *Span) EndFields(err error, fields ...Field) {
-	if s == nil || s.logger == nil || s.done || s.logger.disabled {
+	if s == nil || s.logger == nil || s.done || s.logger.disabled && s.logger.observe == nil {
 		return
 	}
 	s.done = true
@@ -144,7 +172,13 @@ type progressLine struct {
 }
 
 func (l *Logger) writeLine(line progressLine) {
-	if l == nil || l.disabled || l.w == nil {
+	if l == nil {
+		return
+	}
+	if l.observe != nil {
+		l.observe(Event{Kind: line.event, Op: line.op, Fields: line.fields, Err: line.errSummary})
+	}
+	if l.disabled || l.w == nil {
 		return
 	}
 	var b strings.Builder
