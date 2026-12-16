@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	statusfeed "github.com/piekstra/status-feed"
-	"golang.org/x/term"
 
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
@@ -26,8 +25,7 @@ const maxSegment = 32
 // method does nothing. Errors writing them are dropped: a review never fails
 // over its feed.
 type Feed struct {
-	run  *statusfeed.Run
-	stop func()
+	run *statusfeed.Run
 
 	mu       sync.Mutex
 	selected int
@@ -55,7 +53,7 @@ func Start(getenv func(string) string, terminal io.Writer, command, pr, url stri
 	if err != nil || (!run.Enabled() && terminal == nil) {
 		return &Feed{}
 	}
-	f := &Feed{run: run, stop: onInterrupt(run), open: map[string]int{}, failed: map[string]string{}, finished: map[string]bool{}}
+	f := &Feed{run: run, open: map[string]int{}, failed: map[string]string{}, finished: map[string]bool{}}
 	_ = run.Link(statusfeed.Link{Rel: "pr", Label: pr, URL: url})
 	f.root("Preparing")
 	return f
@@ -64,7 +62,7 @@ func Start(getenv func(string) string, terminal io.Writer, command, pr, url stri
 // Terminal is stderr when a person watches it: it is a terminal, stdout is not
 // for a program to read (asJSON), and TERM is not "dumb". Otherwise it is nil.
 func Terminal(stderr io.Writer, asJSON bool) io.Writer {
-	if f, ok := stderr.(*os.File); ok && watched(term.IsTerminal(int(f.Fd())), asJSON, os.Getenv("TERM")) {
+	if f, ok := stderr.(*os.File); ok && watched(readsEscapes(f), asJSON, os.Getenv("TERM")) {
 		return f
 	}
 	return nil
@@ -167,7 +165,6 @@ func (f *Feed) Finish(exit int, err error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.stop()
 	end := statusfeed.End{Exit: exit, State: statusfeed.Done, Msg: "Finished", Outcome: f.outcome}
 	if f.endMsg != "" {
 		end.Msg = f.endMsg
@@ -176,6 +173,15 @@ func (f *Feed) Finish(exit int, err error) {
 		end.State, end.Msg = statusfeed.Error, "Failed: "+err.Error()
 	}
 	_ = f.run.End(end)
+}
+
+// Interrupt ends the reports as interrupted, with the exit code cr ends with.
+// It takes no lock of the Feed's, so a report under way cannot hold it up.
+func (f *Feed) Interrupt(exit int) {
+	if f == nil || f.run == nil {
+		return
+	}
+	_ = f.run.End(statusfeed.End{Exit: exit, State: statusfeed.Idle, Msg: "Interrupted"})
 }
 
 // record is the feed id and title of a task: a reviewer's under review/, any

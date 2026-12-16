@@ -1493,7 +1493,9 @@ At a terminal they also send the review's state, the share finished and the
 outcome to stderr as
 [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), which
 some terminals show in tab headers and the rest ignore. They do not with
-`--json`, with `TERM=dumb`, or when stderr is not a terminal.
+`--json`, with `TERM=dumb`, or when stderr is not a terminal (on Windows, a
+console that interprets escape sequences). `--quiet` does not turn them off,
+since they print nothing.
 
 Policy and output flags:
 
