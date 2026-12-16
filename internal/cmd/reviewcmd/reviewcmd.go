@@ -337,7 +337,8 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return exitcode.Usage(parseSpan.End(err))
 	}
 	_ = parseSpan.End(nil)
-	feed := reviewfeed.Start(nil, command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
+	feed := reviewfeed.Start(nil, reviewfeed.Terminal(opts.Stderr, flags.jsonOutput), command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
+	defer onInterrupt(feed.Interrupt)()
 	logger.Observe(feed.Observe)
 	defer func() { feed.Finish(exitcode.FromError(err), err) }()
 	profileSpan := logger.Start(command, "resolve_profile", "profile")

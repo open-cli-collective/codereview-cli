@@ -17,7 +17,7 @@ import (
 // the real ones.
 func TestPipelineProgressReachesTheStatusFeed(t *testing.T) {
 	dir := t.TempDir()
-	feed := reviewfeed.Start(func(key string) string { return map[string]string{statusfeed.EnvDir: dir}[key] }, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	feed := reviewfeed.Start(func(key string) string { return map[string]string{statusfeed.EnvDir: dir}[key] }, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
 	agents := []string{"docs", "security", "tests", "policies"}

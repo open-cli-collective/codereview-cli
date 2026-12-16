@@ -196,10 +196,17 @@ the same records into a [status feed](https://github.com/piekstra/status-feed)
 there. The run names the pull request, each reviewer is a record of its own
 (`review/<agent id>`), the share of selected reviewers that finished is the
 run's progress, and its end carries the exit code and the review's outcome. It
-observes the logger, so `--quiet` does not turn it off, and it writes nothing to
-stdout or stderr. A feed that cannot be written never fails a review. `cr` takes the variable
+observes the logger, so `--quiet` does not turn it off, and the feed writes
+nothing to stdout or stderr. A feed that cannot be written never fails a review. `cr` takes the variable
 out of its environment once it has read it, so nothing a reviewer runs writes a
 feed of its own.
+
+The same two commands also send the run's own record, its progress and its end
+to stderr as OSC 7501, with or without `STATUS_FEED_DIR`. They do only when a
+person watches stderr (`reviewfeed.Terminal`): it is a terminal that interprets
+escape sequences, `--json` is off and `TERM` is not `dumb`. `--quiet` does not
+turn this off, since it prints nothing. A SIGINT or SIGTERM ends the feed and
+the terminal's record as `idle` and then ends cr, as it did before.
 
 Current command coverage is `benchmark run`, `benchmark select`,
 `benchmark compare`, `data prune`, `data purge`, `config clear`, `me`, and

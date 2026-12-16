@@ -1489,6 +1489,14 @@ directory that exists, and `cr review` and `cr preflight` write a
 each reviewer as it works and ends, the share finished, and the exit code and
 outcome. It changes nothing cr prints, and `--quiet` does not turn it off.
 
+At a terminal they also send the review's state, the share finished and the
+outcome to stderr as
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), which
+some terminals show in tab headers and the rest ignore. They do not with
+`--json`, with `TERM=dumb`, or when stderr is not a terminal (on Windows, a
+console that interprets escape sequences). `--quiet` does not turn them off,
+since they print nothing.
+
 Policy and output flags:
 
 | Flag | Semantics |
