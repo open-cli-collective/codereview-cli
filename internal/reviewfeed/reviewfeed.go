@@ -1,16 +1,20 @@
 // Package reviewfeed reports a review to the app that runs cr, as a status feed
-// (https://github.com/piekstra/status-feed) built from its progress records.
+// (https://github.com/piekstra/status-feed) built from its progress records,
+// and to a person's terminal, as OSC 7501
+// (https://www.superlogical.com/rex/docs/build/program-status).
 package reviewfeed
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
 	statusfeed "github.com/piekstra/status-feed"
+	"golang.org/x/term"
 
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
@@ -18,10 +22,12 @@ import (
 
 const maxSegment = 32
 
-// Feed is one review's status feed. Without STATUS_FEED_DIR every method does
-// nothing. Errors writing it are dropped: a review never fails over its feed.
+// Feed is one review's reports. Without STATUS_FEED_DIR and a terminal every
+// method does nothing. Errors writing them are dropped: a review never fails
+// over its feed.
 type Feed struct {
-	run *statusfeed.Run
+	run  *statusfeed.Run
+	stop func()
 
 	mu       sync.Mutex
 	selected int
@@ -38,20 +44,34 @@ type Feed struct {
 // Start begins the feed of command on the pull request named pr ("owner/repo#1")
 // at url. A nil getenv takes the variables out of the process environment: the
 // reviewers cr starts inherit it, and what they run, a test suite of cr among
-// it, must not report to the app as runs of its own.
-func Start(getenv func(string) string, command, pr, url string) *Feed {
-	run, err := statusfeed.Start(statusfeed.Options{App: "cr", Version: version.Version, Title: command + " " + pr, Getenv: getenv})
+// it, must not report to the app as runs of its own. A terminal, when not nil,
+// gets the review as a whole; see Terminal.
+func Start(getenv func(string) string, terminal io.Writer, command, pr, url string) *Feed {
+	run, err := statusfeed.Start(statusfeed.Options{App: "cr", Version: version.Version, Title: command + " " + pr, Getenv: getenv, Terminal: terminal})
 	if getenv == nil {
 		_ = os.Unsetenv(statusfeed.EnvDir)
 		_ = os.Unsetenv(statusfeed.EnvParent)
 	}
-	if err != nil || !run.Enabled() {
+	if err != nil || (!run.Enabled() && terminal == nil) {
 		return &Feed{}
 	}
-	f := &Feed{run: run, open: map[string]int{}, failed: map[string]string{}, finished: map[string]bool{}}
+	f := &Feed{run: run, stop: onInterrupt(run), open: map[string]int{}, failed: map[string]string{}, finished: map[string]bool{}}
 	_ = run.Link(statusfeed.Link{Rel: "pr", Label: pr, URL: url})
 	f.root("Preparing")
 	return f
+}
+
+// Terminal is stderr when a person watches it: it is a terminal, stdout is not
+// for a program to read (asJSON), and TERM is not "dumb". Otherwise it is nil.
+func Terminal(stderr io.Writer, asJSON bool) io.Writer {
+	if f, ok := stderr.(*os.File); ok && watched(term.IsTerminal(int(f.Fd())), asJSON, os.Getenv("TERM")) {
+		return f
+	}
+	return nil
+}
+
+func watched(isTerminal, asJSON bool, termName string) bool {
+	return isTerminal && !asJSON && termName != "dumb"
 }
 
 // Observe takes one progress record.
@@ -140,14 +160,14 @@ func (f *Feed) Outcome(outcome, message string) {
 	}
 }
 
-// Finish ends the feed with the exit code cr exits with for err. A cr that a
-// signal ends never gets here; a reader sees its process gone and no end.
+// Finish ends the feed with the exit code cr exits with for err.
 func (f *Feed) Finish(exit int, err error) {
 	if f == nil || f.run == nil {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stop()
 	end := statusfeed.End{Exit: exit, State: statusfeed.Done, Msg: "Finished", Outcome: f.outcome}
 	if f.endMsg != "" {
 		end.Msg = f.endMsg

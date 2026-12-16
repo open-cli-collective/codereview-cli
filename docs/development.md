@@ -197,7 +197,9 @@ there. The run names the pull request, each reviewer is a record of its own
 (`review/<agent id>`), the share of selected reviewers that finished is the
 run's progress, and its end carries the exit code and the review's outcome. It
 observes the logger, so `--quiet` does not turn it off, and it writes nothing to
-stdout or stderr. A feed that cannot be written never fails a review. `cr` takes the variable
+stdout or stderr. When stderr is a terminal a person watches
+(`reviewfeed.Terminal`), it gets the run's own record and its end as OSC 7501. An
+interrupt ends both as `idle` before it ends cr. A feed that cannot be written never fails a review. `cr` takes the variable
 out of its environment once it has read it, so nothing a reviewer runs writes a
 feed of its own.
 

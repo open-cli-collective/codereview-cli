@@ -20,7 +20,7 @@ func start(t *testing.T) (*Feed, *progress.Logger, func() *statusfeed.Feed) {
 			return dir
 		}
 		return ""
-	}, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	}, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
 	// Quiet: the feed does not depend on the lines.
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
@@ -173,7 +173,7 @@ func TestAReviewerSentBackIsNotFinished(t *testing.T) {
 func TestNothingIsWrittenWithoutADirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	feed := Start(func(string) string { return "" }, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	feed := Start(func(string) string { return "" }, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
 	_ = task(logger, "run_llm_task", "reviewer", "a").End(nil)
@@ -196,7 +196,7 @@ func TestWhatCrStartsDoesNotInheritTheFeed(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(statusfeed.EnvDir, dir)
 	t.Setenv(statusfeed.EnvParent, "outer")
-	Start(nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7").Finish(0, nil)
+	Start(nil, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7").Finish(0, nil)
 	for _, key := range []string{statusfeed.EnvDir, statusfeed.EnvParent} {
 		if value, ok := os.LookupEnv(key); ok {
 			t.Errorf("%s = %q is left for reviewers", key, value)
