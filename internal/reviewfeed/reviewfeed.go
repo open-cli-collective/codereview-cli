@@ -176,7 +176,8 @@ func (f *Feed) Finish(exit int, err error) {
 }
 
 // Interrupt ends the reports as interrupted, with the exit code cr ends with.
-// It takes no lock of the Feed's, so a report under way cannot hold it up.
+// It takes no lock of the Feed's, but waits for a write under way, so the caller
+// must let a second signal through.
 func (f *Feed) Interrupt(exit int) {
 	if f == nil || f.run == nil {
 		return
