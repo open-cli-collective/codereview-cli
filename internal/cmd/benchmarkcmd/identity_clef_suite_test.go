@@ -53,7 +53,7 @@ func TestIdentityClefRunDirectAndCandidateSelectorsUseTheSharedRunner(t *testing
 			outputDir := filepath.Join(dir, "output")
 			state, runtimeCalls := setIdentityClefRuntimeForTest(t, nil, true)
 
-			args := append([]string{"benchmark", "run", suitePath}, test.selector...)
+			args := append([]string{"--profile", "home", "benchmark", "run", suitePath}, test.selector...)
 			args = append(args, "--max-calls", "10", "--results-dir", outputDir, "--allow-unverified-context")
 			cmd, stdout, _, _ := newReplayCommandForTest(t, nil)
 			if err := root.Execute(cmd, args); err != nil {
@@ -140,7 +140,7 @@ func TestIdentityClefRunRequiresContextAcknowledgementBeforeRuntimeEvenForEmptyF
 		t.Run(test.name, func(t *testing.T) {
 			state, runtimeCalls := setIdentityClefRuntimeForTest(t, nil, true)
 			outputDir := filepath.Join(dir, fmt.Sprintf("output-%d", index))
-			args := []string{"benchmark", "run", suitePath, "--provider", "cloudflare", "--model", "clef", "--max-calls", "0", "--results-dir", outputDir}
+			args := []string{"--profile", "home", "benchmark", "run", suitePath, "--provider", "cloudflare", "--model", "clef", "--max-calls", "0", "--results-dir", outputDir}
 			args = append(args, test.flag...)
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			if err := root.Execute(cmd, args); err == nil {
@@ -200,7 +200,7 @@ func TestIdentityClefInvalidAccountAndAnyInvalidCandidateModelFailBeforeCredenti
 			suitePath := writeIdentityClefSuite(t, dir, validFixture, []byte(test.suite))
 			state, runtimeCalls := setIdentityClefRuntimeForTest(t, nil, true)
 			outputDir := filepath.Join(dir, "output")
-			args := append([]string{"benchmark", "run", suitePath}, test.selector...)
+			args := append([]string{"--profile", "home", "benchmark", "run", suitePath}, test.selector...)
 			args = append(args, "--max-calls", "0", "--results-dir", outputDir, "--allow-unverified-context")
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			if err := root.Execute(cmd, args); err == nil {
@@ -236,7 +236,7 @@ func TestIdentityClefRunEmptyAndIncompleteBudgetPreflightsAvoidCredentials(t *te
 			suitePath := writeIdentityClefSuite(t, dir, input, []byte(identityClefSuiteYAML))
 			state, runtimeCalls := setIdentityClefRuntimeForTest(t, nil, true)
 			outputDir := filepath.Join(dir, "output")
-			args := []string{"benchmark", "run", suitePath, "--provider", "cloudflare", "--model", "clef", "--max-calls", fmt.Sprint(test.maxCalls), "--results-dir", outputDir, "--allow-unverified-context"}
+			args := []string{"--profile", "home", "benchmark", "run", suitePath, "--provider", "cloudflare", "--model", "clef", "--max-calls", fmt.Sprint(test.maxCalls), "--results-dir", outputDir, "--allow-unverified-context"}
 			cmd, _, _, _ := newReplayCommandForTest(t, nil)
 			err := root.Execute(cmd, args)
 			if test.wantSucceeded && err != nil {

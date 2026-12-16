@@ -84,9 +84,10 @@ passes, for example:
 ```bash
 go build -o ./bin/cr ./cmd/cr
 CR_BIN="$PWD/bin/cr"
+CR_PROFILE_NAME="<name>"
 CR_PR=$(gh pr view "$PR_NUMBER" --json url -q '.url')
 CR_SESSION="issue-${ISSUE_NUMBER}-pr-${PR_NUMBER}"
-"$CR_BIN" review "$CR_PR" --session "$CR_SESSION"
+"$CR_BIN" --profile "$CR_PROFILE_NAME" review "$CR_PR" --session "$CR_SESSION"
 ```
 
 If a prior live review already approved the PR or left a marker that would
@@ -95,7 +96,7 @@ short-circuit the next dogfood pass, keep the same named session and add
 review loop:
 
 ```bash
-"$CR_BIN" review "$CR_PR" --session "$CR_SESSION" --rerun
+"$CR_BIN" --profile "$CR_PROFILE_NAME" review "$CR_PR" --session "$CR_SESSION" --rerun
 ```
 
 For issues that do not primarily touch review behavior, this is a dogfood

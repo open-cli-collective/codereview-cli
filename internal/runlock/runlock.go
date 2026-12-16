@@ -69,6 +69,30 @@ func acquire(path string, exclusive bool) (*Lock, error) {
 	return &Lock{file: file}, nil
 }
 
+// Current reports whether path still names the file this lock holds. A lock
+// taken on a file that another process unlinked or replaced afterwards no
+// longer excludes anyone who opens path, so a caller that removes lock files
+// re-checks with Current and retries on false.
+func (l *Lock) Current(path string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.released || l.file == nil {
+		return false
+	}
+	held, err := l.file.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(held, named)
+}
+
 // Release unlocks and closes the lock file. It is safe to call more than once.
 func (l *Lock) Release() error {
 	if l == nil {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -33,8 +34,6 @@ type Options struct {
 	catalogLoaded bool
 	catalogErr    error
 }
-
-const profileFlagName = "profile"
 
 // DefaultOptions returns root options wired to the process stdio streams.
 func DefaultOptions() *Options {
@@ -67,6 +66,9 @@ func NewCommandWithOptions(opts *Options) (*cobra.Command, *Options) {
 			return cmd.Help()
 		},
 	}
+	cmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		return requireProfile(cmd, args, opts)
+	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.SetIn(opts.Stdin)
 	cmd.SetOut(opts.Stdout)
@@ -75,7 +77,7 @@ func NewCommandWithOptions(opts *Options) (*cobra.Command, *Options) {
 		return exitcode.Usage(err)
 	})
 	cmd.Flags().BoolVar(&showVersion, "version", false, "Print the build version")
-	cmd.PersistentFlags().StringVar(&opts.Profile, profileFlagName, "", "Profile name")
+	cmd.PersistentFlags().StringVar(&opts.Profile, profile.FlagName, "", profile.FlagUsage())
 	cmd.PersistentFlags().StringVar(&opts.Backend, credstore.BackendFlagName, "", credstore.BackendFlagUsage())
 	cmd.PersistentFlags().BoolVar(&opts.Quiet, "quiet", opts.Quiet, "Suppress progress logs")
 	cmd.PersistentFlags().StringVar(&opts.CatalogPath, "catalog", opts.CatalogPath, "Use a local model catalog directory")
@@ -100,12 +102,6 @@ func (o *Options) CatalogSnapshot() (*modelcatalog.Catalog, error) {
 	return o.Catalog, o.catalogErr
 }
 
-// ProfileFlagChanged reports whether the inherited --profile flag was supplied.
-func ProfileFlagChanged(cmd *cobra.Command) bool {
-	flag := cmd.Flag(profileFlagName)
-	return flag != nil && flag.Changed
-}
-
 // AddJSONFlag adds the shared --json output flag to cmd.
 func AddJSONFlag(cmd *cobra.Command, target *bool) {
 	cmd.Flags().BoolVar(target, "json", false, "Emit JSON")
@@ -121,7 +117,11 @@ func NewProgressLogger(opts *Options) *progress.Logger {
 
 const rootLong = `cr is the Open CLI Collective code-review CLI.
 
-Use cr review --dry-run to plan pull-request review actions without posting.`
+Every command that touches an account or its credentials needs --profile <name>.
+There is no default profile; cr profiles list shows the configured ones.
+
+Use cr --profile <name> review --dry-run <PR> to plan pull-request review
+actions without posting.`
 
 func newVersionCommand(opts *Options) *cobra.Command {
 	return &cobra.Command{

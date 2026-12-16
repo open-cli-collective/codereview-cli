@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/open-cli-collective/cli-common/credstore"
@@ -593,7 +595,7 @@ func TestResolveProfile(t *testing.T) {
 	cfg := validFile().normalized()
 
 	_, _, err := ResolveProfile(cfg, "")
-	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "pass --profile or configure a repository route") {
+	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "pass --profile <name>") {
 		t.Fatalf("ResolveProfile empty error = %v, want actionable ErrProfileNotFound", err)
 	}
 
@@ -647,59 +649,43 @@ func TestRepositoryProfileRoutesRoundTripAndResolve(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		requested   string
-		explicit    bool
 		target      RepositoryTarget
 		wantProfile string
-		wantCredRef string
 	}{
 		{
 			name:        "repo-specific route",
 			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "baz"},
 			wantProfile: "work",
-			wantCredRef: "codereview/work",
 		},
 		{
 			name:        "target trims namespace and repo",
 			target:      RepositoryTarget{Host: "github.com", Namespace: " rianjs ", Repo: " baz "},
 			wantProfile: "work",
-			wantCredRef: "codereview/work",
 		},
 		{
 			name:        "namespace route fallback",
 			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "zeta"},
 			wantProfile: "home",
-			wantCredRef: "codereview/home",
-		},
-		{
-			name:        "explicit profile bypasses route",
-			requested:   "work",
-			explicit:    true,
-			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "zeta"},
-			wantProfile: "work",
-			wantCredRef: "codereview/work",
 		},
 		{
 			name:        "repo case-sensitive",
 			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "Baz"},
 			wantProfile: "home",
-			wantCredRef: "codereview/home",
 		},
 		{
 			name:        "repo case-sensitive falls back to namespace route",
 			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "Baz"},
 			wantProfile: "home",
-			wantCredRef: "codereview/home",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			name, profile, err := ResolveProfileForRepository(loaded, tt.requested, tt.explicit, tt.target)
+			name, _, err := MappedProfile(loaded, tt.target)
 			if err != nil {
-				t.Fatalf("ResolveProfileForRepository: %v", err)
+				t.Fatalf("MappedProfile: %v", err)
 			}
-			if name != tt.wantProfile || profile.Git.Credential.Name != tt.wantCredRef {
-				t.Fatalf("resolved (%q,%q), want (%q,%q)", name, profile.Git.Credential.Name, tt.wantProfile, tt.wantCredRef)
+			if name != tt.wantProfile {
+				t.Fatalf("mapped profile = %q, want %q", name, tt.wantProfile)
 			}
 		})
 	}
@@ -721,22 +707,22 @@ func TestRepositoryProfileRoutesRoundTripAndResolve(t *testing.T) {
 			},
 		},
 	}
-	name, profile, err := ResolveProfileForRepository(cfg, "", false, RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "baz"})
+	name, route, err := MappedProfile(cfg, RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "baz"})
 	if err != nil {
-		t.Fatalf("ResolveProfileForRepository inverse order: %v", err)
+		t.Fatalf("MappedProfile inverse order: %v", err)
 	}
-	if name != "work" || profile.Git.Credential.Name != "codereview/work" {
-		t.Fatalf("inverse-order resolved (%q,%q), want work route", name, profile.Git.Credential.Name)
-	}
-
-	_, _, err = ResolveProfileForRepository(loaded, "", false, RepositoryTarget{Host: "github.com", Namespace: "open-cli-collective", Repo: "codereview-cli"})
-	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no repository profile route matched github.com/open-cli-collective/codereview-cli") {
-		t.Fatalf("ResolveProfileForRepository unmatched error = %v, want actionable ErrProfileNotFound", err)
+	if name != "work" || !slices.Equal(route.Match.Repos, []string{"baz"}) {
+		t.Fatalf("inverse-order mapped (%q,%#v), want the work repository route", name, route)
 	}
 
-	_, _, err = ResolveProfileForRepository(loaded, "", false, RepositoryTarget{Host: "github.com", Namespace: "Rianjs", Repo: "baz"})
-	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no repository profile route matched github.com/Rianjs/baz") {
-		t.Fatalf("ResolveProfileForRepository case-sensitive unmatched error = %v, want actionable ErrProfileNotFound", err)
+	_, _, err = MappedProfile(loaded, RepositoryTarget{Host: "github.com", Namespace: "open-cli-collective", Repo: "codereview-cli"})
+	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no repository_profiles route matches github.com/open-cli-collective/codereview-cli") {
+		t.Fatalf("MappedProfile unmatched error = %v, want actionable ErrProfileNotFound", err)
+	}
+
+	_, _, err = MappedProfile(loaded, RepositoryTarget{Host: "github.com", Namespace: "Rianjs", Repo: "baz"})
+	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no repository_profiles route matches github.com/Rianjs/baz") {
+		t.Fatalf("MappedProfile case-sensitive unmatched error = %v, want actionable ErrProfileNotFound", err)
 	}
 }
 
@@ -779,100 +765,7 @@ func TestValidateAcceptsOverlappingRepositoryProfilesAcrossProfiles(t *testing.T
 	}
 }
 
-func TestResolveProfileForRepositoryWithSource(t *testing.T) {
-	cfg := validFile()
-	cfg.RepositoryProfiles = []RepositoryProfile{
-		{
-			Profile: "work",
-			Match: RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "rianjs",
-				Repos:     []string{"baz"},
-			},
-		},
-		{
-			Profile: "home",
-			Match: RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "rianjs",
-			},
-		},
-	}
-	tests := []struct {
-		name        string
-		requested   string
-		explicit    bool
-		target      RepositoryTarget
-		wantProfile string
-		wantSource  RepositoryProfileResolutionSource
-		wantRoute   *RepositoryProfile
-	}{
-		{
-			name:        "explicit profile source",
-			requested:   "work",
-			explicit:    true,
-			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "zeta"},
-			wantProfile: "work",
-			wantSource:  RepositoryProfileResolutionSourceExplicit,
-		},
-		{
-			name:        "repo route source",
-			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "baz"},
-			wantProfile: "work",
-			wantSource:  RepositoryProfileResolutionSourceRoute,
-			wantRoute: &RepositoryProfile{
-				Profile: "work",
-				Match: RepositoryProfileMatch{
-					Host:      "github.com",
-					Namespace: "rianjs",
-					Repos:     []string{"baz"},
-				},
-			},
-		},
-		{
-			name:        "namespace route source",
-			target:      RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "zeta"},
-			wantProfile: "home",
-			wantSource:  RepositoryProfileResolutionSourceRoute,
-			wantRoute: &RepositoryProfile{
-				Profile: "home",
-				Match: RepositoryProfileMatch{
-					Host:      "github.com",
-					Namespace: "rianjs",
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResolveProfileForRepositoryWithSource(cfg, tt.requested, tt.explicit, tt.target)
-			if err != nil {
-				t.Fatalf("ResolveProfileForRepositoryWithSource: %v", err)
-			}
-			if got.ProfileName != tt.wantProfile {
-				t.Fatalf("profile = %q, want %q", got.ProfileName, tt.wantProfile)
-			}
-			if got.Source != tt.wantSource {
-				t.Fatalf("source = %q, want %q", got.Source, tt.wantSource)
-			}
-			if !reflect.DeepEqual(got.MatchedRoute, tt.wantRoute) {
-				t.Fatalf("matched_route = %#v, want %#v", got.MatchedRoute, tt.wantRoute)
-			}
-		})
-	}
-
-	_, err := ResolveProfileForRepositoryWithSource(cfg, "", true, RepositoryTarget{Host: "github.com", Namespace: "rianjs", Repo: "baz"})
-	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no profile selected") {
-		t.Fatalf("ResolveProfileForRepositoryWithSource explicit empty error = %v, want actionable ErrProfileNotFound", err)
-	}
-
-	_, err = ResolveProfileForRepositoryWithSource(cfg, "", false, RepositoryTarget{Host: "github.com", Namespace: "open-cli-collective", Repo: "codereview-cli"})
-	if !errors.Is(err, ErrProfileNotFound) || !strings.Contains(err.Error(), "no repository profile route matched github.com/open-cli-collective/codereview-cli") {
-		t.Fatalf("ResolveProfileForRepositoryWithSource unmatched error = %v, want actionable ErrProfileNotFound", err)
-	}
-}
-
-func TestResolveProfileForRepositoryRejectsAmbiguousRoutes(t *testing.T) {
+func TestMappedProfileRejectsAmbiguousRoutes(t *testing.T) {
 	tests := []struct {
 		name   string
 		routes []RepositoryProfile
@@ -899,27 +792,23 @@ func TestResolveProfileForRepositoryRejectsAmbiguousRoutes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := validFile()
 			cfg.RepositoryProfiles = tt.routes
-			_, _, err := ResolveProfileForRepository(cfg, "", false, tt.target)
+			_, _, err := MappedProfile(cfg, tt.target)
 			if !errors.Is(err, ErrRepositoryProfileAmbiguous) {
-				t.Fatalf("ResolveProfileForRepository error = %v, want ErrRepositoryProfileAmbiguous", err)
+				t.Fatalf("MappedProfile error = %v, want ErrRepositoryProfileAmbiguous", err)
 			}
 			var ambiguity RepositoryProfileAmbiguityError
 			if !errors.As(err, &ambiguity) {
-				t.Fatalf("ResolveProfileForRepository error = %T, want RepositoryProfileAmbiguityError", err)
+				t.Fatalf("MappedProfile error = %T, want RepositoryProfileAmbiguityError", err)
 			}
 			if got, want := ambiguity.Profiles, []string{"home", "work"}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("ambiguity profiles = %#v, want %#v", got, want)
 			}
-			if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
+			if !strings.Contains(err.Error(), "github.com/rianjs/baz: home, work") {
 				t.Fatalf("ambiguity error = %q, want profile suggestions", err)
 			}
 
-			name, _, err := ResolveProfileForRepository(cfg, "work", true, tt.target)
-			if err != nil {
-				t.Fatalf("ResolveProfileForRepository explicit profile: %v", err)
-			}
-			if name != "work" {
-				t.Fatalf("explicit profile = %q, want work", name)
+			if got := MappedProfileNames(cfg.RepositoryProfiles, tt.target); !slices.Equal(got, []string{"home", "work"}) {
+				t.Fatalf("MappedProfileNames = %v, want home and work", got)
 			}
 		})
 	}
@@ -2551,4 +2440,74 @@ func writeFile(t *testing.T, path, body string) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
+}
+
+func TestLoadProfileIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if got, err := LoadProfileIndex(path); err != nil || len(got.Names) != 0 {
+		t.Fatalf("missing file = %v, %v; want no profiles", got, err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("")
+	if got, err := LoadProfileIndex(path); err != nil || len(got.Names) != 0 {
+		t.Fatalf("empty file = %v, %v; want no profiles", got, err)
+	}
+	write("unknown_key: true\nprofiles:\n  work: {git: 3}\n  home:\nrepository_profiles:\n- profile: work\n  match: {host: github.com, namespace: acme}\n")
+	got, err := LoadProfileIndex(path)
+	if err != nil || !slices.Equal(got.Names, []string{"home", "work"}) || len(got.Routes) != 1 {
+		t.Fatalf("index = %+v, %v; want home, work and one route", got, err)
+	}
+	write("profiles: [broken")
+	if _, err := LoadProfileIndex(path); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("broken YAML error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestNewFileRefusesAFileCreatedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	first, second := newTestFile(path), newTestFile(path)
+	if err := Save(path, first); err != nil {
+		t.Fatalf("first Save: %v", err)
+	}
+	if err := Save(path, second); !errors.Is(err, ErrChanged) {
+		t.Fatalf("second Save error = %v, want ErrChanged", err)
+	}
+}
+
+func TestEditKeepsConcurrentEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	const writers = 8
+	var wg sync.WaitGroup
+	errs := make([]error, writers)
+	for i := range writers {
+		wg.Go(func() {
+			errs[i] = Edit(path, nil, func(cfg *File) error {
+				if len(cfg.Profiles) == 0 {
+					*cfg = newTestFile(path)
+				}
+				cfg.Profiles[fmt.Sprintf("work-%d", i)] = validFile().Profiles["work"]
+				return nil
+			})
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	index, err := LoadProfileIndex(path)
+	if err != nil || len(index.Names) != writers+len(validFile().Profiles) {
+		t.Fatalf("profiles = %v, %v; want the first file's and %d more", index.Names, err, writers)
+	}
+}
+
+// newTestFile is validFile as a first config for path.
+func newTestFile(path string) File {
+	cfg, fresh := validFile(), NewFile(path)
+	cfg.sourcePath, cfg.sourceDigest = fresh.sourcePath, fresh.sourceDigest
+	return cfg
 }

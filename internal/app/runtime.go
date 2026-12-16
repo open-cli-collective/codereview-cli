@@ -266,12 +266,12 @@ func Open(ctx context.Context, req OpenRequest) (Runtime, error) {
 		identityShadowObserver = deps.NewIdentityShadowObserver(identityshadow.Options{
 			ConfigPath:          req.IdentityShadowConfigPath,
 			Warnings:            req.Warnings,
-			ResolveSystemOneKey: identityShadowSystemOneKeyResolver(req.Config, stores),
+			ResolveSystemOneKey: identityShadowSystemOneKeyResolver(req.Config, req.ProfileName, stores),
 		})
 	} else if req.JudgeConfigPath != "" {
 		identityShadowObserver = identityshadow.NewPriorJudgeObserver(identityshadow.JudgeOptions{
 			ConfigPath: req.JudgeConfigPath, Warnings: req.Warnings,
-			ResolveKey: identityJudgeKeyResolver(req.Config, stores),
+			ResolveKey: identityJudgeKeyResolver(req.Config, req.ProfileName, stores),
 		})
 	}
 	runner := buildReviewRunner(ledgerStore, repoProvider, postingProvider, adapter, profile, limiter, layout, req.Warnings, req.Progress, dispatcher, req, command, gitCommand, deps.ResolveRepoRoot, identityShadowObserver)
@@ -501,6 +501,7 @@ func buildReviewRunner(ledgerStore *ledger.Store, repoProvider gitprovider.GitPr
 			WriteRetry:   writeRetry,
 			Layout:       layout,
 			TaskProgress: taskProgress,
+			Warnings:     warnings,
 			NewActionID:  pipelineOpts.NewActionID,
 		},
 		hooks:          dispatcher,

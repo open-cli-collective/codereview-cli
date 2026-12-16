@@ -29,7 +29,7 @@ func TestSetCredentialStdinJSONWritesFileBackend(t *testing.T) {
 	cmd, out, _ := newTestCommand(path, strings.NewReader("distinctive-token\n"))
 
 	err := root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work",
 		"--key", credentials.GitTokenKey,
@@ -71,7 +71,7 @@ func TestSetCredentialAcceptsIdentityProviderKeysForStandaloneRefs(t *testing.T)
 			name := "codereview/identity-" + strings.TrimSuffix(test.key, "_api_key")
 			cmd, out, _ := newTestCommand(path, strings.NewReader(test.value))
 			if err := root.Execute(cmd, []string{
-				"set-credential", "--store", testFileCredentialStoreID, "--name", name,
+				"--profile", "work", "set-credential", "--store", testFileCredentialStoreID, "--name", name,
 				"--key", test.key, "--stdin", "--json",
 			}); err != nil {
 				t.Fatalf("Execute: %v", err)
@@ -103,7 +103,7 @@ func TestSetCredentialUsesExplicitConfiguredStore(t *testing.T) {
 	cmd, out, _ := newTestCommand(path, strings.NewReader("distinctive-token\n"))
 
 	err := root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work",
 		"--key", credentials.GitTokenKey,
@@ -152,10 +152,10 @@ func TestSetCredentialRejectsDisallowedKeysBeforeIngress(t *testing.T) {
 		"git_oauth_refresh_token",
 	} {
 		t.Run(key, func(t *testing.T) {
-			cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), failReader{})
+			cmd, _, _ := newTestCommand(configuredPath(t), failReader{})
 
 			err := root.Execute(cmd, []string{
-				"set-credential",
+				"--profile", "work", "set-credential",
 				"--store", config.LocalOSCredentialStoreID,
 				"--name", "codereview/work",
 				"--key", key,
@@ -183,7 +183,7 @@ func TestSetCredentialUsesConfigCredentialMatrix(t *testing.T) {
 
 	cmd, _, _ := newTestCommand(path, failReader{})
 	err := root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work-llm",
 		"--key", credentials.OpenAIAPIKeyKey,
@@ -199,7 +199,7 @@ func TestSetCredentialUsesConfigCredentialMatrix(t *testing.T) {
 
 	cmd, _, _ = newTestCommand(path, strings.NewReader("openai-token"))
 	err = root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/ad-hoc-openai",
 		"--key", credentials.OpenAIAPIKeyKey,
@@ -212,7 +212,7 @@ func TestSetCredentialUsesConfigCredentialMatrix(t *testing.T) {
 
 	cmd, _, _ = newTestCommand(path, strings.NewReader("anthropic-token"))
 	err = root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work-llm",
 		"--key", credentials.AnthropicAPIKeyKey,
@@ -248,7 +248,7 @@ func TestSetCredentialUsesGitHubAppCredentialMatrix(t *testing.T) {
 
 	cmd, _, _ := newTestCommand(path, failReader{})
 	err := root.Execute(cmd, []string{
-		"set-credential",
+		"--profile", "work", "set-credential",
 		"--store", testFileCredentialStoreID,
 		"--name", "codereview/work-reviewer",
 		"--key", credentials.GitTokenKey,
@@ -269,7 +269,7 @@ func TestSetCredentialUsesGitHubAppCredentialMatrix(t *testing.T) {
 	} {
 		cmd, _, _ = newTestCommand(path, strings.NewReader(write.value))
 		err = root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", testFileCredentialStoreID,
 			"--name", "codereview/work-reviewer",
 			"--key", write.key,
@@ -316,7 +316,7 @@ profiles:
 		{
 			name: "stdin",
 			args: []string{
-				"set-credential",
+				"--profile", "future", "set-credential",
 				"--store", config.LocalOSCredentialStoreID,
 				"--name", "codereview/future",
 				"--key", credentials.GitTokenKey,
@@ -328,7 +328,7 @@ profiles:
 		{
 			name: "from-env",
 			args: []string{
-				"set-credential",
+				"--profile", "future", "set-credential",
 				"--store", config.LocalOSCredentialStoreID,
 				"--name", "codereview/future",
 				"--key", credentials.GitTokenKey,
@@ -364,17 +364,17 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 		}{
 			{
 				name: "store",
-				args: []string{"set-credential", "--name", "codereview/work", "--key", credentials.GitTokenKey, "--stdin"},
+				args: []string{"--profile", "work", "set-credential", "--name", "codereview/work", "--key", credentials.GitTokenKey, "--stdin"},
 				want: "--store is required",
 			},
 			{
 				name: "name",
-				args: []string{"set-credential", "--store", config.LocalOSCredentialStoreID, "--key", credentials.GitTokenKey, "--stdin"},
+				args: []string{"--profile", "work", "set-credential", "--store", config.LocalOSCredentialStoreID, "--key", credentials.GitTokenKey, "--stdin"},
 				want: "--name is required",
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), failReader{})
+				cmd, _, _ := newTestCommand(configuredPath(t), failReader{})
 				err := root.Execute(cmd, tt.args)
 				if got := exitcode.FromError(err); got != exitcode.UsageError {
 					t.Fatalf("exit code = %d, want %d; err=%v", got, exitcode.UsageError, err)
@@ -390,9 +390,9 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 	})
 
 	t.Run("unknown store", func(t *testing.T) {
-		cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), failReader{})
+		cmd, _, _ := newTestCommand(configuredPath(t), failReader{})
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", "missing-store",
 			"--name", "codereview/work",
 			"--key", credentials.GitTokenKey,
@@ -410,10 +410,10 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 	})
 
 	t.Run("backend flag conflicts with credential store", func(t *testing.T) {
-		cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), strings.NewReader("token"))
+		cmd, _, _ := newTestCommand(configuredPath(t), strings.NewReader("token"))
 		err := root.Execute(cmd, []string{
 			"--backend", "bogus",
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", config.LocalOSCredentialStoreID,
 			"--name", "codereview/work",
 			"--key", credentials.GitTokenKey,
@@ -425,9 +425,9 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 	})
 
 	t.Run("disallowed key", func(t *testing.T) {
-		cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), strings.NewReader("token"))
+		cmd, _, _ := newTestCommand(configuredPath(t), strings.NewReader("token"))
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", config.LocalOSCredentialStoreID,
 			"--name", "codereview/work",
 			"--key", "bad_key",
@@ -439,9 +439,9 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 	})
 
 	t.Run("json error envelope", func(t *testing.T) {
-		cmd, out, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), strings.NewReader("token"))
+		cmd, out, _ := newTestCommand(configuredPath(t), strings.NewReader("token"))
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", config.LocalOSCredentialStoreID,
 			"--name", "codereview/work",
 			"--key", "bad_key",
@@ -461,9 +461,9 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 	})
 
 	t.Run("wrong service ref", func(t *testing.T) {
-		cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), strings.NewReader("token"))
+		cmd, _, _ := newTestCommand(configuredPath(t), strings.NewReader("token"))
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", config.LocalOSCredentialStoreID,
 			"--name", "other/work",
 			"--key", credentials.GitTokenKey,
@@ -481,7 +481,7 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 		saveCredentialTestConfig(t, path, testFileCredentialStoreConfig("work"))
 		cmd, _, _ := newTestCommand(path, strings.NewReader("token"))
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", testFileCredentialStoreID,
 			"--name", "codereview/work",
 			"--key", credentials.GitTokenKey,
@@ -499,7 +499,7 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 		saveCredentialTestConfig(t, path, testFileCredentialStoreConfig("work"))
 		cmd, _, _ := newTestCommand(path, strings.NewReader("second"))
 		err := root.Execute(cmd, []string{
-			"set-credential",
+			"--profile", "work", "set-credential",
 			"--store", testFileCredentialStoreID,
 			"--name", "codereview/work",
 			"--key", credentials.GitTokenKey,
@@ -510,6 +510,14 @@ func TestSetCredentialExitCodeClasses(t *testing.T) {
 		}
 		assertStored(t, "work", credentials.GitTokenKey, "first")
 	})
+}
+
+// configuredPath saves a config with a work profile and returns its path.
+func configuredPath(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yml")
+	saveCredentialTestConfig(t, path, testFileCredentialStoreConfig("work"))
+	return path
 }
 
 func newTestCommand(path string, stdin io.Reader) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {

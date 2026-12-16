@@ -77,7 +77,7 @@ func TestAgentsListWithPRLoadsRepoBaseAndTrustNote(t *testing.T) {
 	cfg := testConfig(profileDir)
 	cmd, out := newTestCommand(t, cfg, providerFactory(fake))
 
-	if err := root.Execute(cmd, []string{"agents", "list", prURL(ref), "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "agents", "list", prURL(ref), "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var got view.AgentsList
@@ -98,77 +98,6 @@ func TestAgentsListWithPRLoadsRepoBaseAndTrustNote(t *testing.T) {
 	}
 	if !strings.Contains(got.TrustNote, "PR-head .codereview/agents changes do not affect") {
 		t.Fatalf("trust_note = %q, want PR-head note", got.TrustNote)
-	}
-}
-
-func TestAgentsListWithPRUsesRepositoryProfileRoute(t *testing.T) {
-	fake, ref := fakeProviderWithRepoAgent(t, "repo", "reviewer", "repo desc")
-	cfg := testConfig("")
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{{
-		Profile: "work",
-		Match: config.RepositoryProfileMatch{
-			Host:      ref.Host,
-			Namespace: ref.Owner,
-			Repos:     []string{ref.Repo},
-		},
-	}}
-	cmd, out := newTestCommand(t, cfg, func(_ *cobra.Command, _ *root.Options, _ config.File, profile config.Profile) (gitprovider.GitProvider, func(), error) {
-		if profile.Git.Credential.Name != "codereview/work" {
-			t.Fatalf("provider profile credential ref = %q, want work route", profile.Git.Credential.Name)
-		}
-		return fake, nil, nil
-	})
-
-	if err := root.Execute(cmd, []string{"agents", "list", prURL(ref), "--json"}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	var got view.AgentsList
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("Unmarshal: %v\n%s", err, out.String())
-	}
-	if got.Repo == nil || got.Repo.Provenance == "" {
-		t.Fatalf("repo = %#v, want repository source", got.Repo)
-	}
-}
-
-func TestAgentsListWithPRRejectsAmbiguousRepositoryProfileRoute(t *testing.T) {
-	fake, ref := fakeProviderWithRepoAgent(t, "repo", "reviewer", "repo desc")
-	cfg := testConfig("")
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{
-		{
-			Profile: "work",
-			Match: config.RepositoryProfileMatch{
-				Host:      ref.Host,
-				Namespace: ref.Owner,
-				Repos:     []string{ref.Repo},
-			},
-		},
-		{
-			Profile: "home",
-			Match: config.RepositoryProfileMatch{
-				Host:      ref.Host,
-				Namespace: ref.Owner,
-				Repos:     []string{ref.Repo},
-			},
-		},
-	}
-	cmd, _ := newTestCommand(t, cfg, func(_ *cobra.Command, _ *root.Options, _ config.File, _ config.Profile) (gitprovider.GitProvider, func(), error) {
-		t.Fatal("provider factory should not be called for ambiguous repository routes")
-		return fake, nil, nil
-	})
-
-	err := root.Execute(cmd, []string{"agents", "list", prURL(ref), "--json"})
-	if !errors.Is(err, config.ErrRepositoryProfileAmbiguous) {
-		t.Fatalf("Execute error = %v, want ErrRepositoryProfileAmbiguous", err)
-	}
-	if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
-		t.Fatalf("error = %v, want profile suggestions", err)
 	}
 }
 
@@ -219,7 +148,7 @@ func TestAgentsShowWithPRUsesRepositoryProfileRoute(t *testing.T) {
 		return fake, nil, nil
 	})
 
-	if err := root.Execute(cmd, []string{"agents", "show", "repo:reviewer", prURL(ref), "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "work", "agents", "show", "repo:reviewer", prURL(ref), "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var got view.AgentsShow
@@ -251,7 +180,7 @@ func TestAgentsListExplicitEmptyProfileFailsBeforeRepositoryRoute(t *testing.T) 
 	})
 
 	err := root.Execute(cmd, []string{"--profile", "", "agents", "list", prURL(ref), "--json"})
-	if err == nil || !strings.Contains(err.Error(), "no profile selected") {
+	if err == nil || !strings.Contains(err.Error(), "there is no default profile") {
 		t.Fatalf("Execute error = %v, want empty profile failure", err)
 	}
 }
@@ -308,7 +237,7 @@ func TestAgentsListWithPRRejectsUnsafeProfileSource(t *testing.T) {
 			cfg := testConfig(tt.source(t))
 			cmd, _ := newTestCommand(t, cfg, providerFactory(fake))
 
-			err := root.Execute(cmd, []string{"agents", "list", prURL(ref)})
+			err := root.Execute(cmd, []string{"--profile", "home", "agents", "list", prURL(ref)})
 			if !errors.Is(err, agents.ErrUnsafeSource) || !strings.Contains(err.Error(), tt.wantDetail) {
 				t.Fatalf("Execute error = %v, want ErrUnsafeSource with %q", err, tt.wantDetail)
 			}
@@ -324,7 +253,7 @@ func TestAgentsListWithPRAllowsSiblingGitCatalog(t *testing.T) {
 	cfg := testConfig(siblingGitCatalogSource(t))
 	cmd, out := newTestCommand(t, cfg, providerFactory(fake))
 
-	if err := root.Execute(cmd, []string{"agents", "list", prURL(ref), "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "agents", "list", prURL(ref), "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var got view.AgentsList
@@ -341,7 +270,7 @@ func TestAgentsShowWithPRRejectsUnsafeProfileSource(t *testing.T) {
 	cfg := testConfig(tempAgentSource(t))
 	cmd, _ := newTestCommand(t, cfg, providerFactory(fake))
 
-	err := root.Execute(cmd, []string{"agents", "show", "repo:reviewer", prURL(ref)})
+	err := root.Execute(cmd, []string{"--profile", "home", "agents", "show", "repo:reviewer", prURL(ref)})
 	if !errors.Is(err, agents.ErrUnsafeSource) || !strings.Contains(err.Error(), "OS temp") {
 		t.Fatalf("Execute error = %v, want ErrUnsafeSource with temp detail", err)
 	}
@@ -378,7 +307,7 @@ func TestAgentsShowJSONWithPR(t *testing.T) {
 	cfg := testConfig("")
 	cmd, out := newTestCommand(t, cfg, providerFactory(fake))
 
-	if err := root.Execute(cmd, []string{"agents", "show", "repo:reviewer", prURL(ref), "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "agents", "show", "repo:reviewer", prURL(ref), "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var got view.AgentsShow
@@ -400,7 +329,7 @@ func TestAgentsListRejectsInvalidPRArg(t *testing.T) {
 	cfg := testConfig("")
 	cmd, _ := newTestCommand(t, cfg, providerFactory(&gitprovider.Fake{}))
 
-	err := root.Execute(cmd, []string{"agents", "list", "not-a-url"})
+	err := root.Execute(cmd, []string{"--profile", "home", "agents", "list", "not-a-url"})
 	if err == nil {
 		t.Fatal("Execute error = nil, want usage error")
 	}
@@ -409,7 +338,7 @@ func TestAgentsListRejectsInvalidPRArg(t *testing.T) {
 	}
 
 	cmd, _ = newTestCommand(t, cfg, providerFactory(&gitprovider.Fake{}))
-	err = root.Execute(cmd, []string{"agents", "list", "http://github.com/open-cli-collective/codereview-cli/pull/28"})
+	err = root.Execute(cmd, []string{"--profile", "home", "agents", "list", "http://github.com/open-cli-collective/codereview-cli/pull/28"})
 	if err == nil {
 		t.Fatal("Execute http URL error = nil, want usage error")
 	}

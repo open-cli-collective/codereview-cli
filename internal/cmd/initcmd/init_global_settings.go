@@ -40,19 +40,21 @@ func (p bubbleTeaInitRetentionPrompter) EditRetention(prompt initRetentionPrompt
 }
 
 func initRetentionEditor(retention config.RetentionConfig) initLinearEditor {
-	maxAgeDays := fmt.Sprintf("%d", retention.MaxAgeDaysValue())
-	if retention.MaxAgeDays == nil {
-		maxAgeDays = fmt.Sprintf("%d", config.DefaultRetentionConfig().MaxAgeDaysValue())
+	maxAge := fmt.Sprintf("%d", retention.MaxAgeDaysValue())
+	if strings.TrimSpace(retention.MaxAge) != "" {
+		maxAge = strings.TrimSpace(retention.MaxAge)
+	} else if retention.MaxAgeDays == nil {
+		maxAge = fmt.Sprintf("%d", config.DefaultRetentionConfig().MaxAgeDaysValue())
 	}
 	var document initLinearDocument
 	document.addSection("Global settings", "Configure behavior that applies across review profiles.")
 	document.addSection("Run data", "Run data is cr's local record of review runs and related artifacts/logs. Retention controls how long old posted-review run data is kept locally.")
 	document.addEditableInput(
 		initRetentionFieldMaxAge,
-		"Maximum run-data age in days",
-		"How long cr keeps local run metadata and artifacts from posted reviews. Use 0 to keep posted-review run data indefinitely. Leave blank to reset to 90 days.",
-		maxAgeDays,
-		validateInteractiveRetentionMaxAgeDaysField,
+		"Maximum run-data age",
+		"How long cr keeps local run metadata, artifacts and repository clones from posted reviews: whole days (90) or a duration (8h, 7d). Use 0 to keep posted-review run data indefinitely. Leave blank to reset to 90 days.",
+		maxAge,
+		validateInteractiveRetentionMaxAgeField,
 	)
 	document.addEditableSelect(initRetentionFieldAction, "Global settings action", "", []huh.Option[string]{
 		huh.NewOption("Stage global settings", initDetailActionEdit),
@@ -87,10 +89,11 @@ func initRetentionFromDocument(retention config.RetentionConfig, document initLi
 		next.MaxAgeDays = &defaultDays
 		return next, nil
 	}
-	days, err := parseInteractiveRetentionMaxAgeDays(value)
+	days, maxAge, err := parseInteractiveRetentionMaxAge(value)
 	if err != nil {
 		return config.RetentionConfig{}, err
 	}
-	next.MaxAgeDays = &days
+	next.MaxAgeDays = days
+	next.MaxAge = maxAge
 	return next, nil
 }

@@ -66,6 +66,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			args: func(h *auditHarness) []string {
 				return []string{
 					"--backend", string(credstore.BackendFile),
+					"--profile", "default",
 					"init",
 					"--non-interactive",
 					"--git-token-from-env", "CR_NOLEAK_GIT",
@@ -83,7 +84,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential text",
 			prepare: saveConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT", "--overwrite"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT", "--overwrite"}
 			},
 			env: secretEnv,
 		},
@@ -91,7 +92,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential json",
 			prepare: saveConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-reviewer", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_REVIEWER", "--overwrite", "--json"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-reviewer", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_REVIEWER", "--overwrite", "--json"}
 			},
 			env: secretEnv,
 		},
@@ -99,7 +100,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set github app private key json",
 			prepare: saveGitHubAppReviewerConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppPrivateKeyKey, "--from-env", "CR_NOLEAK_APP_PRIVATE_KEY", "--overwrite", "--json"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppPrivateKeyKey, "--from-env", "CR_NOLEAK_APP_PRIVATE_KEY", "--overwrite", "--json"}
 			},
 			env: secretEnv,
 		},
@@ -107,7 +108,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set github app installation id text",
 			prepare: saveGitHubAppReviewerConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppInstallationIDKey, "--from-env", "CR_NOLEAK_APP_INSTALLATION_ID", "--overwrite"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppInstallationIDKey, "--from-env", "CR_NOLEAK_APP_INSTALLATION_ID", "--overwrite"}
 			},
 			env:     secretEnv,
 			wantErr: true,
@@ -116,7 +117,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential duplicate failure",
 			prepare: seedConfiguredCredentials,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT"}
 			},
 			env:     secretEnv,
 			wantErr: true,
@@ -191,7 +192,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "agents list pr json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"agents", "list", "--json", h.prURL}
+				return []string{"--profile", "default", "agents", "list", "--json", h.prURL}
 			},
 		},
 		{
@@ -209,42 +210,42 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "review dry-run text",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--dry-run", h.prURL}
+				return []string{"--profile", "default", "review", "--dry-run", h.prURL}
 			},
 		},
 		{
 			name:    "review dry-run json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--dry-run", "--json", h.prURL}
+				return []string{"--profile", "default", "review", "--dry-run", "--json", h.prURL}
 			},
 		},
 		{
 			name:    "review live text",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{
 			name:    "review live json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--json", h.prURL}
+				return []string{"--profile", "default", "review", "--json", h.prURL}
 			},
 		},
 		{
 			name:    "review github app reviewer live",
 			prepare: seedGitHubAppReviewerCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{
 			name:    "review github app git live",
 			prepare: seedGitHubAppGitLookupCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{

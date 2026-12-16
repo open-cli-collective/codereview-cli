@@ -99,7 +99,7 @@ instead of editing Git credentials inline.
 
 Interactive `cr init` discovers available secrets backends by default so it can
 offer local 1Password account/vault choices and passive backend availability
-checks. Use `cr init --secret-backend-discovery=safe` to skip active inventory
+checks. Use `cr --profile <name> init --secret-backend-discovery=safe` to skip active inventory
 probes, or `--secret-backend-discovery=off` to skip backend discovery entirely.
 The `CR_SECRET_BACKEND_DISCOVERY` environment variable accepts the same
 `full`, `safe`, and `off` values when the flag is not supplied.
@@ -119,6 +119,43 @@ retention conventions, see [docs/review-guidance.md](docs/review-guidance.md).
 For first runs, reruns, fresh sessions, thread checkpoints, and interrupted-run
 recovery, see [docs/review-lifecycle.md](docs/review-lifecycle.md).
 
+## Profiles
+
+A profile names the accounts and settings one command runs with: repository
+access, reviewer identity, and LLM runtime. Every command that uses an account
+or its credentials needs `--profile <name>`. There is no default or current
+profile: no environment variable, config setting, or repository mapping picks
+one, even when only one profile is configured. Without the flag the command
+exits 2 before it opens a credential store and lists the configured profiles.
+
+```bash
+cr profiles add work            # or: cr --profile work init
+cr profiles list
+cr --profile work config show
+cr --profile work review --dry-run https://github.com/OWNER/REPO/pull/123
+```
+
+These commands use no account and take no profile: `--help`, `--version`,
+`version`, `profiles`, `data`, `sessions`, `catalog`,
+`config path`, `config route list`, `config resolve-profile`,
+`config retention`, `config credential-store`, and `benchmark validate`,
+`doctor`, `compare`, and `replay`.
+
+Upgrading from a version that chose a profile for you:
+
+- Add `--profile <name>` to every script, hook, and job that calls `cr`. The
+  config file and the stored credentials stay as they are.
+- If `repository_profiles` used to choose, `cr config resolve-profile <PR URL>`
+  prints the profile mapped to a pull request, to pass explicitly.
+- `cr init` without `--profile` used to write a profile named `default`. It is
+  an ordinary profile now: `--profile default`, or rename it with
+  `cr profiles rename default <name>`.
+- Profile names are 1-64 ASCII letters, digits, `-`, or `_`. Rename any other
+  name with `cr profiles rename <old> <new>`; renaming keeps the credentials
+  and the local review state.
+- `cr --profile <name> me --all` refreshes the identities of that profile, not
+  of every profile. Run it once per profile.
+
 ## Authentication And Setup
 
 `cr` supports GitHub (personal access token or GitHub App) and GitLab
@@ -128,7 +165,7 @@ key for Git-host PATs is `git_token`.
 Quick setup with adapter-managed LLM credentials:
 
 ```bash
-cr init --non-interactive \
+cr --profile work init --non-interactive \
   --git-token-from-env GITHUB_TOKEN
 ```
 
@@ -161,7 +198,7 @@ OAuth refresh updates to its original store. Resource discovery remains
 disabled, and only reviewers load the CR-owned read-only tool extension.
 
 ```bash
-cr init --non-interactive \
+cr --profile work init --non-interactive \
   --llm-provider pi \
   --llm-auth subscription \
   --llm-adapter pi_rpc \
@@ -174,7 +211,7 @@ running `cr review`. This path is supported for review, but remains
 best-effort/beta until Codex exposes an explicit all-tools-disabled flag.
 
 ```bash
-cr init --non-interactive \
+cr --profile work init --non-interactive \
   --llm-provider openai \
   --llm-auth subscription \
   --llm-adapter codex_cli \
@@ -184,14 +221,14 @@ cr init --non-interactive \
 Setup with a direct LLM API key:
 
 ```bash
-cr init --non-interactive \
+cr --profile work init --non-interactive \
   --llm-auth api_key \
   --llm-adapter anthropic_api \
   --llm-api-key-from-env ANTHROPIC_API_KEY \
   --git-token-from-env GITHUB_TOKEN
 ```
 
-Setup a named profile:
+Setup with an agent source:
 
 ```bash
 cr --profile work init --non-interactive \
@@ -199,13 +236,9 @@ cr --profile work init --non-interactive \
   --agent-source ~/.config/codereview/agents
 ```
 
-Repo-aware profile routing can select a profile from the PR repository when
-`--profile` is omitted. Use this when org, personal, or repo-specific reviewer
-credentials should differ without changing commands:
-
-For scripted installs, use `cr init --non-interactive` for the core profile and
-then layer narrow config mutations with the dedicated config commands. A typical
-sequence looks like:
+For scripted installs, use `cr --profile <name> init --non-interactive` for the
+core profile and then layer narrow config mutations with the dedicated config
+commands. A typical sequence looks like:
 
 ```bash
 cr --profile work init --non-interactive \
@@ -224,7 +257,7 @@ cr --profile work config route set \
 cr --profile work config agent-source add ~/.config/codereview/agents
 cr --profile work config llm models set medium claude-sonnet-4-6
 cr config retention set --max-age-days 30 --enforcement manual_only
-printf '%s' "$GITHUB_TOKEN" | cr set-credential \
+printf '%s' "$GITHUB_TOKEN" | cr --profile work set-credential \
   --store local-os \
   --name codereview/work \
   --key git_token \
@@ -232,12 +265,16 @@ printf '%s' "$GITHUB_TOKEN" | cr set-credential \
   --overwrite
 ```
 
-Use `cr config route` for repository routing, `cr config agent-source` for
+Use `cr config route` to record which profile a repository belongs to,
+`cr config agent-source` for
 trusted source paths, `cr config llm models` for `llm.model_map`, and
 `cr config retention` for durable run-data policy. Use interactive `cr init` to
 configure additional credential stores. Use `--disable-reviewer` to remove
 separate reviewer credentials, `--llm-reviewer-model-tier` or
 `--clear-llm-reviewer-model-tier` for the durable reviewer baseline.
+
+`repository_profiles` records which profiles belong to a repository. It never
+chooses the profile a command runs as:
 
 ```yaml
 repository_profiles:
@@ -268,14 +305,19 @@ profiles:
 
 Route matching is deterministic: `host + namespace + repo` routes beat
 `host + namespace` routes, omitted `repos` means all repos in that namespace,
-and no match fails with an actionable error asking for `--profile` or a route.
-The same route may be listed for multiple profiles; if an omitted `--profile`
-matches more than one profile at the winning specificity, `cr` fails fast and
-lists the valid `--profile` choices instead of selecting a hidden default.
-Host matching is case-insensitive after normalization, while namespace and repo
-matching are case-sensitive after trimming whitespace. An explicit `--profile`
-bypasses repository routing. Route targets still use the profile's configured
-auth mode. Passing `--profile ""` is invalid.
+and the same route may be listed for multiple profiles. Host matching is
+case-insensitive after normalization, while namespace and repo matching are
+case-sensitive after trimming whitespace.
+
+`cr` uses the mapping in three places:
+
+- `cr config resolve-profile <PR URL>` prints the mapped profile, or fails when
+  none or more than one matches.
+- A PR command without `--profile` fails, and the error names the mapped
+  profile.
+- A PR command whose `--profile` is not a mapped one runs as `--profile` and
+  prints a note on stderr. `--quiet` hides the note.
+
 For GitHub App reviewer entities, the review profile chooses whether `cr review`
 discovers the installation from each PR owner/repo or uses one pinned
 installation ID stored in profile config. Discovery is the normal choice for
@@ -285,9 +327,9 @@ when every route for that profile uses the same installation.
 Add or replace one credential later:
 
 ```bash
-printf '%s' "$GITHUB_TOKEN" | cr set-credential \
+printf '%s' "$GITHUB_TOKEN" | cr --profile work set-credential \
   --store local-os \
-  --name codereview/default \
+  --name codereview/work \
   --key git_token \
   --stdin \
   --overwrite
@@ -319,13 +361,13 @@ profiles:
 ```
 
 ```bash
-printf '%s' "$GITLAB_TOKEN" | cr set-credential \
+printf '%s' "$GITLAB_TOKEN" | cr --profile gitlab-work set-credential \
   --store local-os \
   --name codereview/gitlab-work \
   --key git_token \
   --stdin
 
-cr review https://gitlab.example.com/group/subgroup/project/-/merge_requests/42
+cr --profile gitlab-work review https://gitlab.example.com/group/subgroup/project/-/merge_requests/42
 ```
 
 `git.provider` defaults to `github` when omitted, so existing configs are
@@ -341,7 +383,7 @@ unaffected. GitLab specifics worth knowing:
   equivalent.
 - The `cr init` wizard does not offer GitLab yet — add the profile to
   `config.yml` directly (validated on load) and store the token with
-  `cr set-credential`.
+  `cr --profile <name> set-credential`.
 - Reading merge-request diffs requires GitLab 15.7 or newer for the raw diff
   endpoint; older instances fall back to per-file diff reconstruction.
 
@@ -529,9 +571,9 @@ allowed with provenance warnings. Symlinked sources are accepted, and `cr`
 records the canonical path plus fingerprints of the resolved files.
 
 When deploying a profile without the interactive wizard, run
-`cr init --non-interactive` first to write the core non-secret profile shape,
-then use `set-credential` only for secrets that you are intentionally staging
-outside init. Example:
+`cr --profile <name> init --non-interactive` first to write the core non-secret
+profile shape, then use `set-credential` only for secrets that you are
+intentionally staging outside init. Example:
 
 GitHub App reviewer credentials store the App ID and private key only. The
 review profile stores installation routing: `discover_from_repository` for PR
@@ -550,21 +592,21 @@ cr --profile work init --non-interactive \
   --llm-adapter anthropic_api \
   --llm-credential-ref codereview/work-llm
 
-printf '%s' "$USER_GITHUB_TOKEN" | cr set-credential \
+printf '%s' "$USER_GITHUB_TOKEN" | cr --profile work set-credential \
   --store local-os \
   --name codereview/work \
   --key git_token \
   --stdin \
   --overwrite
 
-printf '%s' "$GITHUB_APP_PRIVATE_KEY" | cr set-credential \
+printf '%s' "$GITHUB_APP_PRIVATE_KEY" | cr --profile work set-credential \
   --store local-os \
   --name codereview/work-reviewer-app \
   --key github_app_private_key \
   --stdin \
   --overwrite
 
-printf '%s' "$ANTHROPIC_API_KEY" | cr set-credential \
+printf '%s' "$ANTHROPIC_API_KEY" | cr --profile work set-credential \
   --store local-os \
   --name codereview/work-llm \
   --key anthropic_api_key \
@@ -588,8 +630,8 @@ cr config retention set --max-age-days 30 --enforcement manual_only
 Then verify the deployed profile:
 
 ```bash
-cr config show --json
-cr me --all --json
+cr --profile work config show --json
+cr --profile work me --all --json
 ```
 
 Use `set-credential` only for deferred or multi-key credential bundles that are
@@ -601,18 +643,19 @@ credential backend.
 
 ## Configuration
 
-Run `cr config show` to inspect the active profile and credential status.
+Run `cr --profile <name> config show` to inspect a profile and its credential
+status.
 
 ```yaml
 profiles:
-  default:
+  work:
     fast: false
     git:
       host: github.com
       auth_mode: pat
       credential:
         store: local-os
-        name: codereview/default
+        name: codereview/work
     llm:
       provider: anthropic
       auth: subscription
@@ -639,7 +682,7 @@ at exit, with each invocation bounded by its timeout.
 
 ```yaml
 profiles:
-  default:
+  work:
     hooks:
       - event: reviewer.completed
         argv: ["/usr/local/bin/review-notify", "--reviewer-done"]
@@ -691,7 +734,9 @@ Supported values:
 | `llm.reviewer_model_tier` | `small`, `medium`, `large` |
 | `review_policy.major_event` | `comment`, `request_changes`. Sets the review event when the highest severity is major. Blocking findings always request changes, a major finding never approves, and the rollup model's proposed event cannot override either rule. Under `request_changes`, the rollup model may soften a major-only review to a comment. |
 | `review_policy.resolve_threads` | `auto`, `never` |
-| `data.retention.enforcement` | `at_write` applies review-time pruning before each `cr review`; `manual_only` disables review-time pruning and leaves `cr data prune` as the explicit maintenance path. Review-time pruning runs only when no other cr instance is mid-run (it requires the data-root active-runs lock exclusively) and is skipped, not queued, on contention. |
+| `data.retention.max_age` | How long local run data is kept, as a duration: `8h`, `90m`, `7d`. At least `1h`; `0` keeps live runs forever. Use it or `max_age_days`, not both. The window covers live runs, dry runs (whose default is 7 days, shortened to a shorter window), and repository clones under the data root's `ws/` that sit idle past it. |
+| `data.retention.max_age_days` | The same window in whole days. Defaults to 90 when neither key is set; `0` keeps live runs forever. |
+| `data.retention.enforcement` | `at_write` applies the window at the start of each `cr review`; `manual_only` disables that and leaves `cr data prune` as the explicit maintenance path. Pruning runs while other reviews are running: it skips each run that is in progress (its run lock is held, or it has no outcome and wrote artifacts in the last hour, or the last 24 hours for a run started by a cr version without run locks) and removes the rest. Two prunes never run at once; a review whose start-of-run prune finds another one running skips its own. |
 | `data.keep_workbench` | `true` retains the run workbench (`workbench/` and its checkout under the data root's `ws/`) after a successful run. Failed and errored runs always retain it. |
 
 `subscription` LLM auth means the adapter owns its own credentials, such as a
@@ -700,7 +745,7 @@ and stores a provider-specific API key in the selected credential store.
 
 Reviewer agents use provider-neutral `model_tier` values as minimum floors. At
 runtime, `cr` combines the profile's `llm.reviewer_model_tier` baseline with
-the agent floor and resolves the higher tier through the active profile's
+the agent floor and resolves the higher tier through the selected profile's
 `llm.model_map` plus provider+adapter built-ins. User `llm.model_map` entries
 override built-ins, and model IDs are opaque strings so future provider models
 can be configured without a CLI update.
@@ -754,7 +799,7 @@ llm_runtimes:
     max_effort:
       large: medium
 profiles:
-  default:
+  work:
     llm_runtime: review
 ```
 
@@ -878,7 +923,7 @@ LLM API credentials. Re-provision API-key LLM refs with `anthropic_api_key` or
 Check your draft PR before requesting review:
 
 ```bash
-cr preflight https://github.com/OWNER/REPO/pull/123
+cr --profile work preflight https://github.com/OWNER/REPO/pull/123
 ```
 
 Inspect the local findings and run the relevant tests before requesting formal
@@ -888,16 +933,16 @@ check for findings that may repeat a thread opened by the selected review identi
 Preview a review action plan without posting:
 
 ```bash
-cr review --dry-run https://github.com/OWNER/REPO/pull/123
+cr --profile work review --dry-run https://github.com/OWNER/REPO/pull/123
 ```
 
 Run a live review:
 
 ```bash
-cr review https://github.com/OWNER/REPO/pull/123
+cr --profile work review https://github.com/OWNER/REPO/pull/123
 ```
 
-The PR URL and selected profile are the repository inputs. `cr review` may be
+The PR URL and `--profile` are the repository inputs. `cr review` may be
 run outside a Git checkout or from an unrelated repository; it fetches the
 PR's exact base and head commits into the run-owned workbench using the
 profile's repository credential.
@@ -905,7 +950,7 @@ profile's repository credential.
 Run a live review and fail the command when a major or blocking finding exists:
 
 ```bash
-cr review --fail-on major https://github.com/OWNER/REPO/pull/123
+cr --profile work review --fail-on major https://github.com/OWNER/REPO/pull/123
 ```
 
 Force a fresh local live review instead of using existing approval, override,
@@ -913,20 +958,20 @@ resume, or marker gates while continuing the PR's orchestrator and reviewer
 sessions:
 
 ```bash
-cr review --rerun https://github.com/OWNER/REPO/pull/123
+cr --profile work review --rerun https://github.com/OWNER/REPO/pull/123
 ```
 
 Start both a fresh local review and fresh orchestrator and reviewer
 conversations, including reviewer reselection:
 
 ```bash
-cr review --rerun --fresh-session https://github.com/OWNER/REPO/pull/123
+cr --profile work review --rerun --fresh-session https://github.com/OWNER/REPO/pull/123
 ```
 
 Retry missing or failed required posts without rerunning the LLM review:
 
 ```bash
-cr review --retry-posts https://github.com/OWNER/REPO/pull/123
+cr --profile work review --retry-posts https://github.com/OWNER/REPO/pull/123
 ```
 
 Approve after a prior agentic pass when the PR author explicitly asks to skip a
@@ -935,7 +980,7 @@ low-value rerun:
 ```bash
 # Comment on the PR after the latest codereview marker, for example:
 # "These findings are low-value; please approve the pull request."
-cr review https://github.com/OWNER/REPO/pull/123
+cr --profile work review https://github.com/OWNER/REPO/pull/123
 ```
 
 By default, dry-run and live reviews of the same PR, profile, and posting
@@ -944,15 +989,15 @@ across pushes. Override only the orchestrator scope with a named session for a
 series of related live reviews:
 
 ```bash
-cr review --session release-train https://github.com/OWNER/REPO/pull/123
+cr --profile work review --session release-train https://github.com/OWNER/REPO/pull/123
 cr sessions show release-train
 ```
 
 Inspect trusted agents for a PR:
 
 ```bash
-cr agents list https://github.com/OWNER/REPO/pull/123
-cr agents show harness:reviewer https://github.com/OWNER/REPO/pull/123
+cr --profile work agents list https://github.com/OWNER/REPO/pull/123
+cr --profile work agents show harness:reviewer https://github.com/OWNER/REPO/pull/123
 ```
 
 Inspect and clean local data:
@@ -961,18 +1006,29 @@ Inspect and clean local data:
 cr data show
 cr data prune --dry-run
 cr data prune --keep-last 10
+cr data prune --pr https://github.com/OWNER/REPO/pull/123
 cr data purge --dry-run
+cr config retention set --max-age 8h
 ```
+
+`cr data prune` with no selector applies `data.retention`; `--older-than` and
+`--keep-last` replace the window for that run. Once a pull request has merged
+or closed, `cr data prune --pr <PR URL>` removes all of its review data at
+once instead of waiting for the window. Every prune skips runs in
+progress and also removes ledger rows whose artifact directory is gone,
+artifact directories no row references, and repository clones under `ws/`
+that no running review holds once their run is gone or they have sat idle
+past the window. `cr data purge` still refuses while any review is running.
 
 Validate and run a benchmark suite:
 
 ```bash
 cr benchmark validate .codereview/benchmarks/reviewer.yml
 cr benchmark doctor .codereview/benchmarks/reviewer.yml --json
-cr benchmark select .codereview/benchmarks/reviewer.yml \
+cr --profile work benchmark select .codereview/benchmarks/reviewer.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr
-cr benchmark run .codereview/benchmarks/reviewer.yml \
+cr --profile work benchmark run .codereview/benchmarks/reviewer.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr
 ```
@@ -986,7 +1042,7 @@ All commands accept the global flags:
 
 | Flag | Semantics |
 |------|-----------|
-| `--profile <name>` | Select a configured profile and bypass repo-aware routing. When omitted, PR-aware commands use `repository_profiles`; commands that cannot resolve a route require `--profile`. During `init`, an omitted profile starts with the suggested name `default`. |
+| `--profile <name>` | The profile to act as. Required by every command that uses an account or credential; see [Profiles](#profiles). Commands that use none ignore it, except `config resolve-profile`, which refuses it. |
 | `--backend <name>` | Compatibility/runtime backend selector. It cannot override an explicit credential store destination. |
 | `--quiet` | Suppress structured progress logs on stderr. Command stdout and stderr error reporting stay unchanged. |
 
@@ -1016,14 +1072,57 @@ cr version
 
 Prints the build version as `cr <version-info>`. It takes no arguments.
 
+### `cr profiles`
+
+```text
+cr profiles list [--json]
+cr profiles add <name>
+cr profiles rename <old> <new>
+cr profiles remove <name> [--force]
+```
+
+Manages the configured profiles. These commands take the profile as an argument
+instead of `--profile`.
+
+`list` prints the profile names. `add` writes a profile with the `init`
+defaults and prints the `set-credential` command that gives it a token; use
+`cr --profile <name> init` to choose the settings.
+
+`rename` renames the profile, its `repository_profiles` routes, and the local
+review state recorded under it: runs, reviewer cohorts, and named sessions. A
+review that was partly posted under the old name continues under the new one.
+The credentials keep their names, so nothing is entered again. A rename is
+refused while a `review`, `preflight`, `respond`, or `benchmark run --in-process`
+under the old or the new name is running. One of these started during a rename
+may fail; run it again with the new name, after changing it in a benchmark suite
+that names the old one. If a rename is interrupted, run the same command again
+to finish it. If it cannot save the config, the review state goes back to what it
+was.
+
+`remove` deletes the profile, its routes, and the stored credentials nothing else
+in the config uses. It names each credential it keeps. It asks for confirmation
+unless `--force` is given. If a credential cannot be deleted, the profile stays
+configured.
+
+Two store ids can lead to one storage: two `keychain` stores, `local-os` and a
+store with the same OS backend, or two 1Password stores on one vault. `cr`
+compares the storage and the credential name, not the store ids. When the config
+does not say whether two 1Password stores share a vault, because one has no
+`vault_id`, `cr` assumes they do: `remove` and `config clear` keep the credential,
+and `set-credential` and `init` refuse to write it.
+
 ### `cr init`
 
 ```text
-cr init [flags]
+cr --profile <name> init [flags]
 ```
 
-Creates or updates non-secret config. If the selected profile already exists,
-pass `--replace-profile` to replace the profile config.
+Creates or updates the profile named by `--profile`, which does not have to
+exist yet. If it exists, pass `--replace-profile` to replace the profile config.
+A credential name that `init` derives from the profile name is refused when
+another profile uses that credential, as after `cr profiles rename`. Name a
+different one with `--git-credential-ref`, `--reviewer-credential-ref`, or
+`--llm-credential-ref`, or type one in the interactive editor.
 
 Without `--non-interactive`, `cr init` opens an interactive workspace builder.
 The main menu stages changes in reusable areas before a final commit:
@@ -1080,10 +1179,15 @@ ingress flag. `--allow-self-review` is intentionally runtime-only on
 ### `cr set-credential`
 
 ```text
-cr set-credential --store <id> --name <credential-name> --key <key> (--stdin | --from-env <env>) [flags]
+cr --profile <name> set-credential --store <id> --name <credential-name> --key <key> (--stdin | --from-env <env>) [flags]
 ```
 
-Writes one secret value to the selected credential store. Globally allowed keys are
+Writes one secret value to the selected credential store. The profile must be
+configured first, with `cr init` or `cr profiles add`. A credential that only
+other profiles declare is refused; one that no profile declares, such as a
+judge or identity-benchmark credential, is accepted. A credential that the
+config also reaches through another store id is refused; see
+[`cr profiles`](#cr-profiles). Globally allowed keys are
 `git_token`, `github_app_private_key`, `anthropic_api_key`, `openai_api_key`,
 `system_one_api_key`, and `cloudflare_api_key`. When
 `config.yml` declares the target credential location, `set-credential` narrows
@@ -1099,7 +1203,7 @@ Flags:
 | Flag | Semantics |
 |------|-----------|
 | `--store <id>` | Required credential store id, such as `local-os` or a configured store. |
-| `--name <credential-name>` | Required credential name, such as `codereview/default`. |
+| `--name <credential-name>` | Required credential name, such as `codereview/work`. |
 | `--key <key>` | Required key name. Git credentials accept the keys described in the credential key matrix; LLM API-key credentials accept `anthropic_api_key` or `openai_api_key`. |
 | `--stdin` | Read the secret from stdin. |
 | `--from-env <env>` | Read the secret from an environment variable. |
@@ -1111,10 +1215,10 @@ Exactly one of `--stdin` or `--from-env` is required.
 ### `cr config show`
 
 ```text
-cr config show [--json]
+cr --profile <name> config show [--json]
 ```
 
-Shows the resolved active profile, selected credential backend and source,
+Shows the profile named by `--profile`, selected credential backend and source,
 credential locations, non-secret profile config, review policy, and data
 retention. For each declared credential location, it reports whether expected
 keys are present and labels optional keys as optional.
@@ -1129,16 +1233,18 @@ definition contents.
 ```text
 cr config route list [--json]
 cr --profile <profile> config route set --host <host> --namespace <namespace> [--repo <repo> ...]
-cr config route unset --host <host> --namespace <namespace> [--repo <repo> ...]
 cr --profile <profile> config route unset --host <host> --namespace <namespace> [--repo <repo> ...]
+cr config resolve-profile <PR> [--json]
 ```
 
-Inspects and updates `repository_profiles` routing rules. `set` applies to the
-active profile and preserves matching routes for other profiles, allowing shared
-routes. `unset` removes matching routes for all profiles unless `--profile` is
-supplied, in which case it removes only that profile's matching route. Omit
-`--repo` to make the route namespace-wide, or repeat `--repo` for repo-specific
-routes.
+Inspects and updates `repository_profiles`, the record of which profile a
+repository belongs to. It does not select the profile for a command. `set` and
+`unset` change only the routes of the profile named by `--profile` and preserve
+matching routes of other profiles, so a route can be shared. Omit `--repo` to
+make the route namespace-wide, or repeat `--repo` for repo-specific routes.
+
+`resolve-profile` prints the profile mapped to a pull request, to pass to the
+next command with `--profile`. It refuses `--profile`.
 
 Use this command for scripted route parity instead of trying to encode routing
 inside `cr init --non-interactive`.
@@ -1146,14 +1252,14 @@ inside `cr init --non-interactive`.
 ### `cr config agent-source`
 
 ```text
-cr config agent-source list [--json]
-cr config agent-source add <path>
-cr config agent-source remove <path>
+cr --profile <name> config agent-source list [--json]
+cr --profile <name> config agent-source add <path>
+cr --profile <name> config agent-source remove <path>
 ```
 
-Inspects and updates the active profile's `agent_sources`. `add` normalizes the
+Inspects and updates the selected profile's `agent_sources`. `add` normalizes the
 path, skips duplicates, and preserves unrelated sources. `remove` removes only
-matching normalized paths from the active profile.
+matching normalized paths from the selected profile.
 
 Before each `cr review`, cr checks whether every profile agent source is
 current. For a source in a Git checkout whose branch tracks an upstream, cr
@@ -1169,54 +1275,63 @@ cr cannot check it. The check never fails a review.
 
 ```text
 cr config retention get [--json]
-cr config retention set [--max-age-days <days>] [--enforcement <policy>]
+cr config retention set [--max-age <duration> | --max-age-days <days>] [--enforcement <policy>]
 cr config retention reset
 ```
 
-Inspects and updates global `data.retention`. `set` accepts a non-negative
-`--max-age-days` value where `0` means keep forever, and an `--enforcement`
-value of `at_write` or `manual_only`. `reset` restores the default `90` day
+Inspects and updates global `data.retention`. `set` accepts `--max-age` as a
+duration (`8h`, `90m`, `1h30m`, `7d`; at least `1h`) or a non-negative
+`--max-age-days`; in both, `0` means keep forever. The two flags are mutually
+exclusive, and each removes the key the other one writes. `--enforcement`
+takes `at_write` or `manual_only`. `reset` restores the default `90` day
 `at_write` policy.
+
+`get --json` always reports `max_age`, the effective window in `max_age`
+syntax (`"8h"`, `"90d"`, or `"0"` for keep forever). It reports
+`max_age_days` only when the window is a whole number of days. The text output
+prints `Max age days: <n>` for a whole number of days and `Max age: <duration>`
+otherwise.
 
 ### `cr config llm models`
 
 ```text
-cr config llm models list [--json]
-cr config llm models resolve <tier> [--json]
-cr config llm models set <tier> <model>
-cr config llm models unset <tier>
-cr config llm models reset [--provider <provider>]
+cr --profile <name> config llm models list [--json]
+cr --profile <name> config llm models resolve <tier> [--json]
+cr --profile <name> config llm models set <tier> <model>
+cr --profile <name> config llm models unset <tier>
+cr --profile <name> config llm models reset [--provider <provider>]
 ```
 
-Inspects and updates the active profile's `llm.model_map`. `list` shows the
+Inspects and updates the selected profile's `llm.model_map`. `list` shows the
 effective `small`/`medium`/`large` map, including whether each value came from
 profile config, built-in defaults, or is unset. `resolve` prints the concrete
-provider model ID for one tier under the active profile.
+provider model ID for one tier under the selected profile.
 
-`set`, `unset`, and `reset` mutate only the active profile. `reset` clears the
+`set`, `unset`, and `reset` mutate only the selected profile. `reset` clears the
 configured map so built-ins apply again; `--provider` is a safety guard and
-must match the active profile provider.
+must match the selected profile provider.
 
 ### `cr config clear`
 
 ```text
-cr config clear [--all] [--dry-run] [--json]
+cr --profile <name> config clear [--all] [--dry-run] [--json]
 ```
 
-Deletes stored credentials declared by the active profile.
+Deletes the stored credentials only the selected profile uses, each from its own
+store. A credential that another profile or an unselected definition may also use
+stays, and the result lists it under `kept`.
 
 Flags:
 
 | Flag | Semantics |
 |------|-----------|
-| `--all` | Also remove the active profile from `config.yml` and clear the disposable cache root. Inactive profiles and durable data are not touched. |
+| `--all` | Also remove the selected profile from `config.yml` and clear the disposable cache root. Other profiles and durable data are not touched. |
 | `--dry-run` | Report the credential locations, config profile reset, and cache cleanup that would happen without deleting credentials, config, cache, or data. |
 | `--json` | Emit a JSON result. |
 
 Without `--all`, this removes secret keyring entries only and leaves
-`config.yml` intact. With `--all`, `--profile <name>` selects the profile to
-reset; without a selected profile, the command fails. If the last profile is
-reset, `config.yml` is removed.
+`config.yml` intact. If `--all` resets the last profile, `config.yml` is
+removed.
 
 `config clear` never touches durable review data. Use `cr data purge` for the
 data pillar.
@@ -1229,14 +1344,13 @@ render their JSON or text result on stdout before returning the final error.
 ### `cr me`
 
 ```text
-cr me [--all] [--json]
+cr --profile <name> me [--all] [--json]
 ```
 
 Resolves the active git-host identity using configured posting credentials and
-caches the identity in config. With `--all`, refreshes every configured profile
-and verifies both user Git and reviewer identity credentials when a profile
-declares both. `--json` emits structured output. `--all` cannot be combined
-with `--profile`.
+caches the identity in config. With `--all`, refreshes and verifies both the
+user Git and the reviewer identity of the profile when it declares both.
+`--json` emits structured output.
 
 ### `cr invites list`
 
@@ -1291,7 +1405,7 @@ a `summary` count per status. Each skipped or failed result carries a stable
 ### `cr agents list`
 
 ```text
-cr agents list [PR] [--agents-dir <path> ...] [--json]
+cr --profile <name> agents list [PR] [--agents-dir <path> ...] [--json]
 ```
 
 Lists trusted review agents. If a PR URL is supplied, repo-local agents are
@@ -1314,7 +1428,7 @@ Flags:
 ### `cr agents show`
 
 ```text
-cr agents show <name> [PR] [--agents-dir <path> ...] [--json]
+cr --profile <name> agents show <name> [PR] [--agents-dir <path> ...] [--json]
 ```
 
 Shows one agent, including category metadata, `model_tier` or `model_id`,
@@ -1325,11 +1439,11 @@ provenance, and trust note when repo-local agents are considered.
 ### `cr review`
 
 ```text
-cr review <PR> [flags]
+cr --profile <name> review <PR> [flags]
 ```
 
 Runs the automated review pipeline for a GitHub pull request URL or a GitLab
-merge request URL. The PR host must match the active profile's `git.host`, and
+merge request URL. The PR host must match the selected profile's `git.host`, and
 the URL's provider family must match the profile's `git.provider`.
 
 Modes:
@@ -1368,6 +1482,12 @@ Review selection and execution flags:
 Review progress on stderr reports the merged reviewer catalog, final selected
 IDs and reasoning, and each reviewer assignment with winning provenance and
 file scope. `--quiet` suppresses these records.
+
+An app that runs `cr` can show a review as it goes. Set `STATUS_FEED_DIR` to a
+directory that exists, and `cr review` and `cr preflight` write a
+[status feed](https://github.com/piekstra/status-feed) there: the pull request,
+each reviewer as it works and ends, the share finished, and the exit code and
+outcome. It changes nothing cr prints, and `--quiet` does not turn it off.
 
 Policy and output flags:
 
@@ -1509,11 +1629,11 @@ and post counts. JSON output includes `run`, `status`, `decision`, `message`,
 ### `cr preflight`
 
 ```sh
-cr preflight <PR> [--judge-config judge.yml | --no-judge] [--json]
+cr --profile work preflight <PR> [--judge-config judge.yml | --no-judge] [--json]
 ```
 
 Preflight checks the current GitHub pull request or GitLab merge request,
-including drafts. It uses repository profile routing, the configured reviewers,
+including drafts. It uses the profile named by `--profile`, its configured reviewers,
 and current PR discussion. The check can run on your own PR with your own
 reviewer credentials. Each invocation starts fresh conversations, skips lifecycle
 hooks, and records a private dry-run report with the findings, reviewer coverage,
@@ -1532,11 +1652,11 @@ cr --profile work config preflight judge unset
 ```
 
 Setting a judge stores an absolute path under `profiles.<profile>.preflight.judge_config`.
-Future preflights routed to that profile can send eligible finding and thread
+Future preflights with that profile can send eligible finding and thread
 text to the provider in that file. The judge considers earlier CR finding threads
 opened by the selected profile's review identity. For example, a profile using
 your personal identity cannot match threads opened by a separate review bot. Use a file you control and a provider
-appropriate for every repository routed to the profile. Older binaries may drop
+appropriate for every repository reviewed with the profile. Older binaries may drop
 the setting when they rewrite the profile.
 
 `--judge-config <path>` selects a different YAML for one preflight, including
@@ -1553,8 +1673,8 @@ completes, inspect `suggestions.json` alongside the findings before acting.
 ### `cr judge prior-threads`
 
 ```sh
-cr review https://github.com/OWNER/REPO/pull/NUMBER --judge-config judge.yml
-cr judge prior-threads path/to/input.json --config judge.yml --results-dir path/to/new-attempt
+cr --profile work review https://github.com/OWNER/REPO/pull/NUMBER --judge-config judge.yml
+cr --profile work judge prior-threads path/to/input.json --config judge.yml --results-dir path/to/new-attempt
 ```
 
 The judge suggests which earlier thread may describe the same defect as a current finding. Review-time judging runs after the normal review and dispatch of the `run.completed` hook. It uses the prior threads already eligible for the native planner under the review's posting identity. The planner, verdict, posts, and stdout follow the normal review path. The same option works with a fresh dry run. Recovery, skipped, and failed reviews skip the judge.
@@ -1622,11 +1742,14 @@ directories, and warnings.
 ### `cr benchmark run`
 
 ```text
-cr benchmark run <suite.yml> [--candidate <id> ...] [--case <id> ...] [--results-dir <path>] [--cr-bin <path>] [--json]
+cr --profile <name> benchmark run <suite.yml> [--candidate <id> ...] [--case <id> ...] [--results-dir <path>] [--cr-bin <path>] [--json]
 ```
 
-Runs the selected candidate x case matrix by invoking `cr review --dry-run
---json` for each run. It always uses dry-run review mode, captures stdout and
+Runs the selected candidate x case matrix by invoking `cr --profile
+<candidate.profile> review --dry-run --json` for each run. `--profile` names the
+account the benchmark uses. Candidates may name other profiles, but each may
+declare only credentials that profile also declares; otherwise the command
+exits 2 before anything runs. It always uses dry-run review mode, captures stdout and
 stderr separately, records each child exit code, and writes generated artifacts
 under `.cr-bench/results/<suite-id>/<timestamp>/` unless `--results-dir` is set.
 
@@ -1654,11 +1777,12 @@ pollute captured benchmark stderr artifacts.
 ### `cr benchmark select`
 
 ```text
-cr benchmark select <suite.yml> [--candidate <id> ...] [--case <id> ...] [--results-dir <path>] [--json]
+cr --profile <name> benchmark select <suite.yml> [--candidate <id> ...] [--case <id> ...] [--results-dir <path>] [--json]
 ```
 
 Runs the selected candidate x case matrix through the extracted in-process
-selection phase only. It reuses the same profile, provider, adapter, and agent
+selection phase only. `--profile` limits candidates as it does for
+`benchmark run`. It reuses the same profile, provider, adapter, and agent
 catalog loading semantics as `cr review`, but stops after selector execution.
 It does not spawn a child `cr review`, does not run reviewer agents, and does
 not run synthesis.
@@ -1716,10 +1840,10 @@ uncertainty rules.
 ### `cr benchmark run` for report identity
 
 ```text
-cr benchmark run <identity.yml> (--provider NAME --model ID | --candidate ID) --max-calls N --results-dir DIR
+cr --profile <name> benchmark run <identity.yml> (--provider NAME --model ID | --candidate ID) --max-calls N --results-dir DIR
 ```
 
-Runs one complete offline report-identity fixture through one explicitly configured provider and model, and may incur provider charges. System One and OpenAI Decisions suites name an HTTPS endpoint; Cloudflare Clef names an account ID and uses the fixed account/model route. Every provider includes a non-secret `credential` map with its selected store ID and `codereview/<profile>` credential name. The key name is fixed by provider kind; `api_key_env` is rejected, there is no runtime environment-variable override, and no key value belongs in the suite. System One also names its authentication scheme, while OpenAI Decisions and Clef use fixed Bearer authentication and reject configurable auth schemes and service tiers. Set up each credential with the existing `cr set-credential` command; for example, `cr set-credential --store local-os --name codereview/identity-baseten --key system_one_api_key --stdin`. There is no implicit provider, model or price. Direct mode requires both `--provider` and `--model`; a candidate supplies both. `--max-calls` must cover every expected pair.
+Runs one complete offline report-identity fixture through one explicitly configured provider and model, and may incur provider charges. System One and OpenAI Decisions suites name an HTTPS endpoint; Cloudflare Clef names an account ID and uses the fixed account/model route. Every provider includes a non-secret `credential` map with its selected store ID and `codereview/<profile>` credential name. The key name is fixed by provider kind; `api_key_env` is rejected, there is no runtime environment-variable override, and no key value belongs in the suite. System One also names its authentication scheme, while OpenAI Decisions and Clef use fixed Bearer authentication and reject configurable auth schemes and service tiers. Set up each credential with the existing `cr set-credential` command; for example, `cr --profile work set-credential --store local-os --name codereview/identity-baseten --key system_one_api_key --stdin`. There is no implicit provider, model or price. Direct mode requires both `--provider` and `--model`; a candidate supplies both. `--max-calls` must cover every expected pair.
 
 The runner preflights every pair, creates private artifacts in a new directory, retains all originals and stops on the first failed request. Empty pair sets make no calls and open no credential store. OpenAI Decisions cost remains unknown unless both cache counts are known zero, while base token totals remain available independently. Cloudflare Clef requires `--allow-unverified-context` and marks every configuration and attempt `unverified` because its response does not attest that it consumed the complete input. The provider-neutral report projection and replay are shared by the selected adapter; live review behavior is unaffected. See [BENCHMARKING.md](BENCHMARKING.md) for the strict suite schema, flags, artifacts, accounting rules and links to the [Decisions API reference](https://developers.openai.com/api/reference/resources/decisions/methods/create), [Decisions guide](https://developers.openai.com/api/docs/guides/decisions), [Cloudflare Clef model reference](https://developers.cloudflare.com/workers-ai/models/clef/) and [Cloudflare REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/).
 
@@ -1764,38 +1888,55 @@ cr data show [--json]
 
 Shows local durable data usage: data root, ledger path, runs root, run counts,
 live/dry-run counts, outcome counts in JSON, oldest/newest run timestamps,
-artifact bytes, and orphan artifact counts/bytes.
+artifact bytes, the count and bytes of repository clones under `ws/`
+(`workspace_count`, `workspace_bytes`; included in artifact bytes), and orphan
+counts/bytes. Orphans are data no run owns any more: artifact directories no
+ledger row references, and clones whose run directory is gone or that never
+recorded an owner. They are counted with the grace `cr data prune` uses under
+the configured `data.retention` window. Runs past the window, and clones idle
+past it, are not orphans; `cr data prune --dry-run` lists everything a prune
+would remove.
 
 ### `cr data prune`
 
 ```text
-cr data prune [--older-than <duration> | --keep-last <n>] [--dry-run] [--json]
+cr data prune [--older-than <duration> | --keep-last <n> | --pr <PR URL>] [--dry-run] [--json]
 ```
 
-Prunes selected ledger runs and their artifacts, then removes orphan artifact
-directories. The default with no selector applies built-in manual retention:
-live runs older than 90 days and dry-run runs older than 7 days. This manual
-default is independent from `data.retention.*` review-time pruning config.
+Prunes selected ledger runs and their artifacts, then removes ledger rows whose
+artifact directory is gone, orphan artifact directories, and repository clones
+under the data root's `ws/`. With no selector it applies the configured
+`data.retention` window (`max_age` or `max_age_days`; 90 days when neither is
+set) to live runs, and the same window or 7 days, whichever is shorter, to
+dry-run runs.
 
 Flags:
 
 | Flag | Semantics |
 |------|-----------|
-| `--older-than <duration>` | Prune runs older than the given positive duration. Mutually exclusive with `--keep-last`. |
-| `--keep-last <n>` | Keep the newest non-negative `n` runs per post mode and prune the rest. Mutually exclusive with `--older-than`. |
-| `--dry-run` | Report selected runs and orphans without deleting. |
-| `--json` | Emit JSON including selected/deleted runs, orphan removals, and warnings. |
+| `--older-than <duration>` | Prune runs older than the given positive duration, which replaces the configured window. Mutually exclusive with `--keep-last`. |
+| `--keep-last <n>` | Keep the newest non-negative `n` runs per post mode and prune the rest. Clones still follow the configured window. Mutually exclusive with `--older-than`. |
+| `--pr <PR URL>` | Prune every run of one pull or merge request, whatever its age: for use once it has merged or closed. Its clones go with its runs, and once no run of it remains, its ledger row and reviewer cohorts too. A run of it still in progress is skipped and left to the configured window. Reads no remote state. Mutually exclusive with `--older-than` and `--keep-last`. |
+| `--dry-run` | Report what would be removed without deleting. Creates no lock files. |
+| `--json` | Emit JSON with `selected_runs`, `deleted_runs`, `skipped_runs` (chosen but in progress), `missing_artifact_runs` (rows whose artifact directory is gone), `orphans_removed` (artifact directories and clones), `pr_state_removed` (`--pr` removed the PR's ledger row and reviewer cohorts; never set by a dry run), and `warnings`. |
+
+Prune runs while other reviews are running and skips each run in progress: a
+run whose activity lock or (for a live run) resume-key lock another process
+holds, or a run with no outcome whose artifacts changed in the last hour (in
+the last 24 hours for a run that never took its activity lock, as runs from cr
+versions before it never did). Before deleting a run it holds that run's locks, so nothing can resume the run
+while its data goes. Only one prune runs at a time; a second `cr data prune`
+waits up to 2 minutes for the first.
 
 Prune deletes the ledger row first, then removes artifact directories best
 effort. Unsafe artifact paths and remove failures are reported as warnings after
-the ledger row is deleted. Orphan directories modified within the last 24 hours
-are exempt from the sweep: an unreferenced directory can belong to a run that is
-still being set up.
-
-A live (non-dry-run) prune refuses while any review or respond run on the
-machine holds the data-root active-runs lock, exiting with "another cr instance
-appears to be running; wait for it to finish and retry". `--dry-run` never takes
-the lock.
+the ledger row is deleted. A ledger row older than an hour whose artifact
+directory is gone is removed. Orphan directories modified within the last 24
+hours, or within the window when it is shorter (never less than an hour), are
+exempt from the sweep: an unreferenced directory can belong to a run that is
+still being set up. A clone under `ws/` is removed once its run directory is
+gone, or once it has sat idle past its run's window, but never while its run is
+in progress.
 
 When progress logging is enabled, `data prune` emits stderr brackets for layout
 resolution, optional legacy migration, ledger open, run selection, delete
@@ -1810,9 +1951,9 @@ cr data purge --dry-run [--json]
 
 Purges the whole local data root. `--yes` is required unless `--dry-run` is set.
 Purge does not open the ledger database, so it can remove a corrupt local data
-root. `--json` emits the data root, dry-run status, and removed status. Like a
-live prune, purge refuses while any review or respond run on the machine holds
-the data-root active-runs lock.
+root. `--json` emits the data root, dry-run status, and removed status. Unlike
+`cr data prune`, which runs beside active reviews, purge refuses while any
+review or respond run on the machine holds the data-root active-runs lock.
 
 `data purge` emits progress on stderr for layout resolution and the purge
 action itself.
@@ -1836,7 +1977,8 @@ the `cr` binary and includes:
 - `ledger.db`: runs, sessions, findings, planned actions, and named sessions;
 - `runs/...`: per-run artifacts such as `diff.patch`, `findings.json`,
   `rollup.md`, diff slices, and agent JSONL logs;
-- `locks/...`: live-review advisory locks.
+- `locks/...`: advisory locks for running reviews and responses, and per-profile
+  locks that keep a profile rename and those commands apart.
 
 The HTTP cache is under the OS cache directory for the `cr` binary.
 
@@ -1876,22 +2018,23 @@ the stored provider session.
 ### Retention
 
 `cr review` applies retention before fetching the PR or allocating the next run
-when `data.retention.enforcement` is `at_write`. `data.retention.max_age_days`
-controls live-run retention and defaults to 90 days. A value of `0` keeps live
-runs forever. Dry-run runs remain throwaway data and use a fixed 7-day
-review-time retention cap.
+when `data.retention.enforcement` is `at_write`, without waiting for other
+reviews: runs in progress are skipped. The window is `data.retention.max_age`,
+a duration such as `8h` or `7d` (at least `1h`), or `data.retention.max_age_days`
+in whole days; set one or the other. It defaults to 90 days, and `0` keeps live
+runs forever. Dry-run runs remain throwaway data: they are kept for the window
+or 7 days, whichever is shorter.
 
 Set `data.retention.enforcement: manual_only` to disable review-time pruning for
 both live and dry-run invocations. The explicit `cr data prune --dry-run`
 command remains the safe preview path for manual maintenance, and no-selector
-`cr data prune` uses its built-in live 90-day and dry-run 7-day windows
-independent from profile config.
+`cr data prune` applies the same configured window.
 
 Successful runs delete their run checkout (`workbench/`, plus the git checkout
 kept under the data root's `ws/` directory) once the run reaches a successful
 terminal state. Git checkouts live in `ws/` rather than inside the run directory
-so their `.git` paths fit Git for Windows' 220-character limit; `cr data prune`
-also removes any checkout whose run is gone. Failed and errored runs retain it for inspection, and
+so their `.git` paths fit Git for Windows' 220-character limit; retention also
+removes any checkout whose run is gone or that has sat idle past the window. Failed and errored runs retain it for inspection, and
 `data.keep_workbench: true` retains it for successful runs too. `cr review
 --keep-workbench` overrides the config for one invocation; an explicit
 `--keep-workbench=false` forces deletion even when `data.keep_workbench: true`.

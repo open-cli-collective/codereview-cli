@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -232,12 +233,12 @@ func TestUnknownCommandPreflightUsesCobraFind(t *testing.T) {
 
 func TestExecuteLeavesGenericCommandErrorsAsFailure(t *testing.T) {
 	cmd, _ := NewCommandWithOptions(nil)
-	cmd.AddCommand(&cobra.Command{
+	cmd.AddCommand(profilecmd.NoProfile(&cobra.Command{
 		Use: "boom",
 		RunE: func(*cobra.Command, []string) error {
 			return errors.New("handler failed")
 		},
-	})
+	}))
 
 	err := Execute(cmd, []string{"boom"})
 	if err == nil {

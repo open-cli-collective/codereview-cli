@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
+
 	"github.com/open-cli-collective/codereview-cli/internal/app"
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -117,13 +119,14 @@ func TestBenchmarkDiscussionIsolationCompatibility(t *testing.T) {
 }
 
 func TestRunCountsUnverifiedIsolationAsFailureAndPreservesProvenance(t *testing.T) {
+	statedirtest.Hermetic(t)
 	cmd, out := newTestCommand(t)
 	suitePath := writeBenchmarkSuite(t, validBenchmarkSuite(t))
 	withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(context.Context, string, []string) reviewCommandResult {
 		return reviewCommandResult{Stdout: []byte(`{"run":{"run_id":"old"}}`), ExitCode: exitcode.Success}
 	})
 	resultsDir := filepath.Join(t.TempDir(), "results")
-	if err := root.Execute(cmd, []string{"benchmark", "run", suitePath, "--case", "case_two", "--candidate", "first", "--in-process", "--results-dir", resultsDir, "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "benchmark", "run", suitePath, "--case", "case_two", "--candidate", "first", "--in-process", "--results-dir", resultsDir, "--json"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	var summary benchmarkSuiteSummary

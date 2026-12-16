@@ -183,7 +183,7 @@ func initLLMRuntimeLinearEditor(ctx initPromptContext, seed initDraft, availabil
 			case initDetailActionBack:
 				return initDetailActionBack, nil
 			case initDetailActionEdit:
-				if err := validateLLMRuntimeLinearDocument(model.document); err != nil {
+				if err := validateLLMRuntimeLinearDocument(ctx, model.document); err != nil {
 					return "", err
 				}
 				return initDetailActionEdit, nil
@@ -438,14 +438,26 @@ func initLLMRuntimeDefaultCredentialName(ctx initPromptContext, draft initDraft,
 	return ref
 }
 
-func validateLLMRuntimeLinearDocument(document initLinearDocument) error {
+func validateLLMRuntimeLinearDocument(ctx initPromptContext, document initLinearDocument) error {
 	if config.LLMAuth(document.selectedValue(initLLMRuntimeFieldAuth)) != config.LLMAuthAPIKey {
 		return nil
 	}
 	if strings.TrimSpace(document.selectedValue(initLLMRuntimeFieldCredentialStore)) == "" {
 		return fmt.Errorf("LLM credential store is required")
 	}
-	return validateRequiredCredentialRef(document.fieldValue(initLLMRuntimeFieldCredentialName))
+	name := strings.TrimSpace(document.fieldValue(initLLMRuntimeFieldCredentialName))
+	if err := validateRequiredCredentialRef(name); err != nil {
+		return err
+	}
+	draft := initLLMRuntimeDraftFromLinearDocument(initDraft{}, ctx, document)
+	selection := document.selectedValue(initLLMRuntimeFieldSelection)
+	if name != initLLMRuntimeDefaultCredentialName(ctx, draft, selection) {
+		return nil
+	}
+	selected := ctx.LLMRuntimes[selection]
+	return checkDerivedDefinitionCredential(ctx.ExistingConfig, ctx.ExistingProfileName,
+		initCredentialLocation(selected.CredentialStore, strings.TrimSpace(selected.CredentialRef)),
+		initCredentialLocation(draft.LLMCredentialStore, name))
 }
 
 func initLLMRuntimeDraftForDeleteFromLinearDocument(seed initDraft, ctx initPromptContext, document initLinearDocument) initDraft {

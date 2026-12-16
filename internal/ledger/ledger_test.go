@@ -2258,3 +2258,42 @@ func TestRetryWhileBusy(t *testing.T) {
 		}
 	})
 }
+
+// DeletePR removes the PR's row and, by cascade, its reviewer cohorts, but
+// only once no run of the PR remains.
+func TestDeletePRWaitsForTheLastRunAndCascadesCohorts(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	run := allocateRun(t, store, validAllocateRunParams())
+	scope := ReviewerCohortScope{PRKey: run.PRKey, Profile: run.Profile, PostingIdentity: run.PostingIdentity}
+	cohort := ReviewerCohort{Scope: scope, Adapter: "codex_cli", CreatedAt: time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC), Members: []ReviewerCohortMember{
+		{AgentID: "repo:go", AssignmentMode: ReviewerAssignmentBroad, Model: "gpt-5.5", Effort: "high"},
+	}}
+	if err := store.ReplaceReviewerCohort(ctx, cohort); err != nil {
+		t.Fatalf("ReplaceReviewerCohort: %v", err)
+	}
+
+	if removed, err := store.DeletePR(ctx, run.PRKey); err != nil || removed {
+		t.Fatalf("DeletePR with a run left = %v, %v; want false, nil", removed, err)
+	}
+	if count := queryInt(t, store.db, "SELECT COUNT(*) FROM reviewer_cohorts"); count != 1 {
+		t.Fatalf("reviewer cohorts with a run left = %d, want 1", count)
+	}
+	if err := store.DeleteRun(ctx, run.RunID); err != nil {
+		t.Fatalf("DeleteRun: %v", err)
+	}
+	if removed, err := store.DeletePR(ctx, run.PRKey); err != nil || !removed {
+		t.Fatalf("DeletePR after the last run = %v, %v; want true, nil", removed, err)
+	}
+	for _, table := range []string{"prs", "reviewer_cohorts", "reviewer_cohort_members"} {
+		if count := queryInt(t, store.db, "SELECT COUNT(*) FROM "+table); count != 0 {
+			t.Fatalf("%s rows after DeletePR = %d, want 0", table, count)
+		}
+	}
+	if removed, err := store.DeletePR(ctx, run.PRKey); err != nil || removed {
+		t.Fatalf("DeletePR again = %v, %v; want false, nil", removed, err)
+	}
+	if _, err := store.DeletePR(ctx, " "); err == nil {
+		t.Fatal("DeletePR with an empty key = nil error, want invalid input")
+	}
+}

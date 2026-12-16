@@ -114,16 +114,16 @@ func TestRepositoryRouteHelpersSetShareUnsetAndCanonicalize(t *testing.T) {
 		t.Fatalf("SetRepositoryRoutes = %#v, want %#v", moved, wantMoved)
 	}
 
-	pruned, changed, err := configedit.UnsetRepositoryRoutes(moved, configedit.RepositoryRouteSpec{
+	pruned, changed, err := configedit.UnsetRepositoryRoutesForProfile(moved, "work", configedit.RepositoryRouteSpec{
 		Host:      "github.com",
 		Namespace: "rianjs",
 		Repos:     []string{"baz"},
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutes: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfile: %v", err)
 	}
 	if !changed {
-		t.Fatal("UnsetRepositoryRoutes changed = false, want true")
+		t.Fatal("UnsetRepositoryRoutesForProfile changed = false, want true")
 	}
 	wantPruned := []config.RepositoryProfile{
 		{
@@ -138,24 +138,24 @@ func TestRepositoryRouteHelpersSetShareUnsetAndCanonicalize(t *testing.T) {
 			Match: config.RepositoryProfileMatch{
 				Host:      "github.com",
 				Namespace: "rianjs",
-				Repos:     []string{"bar"},
+				Repos:     []string{"bar", "baz"},
 			},
 		},
 	}
 	if !reflect.DeepEqual(pruned, wantPruned) {
-		t.Fatalf("UnsetRepositoryRoutes = %#v, want %#v", pruned, wantPruned)
+		t.Fatalf("UnsetRepositoryRoutesForProfile = %#v, want %#v", pruned, wantPruned)
 	}
 
-	again, changed, err := configedit.UnsetRepositoryRoutes(pruned, configedit.RepositoryRouteSpec{
+	again, changed, err := configedit.UnsetRepositoryRoutesForProfile(pruned, "home", configedit.RepositoryRouteSpec{
 		Host:      "github.com",
 		Namespace: "rianjs",
 		Repos:     []string{"missing"},
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutes idempotent: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfile idempotent: %v", err)
 	}
 	if changed {
-		t.Fatal("UnsetRepositoryRoutes changed = true, want false")
+		t.Fatal("UnsetRepositoryRoutesForProfile changed = true, want false")
 	}
 	if !reflect.DeepEqual(again, pruned) {
 		t.Fatalf("idempotent unset = %#v, want %#v", again, pruned)
@@ -188,10 +188,10 @@ func TestRepositoryRouteHelpersUnsetForProfile(t *testing.T) {
 		Repos:     []string{"baz"},
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutesForProfile: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile: %v", err)
 	}
 	if !changed {
-		t.Fatal("UnsetRepositoryRoutesForProfile changed = false, want true")
+		t.Fatal("UnsetRepositoryRoutesForProfileForProfile changed = false, want true")
 	}
 	want := []config.RepositoryProfile{
 		{
@@ -204,7 +204,7 @@ func TestRepositoryRouteHelpersUnsetForProfile(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("UnsetRepositoryRoutesForProfile = %#v, want %#v", got, want)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile = %#v, want %#v", got, want)
 	}
 
 	again, changed, err := configedit.UnsetRepositoryRoutesForProfile(got, "work", configedit.RepositoryRouteSpec{
@@ -213,10 +213,10 @@ func TestRepositoryRouteHelpersUnsetForProfile(t *testing.T) {
 		Repos:     []string{"baz"},
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutesForProfile idempotent: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile idempotent: %v", err)
 	}
 	if changed {
-		t.Fatal("UnsetRepositoryRoutesForProfile changed = true, want false")
+		t.Fatal("UnsetRepositoryRoutesForProfileForProfile changed = true, want false")
 	}
 	if !reflect.DeepEqual(again, got) {
 		t.Fatalf("idempotent scoped unset = %#v, want %#v", again, got)
@@ -266,13 +266,13 @@ func TestRepositoryRouteHelpersShareNamespaceRoutes(t *testing.T) {
 		Namespace: "rianjs",
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutesForProfile namespace: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile namespace: %v", err)
 	}
 	if !changed {
-		t.Fatal("UnsetRepositoryRoutesForProfile namespace changed = false, want true")
+		t.Fatal("UnsetRepositoryRoutesForProfileForProfile namespace changed = false, want true")
 	}
 	if !reflect.DeepEqual(homeOnly, routes) {
-		t.Fatalf("UnsetRepositoryRoutesForProfile namespace = %#v, want %#v", homeOnly, routes)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile namespace = %#v, want %#v", homeOnly, routes)
 	}
 }
 
@@ -292,10 +292,10 @@ func TestRepositoryRouteHelpersScopedUnsetPrunesLastOwnerAndPreservesAbsentSibli
 		Namespace: "rianjs",
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutesForProfile absent owner: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile absent owner: %v", err)
 	}
 	if changed {
-		t.Fatal("UnsetRepositoryRoutesForProfile absent owner changed = true, want false")
+		t.Fatal("UnsetRepositoryRoutesForProfileForProfile absent owner changed = true, want false")
 	}
 	if !reflect.DeepEqual(unchanged, routes) {
 		t.Fatalf("absent owner unset = %#v, want %#v", unchanged, routes)
@@ -306,10 +306,10 @@ func TestRepositoryRouteHelpersScopedUnsetPrunesLastOwnerAndPreservesAbsentSibli
 		Namespace: "rianjs",
 	})
 	if err != nil {
-		t.Fatalf("UnsetRepositoryRoutesForProfile last owner: %v", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile last owner: %v", err)
 	}
 	if !changed {
-		t.Fatal("UnsetRepositoryRoutesForProfile last owner changed = false, want true")
+		t.Fatal("UnsetRepositoryRoutesForProfileForProfile last owner changed = false, want true")
 	}
 	if len(pruned) != 0 {
 		t.Fatalf("last owner unset = %#v, want empty routes", pruned)
@@ -324,17 +324,17 @@ func TestRepositoryRouteMutatorsValidateDirectSpecs(t *testing.T) {
 	}); !errors.Is(err, configedit.ErrRouteRepoRequired) {
 		t.Fatalf("SetRepositoryRoutes error = %v, want ErrRouteRepoRequired", err)
 	}
-	if _, _, err := configedit.UnsetRepositoryRoutes(nil, configedit.RepositoryRouteSpec{
+	if _, _, err := configedit.UnsetRepositoryRoutesForProfile(nil, "work", configedit.RepositoryRouteSpec{
 		Host:      " ",
 		Namespace: "rianjs",
 	}); !errors.Is(err, configedit.ErrRouteHostRequired) {
-		t.Fatalf("UnsetRepositoryRoutes error = %v, want ErrRouteHostRequired", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfile error = %v, want ErrRouteHostRequired", err)
 	}
 	if _, _, err := configedit.UnsetRepositoryRoutesForProfile(nil, " ", configedit.RepositoryRouteSpec{
 		Host:      "github.com",
 		Namespace: "rianjs",
 	}); !errors.Is(err, configedit.ErrProfileNameRequired) {
-		t.Fatalf("UnsetRepositoryRoutesForProfile error = %v, want ErrProfileNameRequired", err)
+		t.Fatalf("UnsetRepositoryRoutesForProfileForProfile error = %v, want ErrProfileNameRequired", err)
 	}
 }
 
@@ -445,11 +445,8 @@ func TestProfileHelpersRejectInvalidRename(t *testing.T) {
 	}
 }
 
-func TestFirstProfileAndPruneHelpers(t *testing.T) {
+func TestPruneRepositoryProfileRoutes(t *testing.T) {
 	cfg := testConfig()
-	if got := configedit.FirstProfileName(cfg.Profiles); got != "home" {
-		t.Fatalf("FirstProfileName = %q, want home", got)
-	}
 	pruned := configedit.PruneRepositoryProfileRoutes(cfg.RepositoryProfiles, "work")
 	want := []config.RepositoryProfile{
 		{

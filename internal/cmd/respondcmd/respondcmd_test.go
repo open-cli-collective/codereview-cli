@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/app"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/config/configtest"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/outbox"
@@ -25,6 +27,19 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/threadcontext"
 	"github.com/open-cli-collective/codereview-cli/internal/threadrespond"
 )
+
+func TestRespondHoldsItsProfileFromTheStart(t *testing.T) {
+	fail := func() error { t.Error("rename went ahead while respond was starting"); return nil }
+	cmd, _ := newTestCommand(t, testConfig(), func(ctx context.Context, _ app.OpenRequest) (app.Runtime, error) {
+		if err := datalifecycle.RenameProfiles(ctx, nil, map[string]string{"home": "office"}, fail, fail); !errors.Is(err, datalifecycle.ErrProfileBusy) {
+			t.Errorf("rename while respond starts = %v, want ErrProfileBusy", err)
+		}
+		return app.Runtime{Responder: &fakeResponder{result: testThreadRespondResult(ledger.OutcomeDryRun)}}, nil
+	})
+	if err := root.Execute(cmd, []string{"--profile", "home", "respond", "--dry-run", "https://github.com/open-cli-collective/codereview-cli/pull/29"}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRespondDryRunCallsResponderAndRendersText(t *testing.T) {
 	responder := &fakeResponder{result: testThreadRespondResult(ledger.OutcomeDryRun)}
@@ -40,7 +55,7 @@ func TestRespondDryRunCallsResponderAndRendersText(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{
-		"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--dry-run",
 		"--no-resolve-threads",
 	})
@@ -109,50 +124,13 @@ func TestRespondPassesRetentionConfigToRuntimeFactory(t *testing.T) {
 				}, nil
 			})
 
-			if err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
+			if err := root.Execute(cmd, []string{"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"}); err != nil {
 				t.Fatalf("Execute respond: %v", err)
 			}
 			if got.Retention.LiveForever != tt.wantForever || got.Retention.LiveMaxAge != tt.wantLiveMaxAge || got.RetentionManualOnly != tt.wantManualOnly {
 				t.Fatalf("runtime retention = %#v manual %v, want forever=%v max_age=%s manual=%v", got.Retention, got.RetentionManualOnly, tt.wantForever, tt.wantLiveMaxAge, tt.wantManualOnly)
 			}
 		})
-	}
-}
-
-func TestRespondRejectsAmbiguousRepositoryProfileRoute(t *testing.T) {
-	cfg := testConfig()
-	work := cfg.Profiles["home"]
-	work.Git.Credential.Name = "codereview/work"
-	cfg.Profiles["work"] = work
-	cfg.RepositoryProfiles = []config.RepositoryProfile{
-		{
-			Profile: "work",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "open-cli-collective",
-				Repos:     []string{"codereview-cli"},
-			},
-		},
-		{
-			Profile: "home",
-			Match: config.RepositoryProfileMatch{
-				Host:      "github.com",
-				Namespace: "open-cli-collective",
-				Repos:     []string{"codereview-cli"},
-			},
-		},
-	}
-	cmd, _ := newTestCommand(t, cfg, func(context.Context, app.OpenRequest) (app.Runtime, error) {
-		t.Fatal("runtime factory should not be called for ambiguous repository routes")
-		return app.Runtime{}, nil
-	})
-
-	err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run"})
-	if !errors.Is(err, config.ErrRepositoryProfileAmbiguous) {
-		t.Fatalf("Execute error = %v, want ErrRepositoryProfileAmbiguous", err)
-	}
-	if !strings.Contains(err.Error(), "pass --profile with one of: home, work") {
-		t.Fatalf("error = %v, want profile suggestions", err)
 	}
 }
 
@@ -163,7 +141,7 @@ func TestRespondRetryPostsFlagCallsResponder(t *testing.T) {
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(responder))
 
 	err := root.Execute(cmd, []string{
-		"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--retry-posts", "run-123",
 	})
 	if err != nil {
@@ -187,7 +165,7 @@ func TestRespondJSONRendersStableShape(t *testing.T) {
 	responder := &fakeResponder{result: testThreadRespondResult(ledger.OutcomeComment)}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(responder))
 
-	if err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"}); err != nil {
 		t.Fatalf("Execute respond json: %v", err)
 	}
 	var decoded struct {
@@ -245,7 +223,7 @@ func TestRespondJSONRendersPostedProviderResolve(t *testing.T) {
 	responder := &fakeResponder{result: result}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(responder))
 
-	if err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--json"}); err != nil {
 		t.Fatalf("Execute respond json: %v", err)
 	}
 	var decoded struct {
@@ -268,7 +246,7 @@ func TestRespondTextRendersPostedProviderResolve(t *testing.T) {
 	responder := &fakeResponder{result: result}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(responder))
 
-	if err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29"}); err != nil {
 		t.Fatalf("Execute respond: %v", err)
 	}
 	text := out.String()
@@ -287,7 +265,7 @@ func TestRespondRendersFailedProviderResolveSeparately(t *testing.T) {
 	responder := &fakeResponder{result: result}
 	cmd, out := newTestCommand(t, testConfig(), fakeFactory(responder))
 
-	err := root.Execute(cmd, []string{"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
+	err := root.Execute(cmd, []string{"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29"})
 	if err == nil {
 		t.Fatal("Execute respond error = nil, want non-zero result error")
 	}
@@ -304,7 +282,7 @@ func TestRespondRejectsRetryPostsWithDryRun(t *testing.T) {
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(responder))
 
 	err := root.Execute(cmd, []string{
-		"respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
+		"--profile", "home", "respond", "https://github.com/open-cli-collective/codereview-cli/pull/29",
 		"--retry-posts", "run-123",
 		"--dry-run",
 	})
@@ -341,6 +319,7 @@ func fakeFactory(responder *fakeResponder) RuntimeFactory {
 
 func newTestCommand(t *testing.T, cfg config.File, factory RuntimeFactory) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	path := t.TempDir() + "/config.yml"
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save config: %v", err)

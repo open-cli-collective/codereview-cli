@@ -20,11 +20,13 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/modelprefs"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/review"
+	"github.com/open-cli-collective/codereview-cli/internal/reviewfeed"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -183,7 +185,7 @@ func registerPreflightWithFactory(rootCmd *cobra.Command, opts *root.Options, fa
 	rootCmd.AddCommand(cmd)
 }
 
-func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) error {
+func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) (err error) {
 	if cmd.Flags().Changed("judge-config") {
 		if cmd.Flags().Changed("no-judge") {
 			return exitcode.Usage(fmt.Errorf("--judge-config and --no-judge are mutually exclusive"))
@@ -309,6 +311,16 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 
 	logger := root.NewProgressLogger(opts)
 	command := commandName(cmd)
+	lockSpan := logger.Start(command, "hold_profile", "profile")
+	releaseProfile, err := datalifecycle.HoldProfile(ctx, opts.Profile, opts.Stderr)
+	if err != nil {
+		return lockSpan.End(err)
+	}
+	defer releaseProfile()
+	if err := root.RecheckProfile(opts); err != nil {
+		return lockSpan.End(err)
+	}
+	_ = lockSpan.End(nil)
 	configSpan := logger.Start(command, "load_config", "config")
 	path, err := cmdruntime.ConfigPath(opts)
 	if err != nil {
@@ -325,15 +337,15 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return exitcode.Usage(parseSpan.End(err))
 	}
 	_ = parseSpan.End(nil)
+	feed := reviewfeed.Start(nil, command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
+	logger.Observe(feed.Observe)
+	defer func() { feed.Finish(exitcode.FromError(err), err) }()
 	profileSpan := logger.Start(command, "resolve_profile", "profile")
-	profileName, profile, err := config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-		Host:      ref.Host,
-		Namespace: ref.Owner,
-		Repo:      ref.Repo,
-	})
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
 		return cmderr.Config(profileSpan.End(err))
 	}
+	root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	if !prref.SameHost(ref.Host, profile.Git.Host) {
 		return exitcode.Usage(profileSpan.End(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, profile.Git.Host)))
 	}
@@ -378,6 +390,10 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 			}
 		}
 	}
+	retention, err := appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
+	if err != nil {
+		return cmderr.Config(err)
+	}
 	keepWorkbench := cfg.Data.KeepWorkbench
 	if cmd.Flags().Changed("keep-workbench") {
 		keepWorkbench = flags.keepWorkbench
@@ -402,7 +418,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		IdentityShadowConfigPath:          flags.identityShadowConfigPath,
 		JudgeConfigPath:                   flags.judgeConfigPath,
 		CheckAgentSourceFreshness:         true,
-		Retention:                         appruntime.RetentionPolicyFromConfig(cfg.Data.Retention),
+		Retention:                         retention,
 		RetentionManualOnly:               cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
 		KeepWorkbench:                     keepWorkbench,
 	}
@@ -452,7 +468,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		ToolVersion:                 version.Version,
 	}
 	if !flags.dryRun {
-		return runLive(ctx, logger, opts, flags, runtime.Runner, pipelineReq, failOn)
+		return runLive(ctx, logger, feed, opts, flags, runtime.Runner, pipelineReq, failOn)
 	}
 
 	execSpan := logger.Start(command, "execute_dry_run", "pr")
@@ -544,7 +560,7 @@ func commandName(cmd *cobra.Command) string {
 	return name
 }
 
-func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
+func runLive(ctx context.Context, logger *progress.Logger, feed *reviewfeed.Feed, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
 	execSpan := logger.Start("review", "execute_live", "pr")
 	result, err := runner.Live(ctx, req, reviewrun.Flags{Rerun: flags.rerun, RetryPosts: flags.retryPosts})
 	if err != nil {
@@ -555,6 +571,7 @@ func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, f
 	_ = execSpan.End(nil)
 	renderSpan := logger.Start("review", "render_result", "stdout")
 	rendered := newReviewLive(result)
+	feed.Outcome(rendered.Run.Outcome, rendered.Message)
 	if result.ExitCode != exitcode.Success && rendered.Message == "" {
 		rendered.Message = liveResultError(result).Error()
 	}
@@ -648,7 +665,7 @@ func liveResultError(result reviewrun.Result) error {
 		return errors.New(result.Message)
 	}
 	if result.Outbox.Pending > 0 && result.Outbox.PendingError != "" {
-		return fmt.Errorf("live review incomplete: %d post(s) still pending: %s; run cr review again to reconcile and post them", result.Outbox.Pending, result.Outbox.PendingError)
+		return fmt.Errorf("live review incomplete: %d post(s) still pending: %s; run cr review again with the same --profile to reconcile and post them", result.Outbox.Pending, result.Outbox.PendingError)
 	}
 	if result.Outbox.Outcome != "" {
 		return fmt.Errorf("live review completed with outcome %s", result.Outbox.Outcome)

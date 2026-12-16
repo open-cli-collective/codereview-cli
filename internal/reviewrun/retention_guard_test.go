@@ -11,10 +11,10 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
-// The live path's automatic retention must honor the active-runs lock the
-// same way the dry-run pipeline does: a run older than the live retention
-// window survives while the lock is held and is deleted once it is free.
-func TestPruneRetentionSkipsWhileActiveRunsLockHeld(t *testing.T) {
+// The live path's automatic retention runs while other reviews hold the
+// active-runs lock, and skips a live run whose resume-key lock a gate holds:
+// the run survives while the key lock is held and is deleted once it is free.
+func TestPruneRetentionSkipsLiveRunHeldByItsGate(t *testing.T) {
 	ctx := context.Background()
 	store, err := ledger.Open(ctx, filepath.Join(t.TempDir(), "ledger.db"))
 	if err != nil {
@@ -39,25 +39,43 @@ func TestPruneRetentionSkipsWhileActiveRunsLockHeld(t *testing.T) {
 		t.Fatalf("AllocateRun: %v", err)
 	}
 	opts := Options{Layout: layout, Store: store, Now: now}
-
-	held, err := runlock.AcquireShared(layout.ActiveRunsLock())
+	others, err := runlock.AcquireShared(layout.ActiveRunsLock())
 	if err != nil {
 		t.Fatalf("AcquireShared: %v", err)
 	}
+	defer func() { _ = others.Release() }()
+	keyLock, err := layout.LockFile(statepaths.LockSpec{
+		Host:            "github.com",
+		Owner:           "owner",
+		Repo:            "repo",
+		PRNumber:        1,
+		HeadSHA:         stale.SHA,
+		BaseSHA:         stale.BaseSHA,
+		Profile:         stale.Profile,
+		PostingIdentity: stale.PostingIdentity,
+	})
+	if err != nil {
+		t.Fatalf("LockFile: %v", err)
+	}
+	gate, err := runlock.Acquire(keyLock)
+	if err != nil {
+		t.Fatalf("Acquire key lock: %v", err)
+	}
+
 	if err := pruneRetention(ctx, opts); err != nil {
-		t.Fatalf("pruneRetention while lock held: %v, want skip", err)
+		t.Fatalf("pruneRetention while the gate holds the key: %v", err)
 	}
 	if _, err := store.GetRun(ctx, stale.RunID); err != nil {
-		t.Fatalf("stale run pruned while the lock was held: %v", err)
+		t.Fatalf("live run pruned while its gate held the key lock: %v", err)
 	}
-	if err := held.Release(); err != nil {
+	if err := gate.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
 	if err := pruneRetention(ctx, opts); err != nil {
-		t.Fatalf("pruneRetention with lock free: %v", err)
+		t.Fatalf("pruneRetention with the key free: %v", err)
 	}
 	if _, err := store.GetRun(ctx, stale.RunID); err == nil {
-		t.Fatalf("stale run survived an unguarded prune, want deletion")
+		t.Fatalf("stale run survived once its key lock was free, want deletion")
 	}
 }

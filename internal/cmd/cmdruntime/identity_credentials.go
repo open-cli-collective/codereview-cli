@@ -2,7 +2,6 @@ package cmdruntime
 
 import (
 	"context"
-	"errors"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
@@ -10,6 +9,7 @@ import (
 )
 
 // IdentityKeyResolver opens only the credential selected by the identity provider.
+// It refuses one that belongs to a profile other than --profile.
 func IdentityKeyResolver(opts *root.Options, backendChanged bool, operation, kind string, location config.CredentialLocation) func(context.Context) (string, error) {
 	logger := root.NewProgressLogger(opts)
 	return func(ctx context.Context) (string, error) {
@@ -17,9 +17,10 @@ func IdentityKeyResolver(opts *root.Options, backendChanged bool, operation, kin
 			return "", err
 		}
 		cfg, err := LoadConfig(opts)
-		if errors.Is(err, config.ErrNotConfigured) {
-			cfg = config.File{}
-		} else if err != nil {
+		if err != nil {
+			return "", err
+		}
+		if err := credentials.CheckOwner(cfg, opts.Profile, location); err != nil {
 			return "", err
 		}
 		if err := ctx.Err(); err != nil {

@@ -1112,23 +1112,23 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
-	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "bun.lock"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
-		t.Fatalf("write bun.lock: %v", err)
+	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "settings.toml"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
+		t.Fatalf("write settings.toml: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "Cargo.lock"), []byte("version = 3\n"), 0o600); err != nil {
 		t.Fatalf("write Cargo.lock: %v", err)
 	}
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "bun.lock", "Cargo.lock")
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add bun lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "settings.toml", "Cargo.lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add settings")
 	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
-	provider.diff.Raw = smallDiff("main.go") + addedDiff("bun.lock", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
+	provider.diff.Raw = smallDiff("main.go") + addedDiff("settings.toml", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "bun.lock", "Cargo.lock"), 1, 1))
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "settings.toml", "Cargo.lock"), 1, 1))
 	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON(
 		"harness:reviewer",
 		[]string{"main.go"},
-		[]string{"bun.lock", "Cargo.lock"},
+		[]string{"settings.toml", "Cargo.lock"},
 		[]string{"primary constraint"},
 		[]findingJSONInput{{File: "main.go", Severity: "major", Line: 2, Body: "Keep this primary finding"}},
 	), 2, 2)
@@ -1136,10 +1136,10 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	adapter.Queue(primary)
 	repair := fakeLLMResult("coverage-repair-session", findingsWithCoverageJSON(
 		"harness:reviewer",
-		[]string{"bun.lock"},
+		[]string{"settings.toml"},
 		nil,
 		[]string{"inspected relevant workspace declarations"},
-		[]findingJSONInput{{File: "bun.lock", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
+		[]findingJSONInput{{File: "settings.toml", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
 	), 3, 3)
 	repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
 	adapter.Queue(repair)
@@ -1168,8 +1168,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	}
 	coverage := result.Plan.Summary.Run.ReviewerCoverage
 	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad ||
-		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"bun.lock", "main.go"}) || len(coverage[0].SkippedFiles) != 0 {
-		t.Fatalf("coverage = %#v, want complete explicit inspection of bun.lock and main.go", coverage)
+		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"main.go", "settings.toml"}) || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete explicit inspection of settings.toml and main.go", coverage)
 	}
 	requests := adapter.Requests()
 	if len(requests) != 4 {
@@ -1185,8 +1185,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	if err := json.Unmarshal([]byte(requests[2].Prompt), &repairPrompt); err != nil {
 		t.Fatalf("decode coverage repair prompt: %v", err)
 	}
-	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"bun.lock"}) {
-		t.Fatalf("coverage repair files = %#v, want bun.lock only", got)
+	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"settings.toml"}) {
+		t.Fatalf("coverage repair files = %#v, want settings.toml only", got)
 	}
 	if len(repairPrompt.Assignment.ExtraCitationRefs) != 0 {
 		t.Fatalf("coverage repair citation refs = %#v, want no out-of-scope extras", repairPrompt.Assignment.ExtraCitationRefs)
@@ -1213,8 +1213,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 		sessionByProviderID[session.ProviderSessionID] = session
 	}
 	wantSessionByFile := map[string]string{
-		"main.go":  sessionByProviderID["reviewer-session"].SessionRowID,
-		"bun.lock": sessionByProviderID["coverage-repair-session"].SessionRowID,
+		"main.go":       sessionByProviderID["reviewer-session"].SessionRowID,
+		"settings.toml": sessionByProviderID["coverage-repair-session"].SessionRowID,
 	}
 	for _, finding := range storedFindings {
 		if got, want := finding.SessionRowID, wantSessionByFile[finding.FilePath]; got != want {
@@ -1423,6 +1423,209 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 		FastIgnored:    false,
 		FastDelivered:  "fast",
 	})
+}
+
+func TestReviewerCoverageRepairBatchesSplitsIntoBoundedPasses(t *testing.T) {
+	files := make([]string, 17)
+	for i := range files {
+		files[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	batches := reviewerCoverageRepairBatches(files)
+	if len(batches) != 3 || len(batches[0]) != 8 || len(batches[1]) != 8 || len(batches[2]) != 1 {
+		t.Fatalf("batches = %#v, want 8, 8 and 1 files", batches)
+	}
+	if batches[2][0] != "f17.go" {
+		t.Fatalf("last batch = %#v, want the remaining file in order", batches[2])
+	}
+	if got := reviewerCoverageRepairBatches(nil); len(got) != 0 {
+		t.Fatalf("batches of no files = %#v, want none", got)
+	}
+}
+
+func TestReviewerCoverageRepairBatchIdentityKeepsFirstPassIdentity(t *testing.T) {
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 0), reviewerCoverageRepairIdentity("ns:agent"); got != want {
+		t.Fatalf("first batch identity = %q, want single-pass identity %q", got, want)
+	}
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 1), "ns:agent-coverage-repair:2"; got != want {
+		t.Fatalf("second batch identity = %q, want %q", got, want)
+	}
+}
+
+func coverageRepairBatchHarness(t *testing.T, files []string) (*readOnlyProvider, Request) {
+	t.Helper()
+	provider, req := dryRunHarness(t)
+	provider.diff.Raw = smallDiff("main.go")
+	for _, file := range files {
+		provider.diff.Raw += smallDiff(file)
+	}
+	return provider, req
+}
+
+func TestDryRunCoverageRepairRunsOnePassPerBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	for i, batch := range [][]string{skipped[:8], skipped[8:]} {
+		repair := fakeLLMResult(fmt.Sprintf("coverage-repair-session-%d", i+1), findingsWithCoverageJSON("harness:reviewer", batch, nil, nil, nil), 3, 3)
+		repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+		adapter.Queue(repair)
+	}
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batches" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete coverage after two repair batches", coverage)
+	}
+	requests := adapter.Requests()
+	if len(requests) != 5 {
+		t.Fatalf("adapter requests = %d, want selection/primary/two repairs/rollup", len(requests))
+	}
+	for i, want := range [][]string{skipped[:8], skipped[8:]} {
+		var repairPrompt struct {
+			FileManifest   promptFileManifest `json:"file_manifest"`
+			CoverageRepair struct {
+				FileIndices []int `json:"file_indices"`
+			} `json:"coverage_repair"`
+		}
+		if err := json.Unmarshal([]byte(requests[2+i].Prompt), &repairPrompt); err != nil {
+			t.Fatalf("decode coverage repair prompt %d: %v", i+1, err)
+		}
+		if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, want) {
+			t.Fatalf("coverage repair batch %d files = %#v, want %#v", i+1, got, want)
+		}
+	}
+	for i := range 2 {
+		taskID := reviewerTaskID(reviewerCoverageRepairBatchIdentity("harness:reviewer", i))
+		meta, ok, err := llmlifecycle.ReadMetadata(lifecyclePaths(result.Artifacts), taskID)
+		if err != nil || !ok || meta.Status != llmTaskStatusSucceeded {
+			t.Fatalf("coverage repair batch %d metadata = %#v ok=%t err=%v", i+1, meta, ok, err)
+		}
+	}
+}
+
+func TestDryRunCoverageRepairBatchFailureStopsLaterBatches(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	adapter.Queue(llm.FakeResult{SessionID: "coverage-repair-session-1", WaitErr: errors.New("coverage repair provider failed")})
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batch-failure" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.ReviewerFailures) != 1 || result.ReviewerFailures[0].TaskID != reviewerCoverageRepairTaskID("harness:reviewer") {
+		t.Fatalf("reviewer failures = %#v, want the first repair batch's isolated failure", result.ReviewerFailures)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageIncompleteFailed {
+		t.Fatalf("coverage = %#v, want incomplete_failed", coverage)
+	}
+	if requests := adapter.Requests(); len(requests) != 4 {
+		t.Fatalf("adapter requests = %d, want no second repair batch after the first failed", len(requests))
+	}
+}
+
+func TestDryRunCoverageRepairLaterBatchFailureKeepsEarlierBatches(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 17)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	firstBatch := fakeLLMResult("coverage-repair-session-1", findingsWithCoverageJSON("harness:reviewer", skipped[:8], nil, nil, nil), 3, 3)
+	firstBatch.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(firstBatch)
+	adapter.Queue(llm.FakeResult{SessionID: "coverage-repair-session-2", WaitErr: errors.New("coverage repair provider failed")})
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-later-batch-failure" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	wantTaskID := reviewerTaskID(reviewerCoverageRepairBatchIdentity("harness:reviewer", 1))
+	if len(result.ReviewerFailures) != 1 || result.ReviewerFailures[0].TaskID != wantTaskID {
+		t.Fatalf("reviewer failures = %#v, want the second batch's isolated failure %q", result.ReviewerFailures, wantTaskID)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageIncompleteFailed {
+		t.Fatalf("coverage = %#v, want incomplete_failed", coverage)
+	}
+	wantInspected := append([]string(nil), skipped[:8]...)
+	wantInspected = append(wantInspected, "main.go")
+	if !reflect.DeepEqual(coverage[0].InspectedFiles, wantInspected) {
+		t.Fatalf("inspected = %#v, want main.go and the first batch kept after the second failed", coverage[0].InspectedFiles)
+	}
+	if requests := adapter.Requests(); len(requests) != 5 {
+		t.Fatalf("adapter requests = %d, want no third batch after the second failed", len(requests))
+	}
 }
 
 func TestDryRunCoverageRepairInspectsOneOfTwoReadableSkippedFiles(t *testing.T) {
@@ -1867,16 +2070,16 @@ func TestReviewerToolEvidenceByAgentKeepsWorstStatusPerAgent(t *testing.T) {
 
 func TestReviewerCoverageRepairFilesPreservesGeneratedLockfileExemptions(t *testing.T) {
 	got := reviewerCoverageRepairFiles(
-		[]string{"removed.go", "image.png", "Cargo.lock", "bun.lock", "main.go"},
+		[]string{"removed.go", "image.png", "Cargo.lock", "settings.toml", "main.go"},
 		[]FilePatch{
 			{Path: "removed.go", Deleted: true},
 			{Path: "image.png", Binary: true},
 			{Path: "Cargo.lock"},
-			{Path: "bun.lock"},
+			{Path: "settings.toml"},
 			{Path: "main.go"},
 		},
 	)
-	want := []string{"bun.lock", "main.go"}
+	want := []string{"main.go", "settings.toml"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("repair files = %#v, want non-exempt readable assigned files %#v", got, want)
 	}
@@ -6359,6 +6562,24 @@ func TestBuildReviewerCoverageExemptsGeneratedLockfiles(t *testing.T) {
 	}
 }
 
+func TestIsGeneratedLockfileMatchesPackageManagerLockfiles(t *testing.T) {
+	for _, path := range []string{
+		"bun.lock",
+		"web/bun.lockb",
+		"src/App.Tests/packages.lock.json",
+		"Cargo.lock",
+	} {
+		if !isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{"settings.toml", "packages.json", "bun.lock.md"} {
+		if isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = true, want false", path)
+		}
+	}
+}
+
 func TestBuildReviewerCoverageExemptsDeletedFiles(t *testing.T) {
 	// A reviewer that skips a deleted file (no content at head to inspect) is
 	// complete, not incomplete_skipped, and a deleted file left unassigned is
@@ -6426,12 +6647,60 @@ func TestContentlessPatchPathsKeepReconstructedPatchlessFilesReviewable(t *testi
 }
 
 func TestBuildReviewerCoverageExemptsEmptyAddedFiles(t *testing.T) {
-	// A PR whose only change adds an empty file selects no reviewer; the file
-	// has no content at head, so it must not surface as incomplete_unassigned.
+	// A reviewer whose only assignment is an empty added file has no head body
+	// to read, so skipping it leaves the review complete.
 	patches := []FilePatch{{Path: "pkg/__init__.py", Added: true}}
-	got := buildReviewerCoverage(nil, nil, nil, patchPaths(patches), contentlessPatchPaths(patches))
-	if len(got) != 0 {
-		t.Fatalf("coverage = %#v, want no rows for an empty added file", got)
+	got := buildReviewerCoverage(
+		[]llm.SelectedAgent{{AgentID: "harness:reviewer"}},
+		[]llm.Findings{{AgentID: "harness:reviewer", SkippedFiles: []string{"pkg/__init__.py"}}},
+		nil,
+		reviewerAssignmentPaths(patches, nil),
+		contentlessPatchPaths(patches),
+	)
+	if len(got) != 1 || got[0].Status != reviewerCoverageCompleteBroad || len(got[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want one complete reviewer row", got)
+	}
+}
+
+func TestBuildReviewerCoverageWithholdsApprovalWhenNoReviewerRanOnExemptChange(t *testing.T) {
+	// Exempt files carry no coverage obligation, but with no reviewer at all
+	// nothing reviewed the change, so the run is incomplete.
+	for name, patches := range map[string][]FilePatch{
+		"deleted":     {{OldPath: "route.ts", Path: "route.ts", Deleted: true}},
+		"empty added": {{Path: "pkg/__init__.py", Added: true}},
+		"lockfile":    {{Path: "go.sum"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := reviewerAssignmentPaths(patches, nil)
+			got := buildReviewerCoverage(nil, nil, nil, changed, contentlessPatchPaths(patches))
+			if len(got) != 1 || got[0].Status != reviewerCoverageIncompleteUnassigned {
+				t.Fatalf("coverage = %#v, want one incomplete_unassigned row", got)
+			}
+			if !reflect.DeepEqual(got[0].SkippedFiles, []string{patches[0].Path}) {
+				t.Fatalf("skipped files = %#v, want %q", got[0].SkippedFiles, patches[0].Path)
+			}
+			if got[0].Diagnostic != "no reviewer ran for this change" {
+				t.Fatalf("diagnostic = %q", got[0].Diagnostic)
+			}
+		})
+	}
+}
+
+func TestReviewerAssignmentPathsAssignsContentlessPathsWhenNothingElseIsReviewable(t *testing.T) {
+	patches := []FilePatch{
+		{OldPath: "b.go", Path: "b.go", Deleted: true},
+		{OldPath: "a.go", Path: "a.go", Deleted: true},
+		{Path: "pkg/__init__.py", Added: true},
+	}
+	if got := reviewerAssignmentPaths(patches, nil); !reflect.DeepEqual(got, []string{"a.go", "b.go", "pkg/__init__.py"}) {
+		t.Fatalf("assignment = %#v, want every contentless path", got)
+	}
+	if got := relocationReviewablePatchPaths(patches, nil); len(got) != 0 {
+		t.Fatalf("reviewable = %#v, want none: nothing has a head body", got)
+	}
+	mixed := append(patches, FilePatch{Path: "main.go"})
+	if got := reviewerAssignmentPaths(mixed, nil); !reflect.DeepEqual(got, []string{"main.go"}) {
+		t.Fatalf("assignment = %#v, want only main.go beside other content", got)
 	}
 }
 
@@ -6516,7 +6785,7 @@ func TestFilterSelectedReviewerAssignmentsDropsAllReviewersWhenNoFilesAreReviewa
 	}
 }
 
-func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
+func TestDryRunDeletionOnlyDiffRunsSelectedReviewer(t *testing.T) {
 	ctx := context.Background()
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
@@ -6528,16 +6797,15 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	provider.diff.Raw = deletionDiff("main.go")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", `{
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+	adapter.Queue(fakeLLMResult("reviewer-session", `{
 		"schema_version": 1,
-		"selected_agents": [{
-			"agent_id": "harness:reviewer",
-			"rationale": "review the whole change",
-			"files": []
-		}],
-		"thread_actions": [],
-		"reasoning": "the diff only deletes files"
-	}`, 10, 2))
+		"agent_id": "harness:reviewer",
+		"inspected_files": [],
+		"skipped_files": ["main.go"],
+		"constraints": [],
+		"findings": []
+	}`, 20, 4))
 	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
 
 	result, err := dryRunForTest(ctx, Options{
@@ -6555,23 +6823,69 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
-	if len(result.Selection.SelectedAgents) != 0 {
-		t.Fatalf("selected agents = %#v, want none for deletion-only diff", result.Selection.SelectedAgents)
+	if len(result.Selection.SelectedAgents) != 1 || !reflect.DeepEqual(result.Selection.SelectedAgents[0].Files, []string{"main.go"}) {
+		t.Fatalf("selected agents = %#v, want the reviewer assigned the deleted file", result.Selection.SelectedAgents)
 	}
-	if result.Selection.Reasoning != "the diff only deletes files" {
-		t.Fatalf("selection reasoning = %q, want preserved reasoning", result.Selection.Reasoning)
+	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 1 || result.ReviewerCoverage[0].Status != reviewerCoverageCompleteConstrained && result.ReviewerCoverage[0].Status != reviewerCoverageCompleteBroad {
+		t.Fatalf("reviewer state = failures %#v coverage %#v, want one complete reviewer", result.ReviewerFailures, result.ReviewerCoverage)
 	}
-	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 0 {
-		t.Fatalf("reviewer state = failures %#v coverage %#v, want no reviewer work", result.ReviewerFailures, result.ReviewerCoverage)
+	if result.Plan.Outcome != reviewplan.OutcomeApproved {
+		t.Fatalf("outcome = %q, want approve after the reviewer ran", result.Plan.Outcome)
 	}
-	requests := adapter.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("adapter requests = %d, want selection/rollup only", len(requests))
-	}
-	for _, request := range requests {
+	reviewerRequests := 0
+	for _, request := range adapter.Requests() {
 		if strings.Contains(request.Prompt, `"schema":"findings"`) {
-			t.Fatalf("unexpected reviewer request for deletion-only diff:\n%s", request.Prompt)
+			reviewerRequests++
 		}
+	}
+	if reviewerRequests != 1 {
+		t.Fatalf("reviewer requests = %d, want 1 for a deletion-only diff", reviewerRequests)
+	}
+}
+
+func TestDryRunDeletionOnlyDiffWithNoReviewerWithholdsApproval(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "rm", "main.go")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "delete main")
+	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
+	provider.diff.Raw = deletionDiff("main.go")
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", `{
+		"schema_version": 1,
+		"selected_agents": [],
+		"thread_actions": [],
+		"reasoning": "the diff only deletes files"
+	}`, 10, 2))
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-deletion-only-unreviewed" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.Selection.SelectedAgents) != 0 {
+		t.Fatalf("selected agents = %#v, want none", result.Selection.SelectedAgents)
+	}
+	if result.Plan.Outcome != reviewplan.OutcomeComment {
+		t.Fatalf("outcome = %q, want comment when no reviewer ran", result.Plan.Outcome)
+	}
+	if !strings.Contains(result.Plan.RollupMarkdown, "no reviewer ran for this change") {
+		t.Fatalf("rollup does not explain the withheld approval:\n%s", result.Plan.RollupMarkdown)
 	}
 }
 

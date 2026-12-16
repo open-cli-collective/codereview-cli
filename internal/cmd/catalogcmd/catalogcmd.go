@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -22,7 +23,8 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 		Short: "Inspect or refresh the model catalog",
 	}
 	cmd.AddCommand(newShowCommand(opts), newUpdateCommand(opts))
-	rootCmd.AddCommand(cmd)
+	// The model catalog is public data.
+	rootCmd.AddCommand(profilecmd.NoProfile(cmd))
 }
 
 type catalogView struct {

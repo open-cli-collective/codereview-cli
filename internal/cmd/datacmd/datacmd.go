@@ -7,15 +7,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
+	"github.com/open-cli-collective/codereview-cli/internal/appruntime"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdruntime"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
+	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
+	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -26,6 +32,7 @@ type commandFlags struct {
 	dryRun     bool
 	olderThan  time.Duration
 	keepLast   int
+	pr         string
 	yes        bool
 }
 
@@ -36,7 +43,8 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 		Short: "Manage local review data",
 	}
 	cmd.AddCommand(newShowCommand(opts), newPruneCommand(opts), newPurgeCommand(opts))
-	rootCmd.AddCommand(cmd)
+	// Run data is local and shared by every profile.
+	rootCmd.AddCommand(profilecmd.NoProfile(cmd))
 }
 
 func newShowCommand(opts *root.Options) *cobra.Command {
@@ -51,7 +59,10 @@ func newShowCommand(opts *root.Options) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			stats, err := datalifecycle.Show(cmd.Context(), datalifecycle.Options{Layout: layout, Store: store})
+			// Orphans are counted with the grace the configured retention
+			// gives prune. Show still works when the config cannot be loaded.
+			retention, _ := configuredRetention(opts, true)
+			stats, err := datalifecycle.Show(cmd.Context(), datalifecycle.Options{Layout: layout, Store: store}, retention)
 			if err != nil {
 				return err
 			}
@@ -71,13 +82,35 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "prune",
 		Short: "Prune old local review data",
-		Args:  exitcode.NoArgs("data prune accepts no arguments"),
+		Long: `Prune old local review data.
+
+Without --older-than, --keep-last or --pr, prune applies the configured
+data.retention window. --pr removes every run of one pull request whatever
+its age, for use once the PR has merged or closed, and with its last run the
+PR's own ledger row and reviewer cohorts. Runs in progress are skipped, not waited for, so prune
+runs while other reviews are running. Prune also removes ledger rows whose
+artifact directory is gone, unreferenced artifact directories, and git
+workspaces that no running review holds once their run is gone or they have
+sat idle past the window.`,
+		Args: exitcode.NoArgs("data prune accepts no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger := root.NewProgressLogger(opts)
 			olderThanChanged := cmd.Flags().Changed("older-than")
 			keepLastChanged := cmd.Flags().Changed("keep-last")
+			prChanged := cmd.Flags().Changed("pr")
 			if flags.olderThan > 0 && keepLastChanged {
 				return exitcode.Usage(fmt.Errorf("--older-than and --keep-last are mutually exclusive"))
+			}
+			if prChanged && (olderThanChanged || keepLastChanged) {
+				return exitcode.Usage(fmt.Errorf("--pr excludes --older-than and --keep-last"))
+			}
+			var prKey string
+			if prChanged {
+				key, err := prKeyFromURL(flags.pr)
+				if err != nil {
+					return exitcode.Usage(err)
+				}
+				prKey = key
 			}
 			if olderThanChanged && flags.olderThan <= 0 {
 				return exitcode.Usage(fmt.Errorf("--older-than must be positive"))
@@ -89,6 +122,10 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 			if keepLastChanged {
 				keepLast = &flags.keepLast
 			}
+			retention, err := configuredRetention(opts, olderThanChanged || keepLastChanged || prChanged)
+			if err != nil {
+				return err
+			}
 
 			layout, store, cleanup, err := openStore(cmd.Context(), logger, "data.prune", !flags.dryRun)
 			if err != nil {
@@ -96,7 +133,7 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 			}
 			defer cleanup()
 			if !flags.dryRun {
-				lock, lockErr := acquireDataLock(layout, "data prune")
+				lock, lockErr := acquirePruneLock(cmd.Context(), layout)
 				if lockErr != nil {
 					return lockErr
 				}
@@ -109,7 +146,9 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 			}, datalifecycle.PruneOptions{
 				OlderThan: flags.olderThan,
 				KeepLast:  keepLast,
+				PRKey:     prKey,
 				DryRun:    flags.dryRun,
+				Retention: retention,
 			})
 			if err != nil {
 				return err
@@ -136,7 +175,21 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.dryRun, "dry-run", false, "Report data that would be pruned without deleting")
 	cmd.Flags().DurationVar(&flags.olderThan, "older-than", 0, "Prune runs older than this duration")
 	cmd.Flags().IntVar(&flags.keepLast, "keep-last", -1, "Keep the newest N runs per post mode")
+	cmd.Flags().StringVar(&flags.pr, "pr", "", "Prune every run of this pull request (its URL), whatever its age")
 	return cmd
+}
+
+// prKeyFromURL returns the ledger key of the pull or merge request at raw.
+func prKeyFromURL(raw string) (string, error) {
+	ref, _, err := prref.ParsePullURL(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("--pr: %w", err)
+	}
+	key, err := statepaths.PRKey(ref.Host, ref.Owner, ref.Repo, ref.Number)
+	if err != nil {
+		return "", fmt.Errorf("--pr: %w", err)
+	}
+	return key, nil
 }
 
 func newPurgeCommand(opts *root.Options) *cobra.Command {
@@ -217,6 +270,40 @@ func (emptyLifecycleStore) ListRuns(context.Context) ([]ledger.Run, error) {
 
 func (emptyLifecycleStore) DeleteRun(context.Context, string) error {
 	return ledger.ErrNotFound
+}
+
+// pruneLockWait bounds how long an interactive prune waits for another prune,
+// usually the automatic pass at the start of a review, to finish. Tests
+// shorten it.
+var pruneLockWait = 2 * time.Minute
+
+// configuredRetention returns the data.retention policy. With an explicit
+// selector the window only bounds idle workspaces, so a config that cannot be
+// loaded falls back to the defaults instead of blocking the prune.
+func configuredRetention(opts *root.Options, explicitSelector bool) (datalifecycle.RetentionPolicy, error) {
+	cfg, err := cmdruntime.LoadConfig(opts)
+	if errors.Is(err, config.ErrNotConfigured) || (err != nil && explicitSelector) {
+		return datalifecycle.RetentionPolicy{}, nil
+	}
+	if err != nil {
+		return datalifecycle.RetentionPolicy{}, err
+	}
+	return appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
+}
+
+// acquirePruneLock serializes this prune with any other. A missing data root
+// returns no lock, for the same reason as acquireDataLock.
+func acquirePruneLock(ctx context.Context, layout statepaths.Layout) (*runlock.Lock, error) {
+	if _, err := os.Stat(layout.DataRoot); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	lock, err := datalifecycle.AcquirePruneLock(ctx, layout, pruneLockWait)
+	if errors.Is(err, datalifecycle.ErrPruneRunning) {
+		return nil, fmt.Errorf("data prune: another prune was still running after %s; retry later", pruneLockWait)
+	}
+	return lock, err
 }
 
 // acquireDataLock takes the data-root active-runs lock before a destructive

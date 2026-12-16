@@ -1509,6 +1509,29 @@ WHERE pr_key = ? AND profile = ? AND posting_identity = ?`, encodeTime(updatedAt
 	})
 }
 
+// DeletePR removes a pull request's own row and, by cascade, its reviewer
+// cohorts, once no run of the PR remains. It reports whether the row was
+// removed; a PR with runs left, or with no row, is left alone.
+func (s *Store) DeletePR(ctx context.Context, prKey string) (bool, error) {
+	if strings.TrimSpace(prKey) == "" {
+		return false, invalidInput("pr_key", prKey)
+	}
+	var deleted bool
+	err := s.write(ctx, func(ctx context.Context, db *sql.DB) error {
+		result, err := db.ExecContext(ctx, `DELETE FROM prs WHERE pr_key = ? AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.pr_key = prs.pr_key)`, prKey)
+		if err != nil {
+			return fmt.Errorf("ledger: delete pr: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("ledger: delete pr rows affected: %w", err)
+		}
+		deleted = affected > 0
+		return nil
+	})
+	return deleted, err
+}
+
 // DeleteReviewerCohort removes one cohort and its members.
 func (s *Store) DeleteReviewerCohort(ctx context.Context, scope ReviewerCohortScope) error {
 	if err := validateReviewerCohortScope(scope); err != nil {

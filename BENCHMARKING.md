@@ -21,9 +21,15 @@ the base profile plus explicit stage recipes and optional max-agent and
 concurrency overrides. A suite is the container that combines candidates and
 cases into a matrix.
 
-Profiles remain the account and execution context. They provide Git host/auth,
-reviewer identity, LLM provider/auth/adapter, configured agent sources, and
-review policy. Candidate stage recipes only adjust dry-run review runtime
+Profiles remain the account and execution context. `benchmark run` and
+`benchmark select` require `--profile <name>`, the account the benchmark uses.
+Each candidate names its own profile, which may differ in settings but must not
+declare a credential that the `--profile` one does not declare. A candidate on
+another account fails with exit 2 before anything runs; give it a suite of its
+own, or select the others with `--candidate`.
+
+A candidate's profile provides Git host/auth, reviewer identity, LLM
+provider/auth/adapter, configured agent sources, and review policy. Candidate stage recipes only adjust dry-run review runtime
 behavior. Candidate `stages.reviewers.agent_dirs` values are passed as
 additional trusted agent sources; they follow normal `cr review --agents-dir`
 precedence after profile and repo-local base-branch sources.
@@ -243,8 +249,8 @@ cr benchmark doctor .codereview/benchmarks/oss-model-cost-check.yml \
 Run the selected candidate x case matrix:
 
 ```bash
-cr benchmark run .codereview/benchmarks/oss-model-cost-check.yml
-cr benchmark run .codereview/benchmarks/oss-model-cost-check.yml \
+cr --profile work benchmark run .codereview/benchmarks/oss-model-cost-check.yml
+cr --profile work benchmark run .codereview/benchmarks/oss-model-cost-check.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr \
   --results-dir .cr-bench/results/debug-run \
@@ -255,8 +261,8 @@ Run the selected candidate x case matrix through the extracted selection phase
 only:
 
 ```bash
-cr benchmark select .codereview/benchmarks/oss-model-cost-check.yml
-cr benchmark select .codereview/benchmarks/oss-model-cost-check.yml \
+cr --profile work benchmark select .codereview/benchmarks/oss-model-cost-check.yml
+cr --profile work benchmark select .codereview/benchmarks/oss-model-cost-check.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr \
   --results-dir .cr-bench/results/debug-select \
@@ -477,24 +483,24 @@ candidates:
 Select exactly one route for each run. Direct selection requires both `--provider` and `--model`; candidate selection supplies the complete provider/model choice. Neither a single configured provider nor a single candidate is selected automatically:
 
 ```bash
-cr benchmark run identity.yml --provider typesafe --model jev-latest \
+cr --profile work benchmark run identity.yml --provider typesafe --model jev-latest \
   --expected-model jev-1.14.0 --max-calls 3 --results-dir ./jev-run
-cr benchmark run identity.yml --candidate jev --max-calls 3 --results-dir ./jev-candidate-run
-cr benchmark run identity.yml --provider openai --model gpt-6-luna --max-calls 3 --results-dir ./decisions-run
-cr benchmark run identity.yml --candidate decisions --max-calls 3 --results-dir ./decisions-candidate-run
-cr benchmark run identity.yml --provider cloudflare --model clef --allow-unverified-context --max-calls 3 --results-dir ./clef-run
-cr benchmark run identity.yml --candidate flash --allow-unverified-context --max-calls 3 --results-dir ./clef-flash-run
+cr --profile work benchmark run identity.yml --candidate jev --max-calls 3 --results-dir ./jev-candidate-run
+cr --profile work benchmark run identity.yml --provider openai --model gpt-6-luna --max-calls 3 --results-dir ./decisions-run
+cr --profile work benchmark run identity.yml --candidate decisions --max-calls 3 --results-dir ./decisions-candidate-run
+cr --profile work benchmark run identity.yml --provider cloudflare --model clef --allow-unverified-context --max-calls 3 --results-dir ./clef-run
+cr --profile work benchmark run identity.yml --candidate flash --allow-unverified-context --max-calls 3 --results-dir ./clef-flash-run
 ```
 
 `provider` is a user-defined connection name. Its required `kind` selects the adapter; this stack head supports `system_one`, `openai_decisions` and `cloudflare_clef`. Every provider requires `credential: {store, name}`. `store` is `local-os` for the built-in OS credential store or the ID of a store in `cr` configuration; `name` is a `codereview/<profile>` credential reference. The key name is fixed by provider kind and cannot be selected in the suite. `api_key_env` is rejected, and the command has no runtime environment-variable override. Existing `set-credential --from-env` is an optional setup ingress; it does not make runtime identity inference read environment variables. A named store must already exist in `cr` configuration. System One and OpenAI Decisions providers explicitly name an HTTPS endpoint. System One also requires `auth_scheme` (`api-key` or `bearer`) and may set `service_tier`; OpenAI Decisions uses fixed Bearer authentication and rejects `auth_scheme` and `service_tier`. Cloudflare Clef requires `account_id`, rejects `endpoint`, `auth_scheme` and `service_tier`, and uses fixed Bearer authentication. It constructs the route with the existing Cloudflare endpoint helper from the account ID and selected `clef` or `clef-flash` model; every candidate using Clef must use one of those selectors. The suite stores no key value. Configured System One and OpenAI endpoints receive the key and complete projected report text; URLs with user information, queries or fragments are rejected, and redirects are not followed. For TypeSafe Jev, choose the model from the account's [`GET /v1/models` catalog](https://docs.typesafe.ai/api/list-models); see the [System One API reference](https://docs.typesafe.ai/api/system-one). OpenAI Decisions accepts its string-choice subset; see the [Decisions API reference](https://developers.openai.com/api/reference/resources/decisions/methods/create) and [guide](https://developers.openai.com/api/docs/guides/decisions). See the [Cloudflare Clef model reference](https://developers.cloudflare.com/workers-ai/models/clef/), [output schema](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json) and [REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). The optional `expected_model` in a candidate or `--expected-model` in direct mode checks the exact returned model locally and is not sent to the provider. Without it, the requested model must match the response.
 
-For the YAML example, store keys using the fixed key for each provider kind. Supply the secret to each command on stdin; no key value belongs in the suite:
+For the YAML example, store keys using the fixed key for each provider kind. `benchmark run` refuses a provider credential that only a profile other than the `--profile` one declares; one that no profile declares is accepted. Supply the secret to each command on stdin; no key value belongs in the suite:
 
 ```bash
-cr set-credential --store local-os --name codereview/identity-typesafe --key system_one_api_key --stdin
-cr set-credential --store local-os --name codereview/identity-baseten --key system_one_api_key --stdin
-cr set-credential --store local-os --name codereview/identity-openai --key openai_api_key --stdin
-cr set-credential --store local-os --name codereview/identity-cloudflare --key cloudflare_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-typesafe --key system_one_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-baseten --key system_one_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-openai --key openai_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-cloudflare --key cloudflare_api_key --stdin
 ```
 
 Cloudflare can silently truncate text state to fit its remaining model context, and the response does not attest that it consumed the complete input. Clef runs therefore require `--allow-unverified-context` set to true, including for empty fixtures; supplying this flag for another adapter is a usage error. The resolved configuration and every Clef attempt are recorded with `context_status: "unverified"`, including valid answers. The acknowledgement does not relax local byte limits, model or answer validation, call budgets, retention or fail-stop behavior. Explicit truncation and context-overflow signals remain errors. A valid answer with unverified context is not evidence that all input was considered or that the model made a correct decision.

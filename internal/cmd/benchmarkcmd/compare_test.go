@@ -256,7 +256,7 @@ func TestCompareConsumesRealBenchmarkSelectArtifacts(t *testing.T) {
 	)
 
 	if err := root.Execute(selectCmd, []string{
-		"benchmark", "select", suitePath,
+		"--profile", "home", "benchmark", "select", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -578,7 +578,7 @@ func TestRunWritesComparisonArtifactsAndEmbedsAnchors(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,

@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdtest"
@@ -42,7 +43,7 @@ func TestInitNonInteractiveWritesConfigAndSecret(t *testing.T) {
 	store := newFakeInitStore(nil)
 	flags := defaultNonInteractiveInitOptionsForTest()
 	flags.gitTokenEnv = "CR_GIT_TOKEN"
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -60,27 +61,43 @@ func TestInitNonInteractiveWritesConfigAndSecret(t *testing.T) {
 	assertFakeStored(t, store, "default", credentials.GitTokenKey, "init-token")
 }
 
-func TestInitNonInteractiveNormalizesProfileNameCredentialRefs(t *testing.T) {
+func TestInitNonInteractiveRefusesInvalidProfileName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
-	t.Setenv("CR_REVIEWER_TOKEN", "reviewer-token")
-	store := newFakeInitStore(nil)
+	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "bad.profile", strings.NewReader(""), defaultNonInteractiveInitOptionsForTest(), newFakeInitStore(nil))
+	if got := exitcode.FromError(err); got != exitcode.UsageError {
+		t.Fatalf("error = %v (exit %d), want a usage error", err, got)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config after refused init: %v, want none", err)
+	}
+}
+
+func TestInitNonInteractiveRefusesAnotherProfilesDefaultCredential(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	t.Setenv("CR_GIT_TOKEN", "second-token")
 	flags := defaultNonInteractiveInitOptionsForTest()
-	flags.reviewerTokenEnv = "CR_REVIEWER_TOKEN"
-	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "bad.profile", strings.NewReader(""), flags, store)
-	if err != nil {
-		t.Fatalf("Execute: %v", err)
+	if _, _, err := runNonInteractiveInitWithFakeStore(t, path, "work", strings.NewReader(""), flags, newFakeInitStore(nil)); err != nil {
+		t.Fatalf("first init: %v", err)
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatalf("Load config: %v", err)
+	if err := config.Edit(path, nil, func(cfg *config.File) error {
+		renamed, _, err := configedit.RenameProfile(*cfg, "work", "home")
+		*cfg = renamed
+		return err
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
 	}
-	profile := cfg.Profiles["bad.profile"]
-	if profile.Git.Credential.Name != "codereview/bad_x2eprofile" {
-		t.Fatalf("Git.CredentialRef = %q, want normalized profile ref", profile.Git.Credential.Name)
+
+	store := newFakeInitStore(nil)
+	flags.gitTokenEnv = "CR_GIT_TOKEN"
+	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "work", strings.NewReader(""), flags, store)
+	if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), "cr --profile work init --non-interactive --git-credential-ref <credential-name>") {
+		t.Fatalf("error = %v (exit %d), want a usage error with the command that names another credential", err, got)
 	}
-	if profile.ReviewerCredentials == nil || profile.ReviewerCredentials.Credential.Name != "codereview/bad_x2eprofile-reviewer" {
-		t.Fatalf("ReviewerCredentials = %#v, want normalized reviewer ref", profile.ReviewerCredentials)
+	flags.gitRef = "codereview/work-2"
+	if _, _, err := runNonInteractiveInitWithFakeStore(t, path, "work", strings.NewReader(""), flags, store); err != nil {
+		t.Fatalf("init with its own credential: %v", err)
 	}
+	assertFakeStored(t, store, "work-2", credentials.GitTokenKey, "second-token")
 }
 
 func TestInitNonInteractiveWritesReviewerCredential(t *testing.T) {
@@ -91,7 +108,7 @@ func TestInitNonInteractiveWritesReviewerCredential(t *testing.T) {
 	flags := defaultNonInteractiveInitOptionsForTest()
 	flags.gitTokenEnv = "CR_GIT_TOKEN"
 	flags.reviewerTokenEnv = "CR_REVIEWER_TOKEN"
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -123,7 +140,7 @@ func TestInitNonInteractiveWritesGitHubAppReviewerConfigOnly(t *testing.T) {
 	flags.reviewerAuth = string(config.GitAuthModeGitHubApp)
 	flags.reviewerGitHubAppID = "12345"
 	store := newFakeInitStore(nil)
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -180,11 +197,11 @@ func TestInitGitHubAppReviewerRejectsTokenIngressBeforeRead(t *testing.T) {
 	}{
 		{
 			name: "stdin",
-			args: []string{"init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeGitHubApp), "--reviewer-token-stdin"},
+			args: []string{"--profile", "default", "init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeGitHubApp), "--reviewer-token-stdin"},
 		},
 		{
 			name: "env",
-			args: []string{"init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeGitHubApp), "--reviewer-token-from-env", "CR_REVIEWER_TOKEN"},
+			args: []string{"--profile", "default", "init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeGitHubApp), "--reviewer-token-from-env", "CR_REVIEWER_TOKEN"},
 			env:  map[string]string{"CR_REVIEWER_TOKEN": "reviewer-token"},
 		},
 	} {
@@ -290,7 +307,7 @@ func TestInitNonInteractiveWritesProviderSpecificAPIKeySecret(t *testing.T) {
 			flags.llmAuth = string(config.LLMAuthAPIKey)
 			flags.llmAdapter = string(tt.adapter)
 			flags.llmKeyEnv = "CR_LLM_KEY"
-			out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+			out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
@@ -321,7 +338,7 @@ func TestInitNonInteractiveWritesPiRPCProfile(t *testing.T) {
 	flags.llmProvider = string(config.LLMProviderPi)
 	flags.llmAuth = string(config.LLMAuthSubscription)
 	flags.llmAdapter = string(config.LLMAdapterPiRPC)
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -526,13 +543,14 @@ func TestInitRuntimeOnlyBackendIsCarriedIntoCredentialHint(t *testing.T) {
 
 	err := root.Execute(cmd, []string{
 		"--backend", "memory",
+		"--profile", "default",
 		"init",
 		"--non-interactive",
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !strings.Contains(errOut.String(), "cr set-credential --store local-os --name codereview/default --key git_token --stdin") {
+	if !strings.Contains(errOut.String(), "cr --profile default set-credential --store local-os --name codereview/default --key git_token --stdin") {
 		t.Fatalf("stderr = %q, want explicit local-os set-credential hint", errOut.String())
 	}
 }
@@ -544,6 +562,7 @@ func TestInitReviewerConfigOnlyCarriesBackendIntoCredentialHint(t *testing.T) {
 
 	err := root.Execute(cmd, []string{
 		"--backend", "file",
+		"--profile", "default",
 		"init",
 		"--non-interactive",
 		"--reviewer-credential-ref", "codereview/default-reviewer",
@@ -559,7 +578,7 @@ func TestInitReviewerConfigOnlyCarriesBackendIntoCredentialHint(t *testing.T) {
 	if reviewer == nil || reviewer.Credential.Name != "codereview/default-reviewer" {
 		t.Fatalf("reviewer credentials = %#v, want codereview/default-reviewer", reviewer)
 	}
-	if got := errOut.String(); !strings.Contains(got, "cr set-credential --store local-os --name codereview/default-reviewer --key git_token --stdin") {
+	if got := errOut.String(); !strings.Contains(got, "cr --profile default set-credential --store local-os --name codereview/default-reviewer --key git_token --stdin") {
 		t.Fatalf("stderr = %q, want explicit reviewer set-credential hint", got)
 	}
 	store := openFileStore(t)
@@ -581,7 +600,7 @@ func TestInitPersistsExplicitBackendWhenExistingAPIKeySatisfiesConfig(t *testing
 	flags := defaultNonInteractiveInitOptionsForTest()
 	flags.llmAuth = string(config.LLMAuthAPIKey)
 	flags.llmAdapter = string(config.LLMAdapterAnthropicAPI)
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -605,7 +624,7 @@ func TestInitAPIKeyAuthWithExistingKeyDoesNotPrintLLMFollowUpHint(t *testing.T) 
 	flags := defaultNonInteractiveInitOptionsForTest()
 	flags.llmAuth = string(config.LLMAuthAPIKey)
 	flags.llmAdapter = string(config.LLMAdapterAnthropicAPI)
-	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, store)
+	out, errOut, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, store)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -719,7 +738,7 @@ func TestInitAPIKeyAuthRejectsMissingSecretWithoutWritingDanglingConfig(t *testi
 	flags := defaultNonInteractiveInitOptionsForTest()
 	flags.llmAuth = string(config.LLMAuthAPIKey)
 	flags.llmAdapter = string(config.LLMAdapterAnthropicAPI)
-	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "", strings.NewReader(""), flags, newFakeInitStore(nil))
+	_, _, err := runNonInteractiveInitWithFakeStore(t, path, "default", strings.NewReader(""), flags, newFakeInitStore(nil))
 	if got := exitcode.FromError(err); got != exitcode.UsageError {
 		t.Fatalf("exit code = %d, want %d; err=%v", got, exitcode.UsageError, err)
 	}
@@ -845,7 +864,7 @@ func TestInitGitAuthModeFlagSupportsGitHubApp(t *testing.T) {
 	cmd, _, errOut := newTestCommand(path, strings.NewReader(""))
 
 	err := root.Execute(cmd, []string{
-		"init",
+		"--profile", "work", "init",
 		"--non-interactive",
 		"--git-auth-mode", string(config.GitAuthModeGitHubApp),
 		"--git-github-app-id", "12345",
@@ -858,11 +877,11 @@ func TestInitGitAuthModeFlagSupportsGitHubApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load config: %v", err)
 	}
-	if got.Profiles["default"].Git.AuthMode != config.GitAuthModeGitHubApp {
-		t.Fatalf("git.auth_mode = %q, want github_app", got.Profiles["default"].Git.AuthMode)
+	if got.Profiles["work"].Git.AuthMode != config.GitAuthModeGitHubApp {
+		t.Fatalf("git.auth_mode = %q, want github_app", got.Profiles["work"].Git.AuthMode)
 	}
-	if got.Profiles["default"].Git.GitHubApp == nil || got.Profiles["default"].Git.GitHubApp.AppID != "12345" {
-		t.Fatalf("git.github_app = %#v, want app_id 12345", got.Profiles["default"].Git.GitHubApp)
+	if got.Profiles["work"].Git.GitHubApp == nil || got.Profiles["work"].Git.GitHubApp.AppID != "12345" {
+		t.Fatalf("git.github_app = %#v, want app_id 12345", got.Profiles["work"].Git.GitHubApp)
 	}
 	stderr := errOut.String()
 	if strings.Contains(stderr, "--key "+credentials.GitHubAppIDKey+" --stdin") {
@@ -974,7 +993,7 @@ func TestInitLLMReviewerModelTierFlags(t *testing.T) {
 		cmd, _, _ := newTestCommand(path, strings.NewReader(""))
 
 		err := root.Execute(cmd, []string{
-			"init",
+			"--profile", "work", "init",
 			"--non-interactive",
 			"--llm-reviewer-model-tier", string(config.ModelTierLarge),
 		})
@@ -986,8 +1005,8 @@ func TestInitLLMReviewerModelTierFlags(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load config: %v", err)
 		}
-		if got.Profiles["default"].LLM.ReviewerModelTier != config.ModelTierLarge {
-			t.Fatalf("reviewer_model_tier = %q, want large", got.Profiles["default"].LLM.ReviewerModelTier)
+		if got.Profiles["work"].LLM.ReviewerModelTier != config.ModelTierLarge {
+			t.Fatalf("reviewer_model_tier = %q, want large", got.Profiles["work"].LLM.ReviewerModelTier)
 		}
 	})
 
@@ -1048,7 +1067,7 @@ func TestInitLLMReviewerModelTierFlags(t *testing.T) {
 func TestInitGitTokenIngressUnderGitHubAppRejectsBeforeReadingSecret(t *testing.T) {
 	cmd, _, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"), failReader{})
 	err := root.Execute(cmd, []string{
-		"init",
+		"--profile", "work", "init",
 		"--non-interactive",
 		"--git-auth-mode", string(config.GitAuthModeGitHubApp),
 		"--git-token-stdin",
@@ -1156,9 +1175,10 @@ func TestBuildNonInteractiveInitPlanDoesNotApplySideEffects(t *testing.T) {
 	loadConfigCalled := false
 	readSecretCalls := 0
 	opts := &root.Options{
-		Stdin:  strings.NewReader(""),
-		Stdout: &bytes.Buffer{},
-		Stderr: &bytes.Buffer{},
+		Profile: "default",
+		Stdin:   strings.NewReader(""),
+		Stdout:  &bytes.Buffer{},
+		Stderr:  &bytes.Buffer{},
 	}
 	deps := initDeps{
 		configPath: func(*root.Options) (string, error) {
@@ -1216,6 +1236,7 @@ func TestBuildNonInteractiveInitPlanDoesNotApplySideEffects(t *testing.T) {
 
 func TestBuildInteractiveInitWorkspaceCancelLeavesConfigAndKeyringUntouched(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -1247,9 +1268,10 @@ func TestBuildInteractiveInitWorkspaceCancelLeavesConfigAndKeyringUntouched(t *t
 
 func TestInitNonInteractiveBypassesInteractiveWorkspacePrompter(t *testing.T) {
 	opts := &root.Options{
-		Stdin:  strings.NewReader(""),
-		Stdout: &bytes.Buffer{},
-		Stderr: &bytes.Buffer{},
+		Profile: "default",
+		Stdin:   strings.NewReader(""),
+		Stdout:  &bytes.Buffer{},
+		Stderr:  &bytes.Buffer{},
 	}
 	deps := initDeps{prompters: prompters{runProfileV2: initPrompterFunc(func(initPromptContext) (initDraft, error) {
 		t.Fatal("interactive prompter called during non-interactive init")
@@ -2495,8 +2517,8 @@ func TestDeleteInteractiveInitProfilePrunesRoutesAndUndoRestores(t *testing.T) {
 	if len(next.cfg.RepositoryProfiles) != 1 || next.cfg.RepositoryProfiles[0].Profile != "home" {
 		t.Fatalf("repository_profiles after delete = %#v, want only home route", next.cfg.RepositoryProfiles)
 	}
-	if next.workspace == nil || next.workspace.profileName != "alpha" {
-		t.Fatalf("workspace after delete = %#v, want active alpha workspace", next.workspace)
+	if next.workspace != nil {
+		t.Fatalf("workspace after delete = %#v, want none: no other profile is picked", next.workspace)
 	}
 	if _, ok := next.pendingProfileDeletes["work"]; !ok {
 		t.Fatalf("pendingProfileDeletes = %#v, want work pending delete", next.pendingProfileDeletes)
@@ -2723,6 +2745,7 @@ func TestBuildInteractiveInitWorkspaceImportsGitScopeAndReviewerEntityInventory(
 
 func TestInitInteractivePromptDrivenFlowStillExportsReviewerNilAfterDraftInventoryImport(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -2780,6 +2803,7 @@ func TestInitInteractivePromptDrivenFlowStillExportsReviewerNilAfterDraftInvento
 
 func TestInitInteractivePromptDrivenFlowStillExportsSeparateReviewerAfterDraftInventoryImport(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -3381,7 +3405,7 @@ func TestWriteInitCredentialPlanHintsForDeferredGitHubAppUsesRequiredKeysOnly(t 
 	}
 	got := stderr.String()
 	for _, key := range []string{credentials.GitHubAppPrivateKeyKey} {
-		if !strings.Contains(got, "cr set-credential --store local-os --name codereview/rianjs-bot --key "+key+" --stdin") {
+		if !strings.Contains(got, "cr --profile <name> set-credential --store local-os --name codereview/rianjs-bot --key "+key+" --stdin") {
 			t.Fatalf("stderr = %q, want required setup hint for %s", got, key)
 		}
 	}
@@ -6038,6 +6062,7 @@ func TestRunInitWithDepsDeferredHintsUseSelectedSecretsStore(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -6085,7 +6110,7 @@ func TestRunInitWithDepsDeferredHintsUseSelectedSecretsStore(t *testing.T) {
 	if err := runInitWithDeps(&cobra.Command{}, opts, initOptions{}, deps); err != nil {
 		t.Fatalf("runInitWithDeps: %v", err)
 	}
-	if got := stderr.String(); !strings.Contains(got, "Next via Team Vault: cr set-credential --store team-vault --name codereview/work --key "+credentials.GitTokenKey+" --stdin") {
+	if got := stderr.String(); !strings.Contains(got, "Next via Team Vault: cr --profile work set-credential --store team-vault --name codereview/work --key "+credentials.GitTokenKey+" --stdin") {
 		t.Fatalf("stderr = %q, want deferred hint naming the selected credential store", got)
 	}
 }
@@ -6180,6 +6205,7 @@ func TestInitReviewerModelTierCopy(t *testing.T) {
 }
 
 func TestInitInteractivePromptBuildsPlanAndPreservesOutOfScopeFields(t *testing.T) {
+	statedirtest.Hermetic(t)
 	path := filepath.Join(t.TempDir(), "config.yml")
 	existing := apiKeyProfile("work", config.LLMProviderOpenAI)
 	existing.AgentSources = []string{"/tmp/agents"}
@@ -6212,6 +6238,7 @@ func TestInitInteractivePromptBuildsPlanAndPreservesOutOfScopeFields(t *testing.
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -6892,7 +6919,7 @@ func TestBubbleTeaInitRetentionEditorShowsLinearGlobalSettingsFlow(t *testing.T)
 		"Global settings",
 		"Configure behavior that applies across review profiles.",
 		"Run data",
-		"Maximum run-data age in days",
+		"Maximum run-data age",
 		"> 90",
 		"Global settings action",
 		"Stage global settings",
@@ -6916,7 +6943,7 @@ func TestBubbleTeaInitRetentionEditorShowsLinearGlobalSettingsFlow(t *testing.T)
 			previous = index
 		}
 	}
-	assertContentOrder("Global settings", "Run data", "Maximum run-data age in days", "Global settings action")
+	assertContentOrder("Global settings", "Run data", "Maximum run-data age", "Global settings action")
 }
 
 func TestBubbleTeaInitRetentionPrompterStagesEditedValue(t *testing.T) {
@@ -7029,8 +7056,8 @@ func TestBubbleTeaInitRetentionActionKeepsEditorOpenOnValidationError(t *testing
 		t.Fatalf("resultAction = %q, want empty", next.resultAction)
 	}
 	actionIndex := next.document.fieldIndexByID(initRetentionFieldAction)
-	if actionIndex < 0 || !strings.Contains(next.document[actionIndex].Error, "whole number") {
-		t.Fatalf("action error = %q, want whole-number validation", next.document[actionIndex].Error)
+	if actionIndex < 0 || !strings.Contains(next.document[actionIndex].Error, "whole days (90) or a duration") {
+		t.Fatalf("action error = %q, want days-or-duration validation", next.document[actionIndex].Error)
 	}
 }
 
@@ -7336,7 +7363,7 @@ func TestInitLinearEditorSelectMarkerWrapsAndMarksSelectedLines(t *testing.T) {
 	}
 }
 
-func TestValidateRetentionMaxAgeDaysUsesCurrentFieldCopy(t *testing.T) {
+func TestValidateRetentionMaxAgeUsesCurrentFieldCopy(t *testing.T) {
 	tests := []struct {
 		name  string
 		value string
@@ -7345,25 +7372,79 @@ func TestValidateRetentionMaxAgeDaysUsesCurrentFieldCopy(t *testing.T) {
 		{
 			name:  "non-number",
 			value: "abc",
-			want:  "maximum run-data age in days must be a whole number",
+			want:  "maximum run-data age must be whole days (90) or a duration of at least 1h (8h, 7d)",
 		},
 		{
-			name:  "negative",
+			name:  "negative days",
 			value: "-1",
-			want:  "maximum run-data age in days must be non-negative",
+			want:  "maximum run-data age must be non-negative",
+		},
+		{
+			name:  "negative duration",
+			value: "-8h",
+			want:  "maximum run-data age must be non-negative",
+		},
+		{
+			name:  "below the minimum",
+			value: "30m",
+			want:  "maximum run-data age must be whole days (90) or a duration of at least 1h (8h, 7d)",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateRetentionMaxAgeDays(tt.value)
+			err := validateRetentionMaxAge(tt.value)
 			if err == nil {
-				t.Fatalf("validateRetentionMaxAgeDays(%q) error = nil, want %q", tt.value, tt.want)
+				t.Fatalf("validateRetentionMaxAge(%q) error = nil, want %q", tt.value, tt.want)
 			}
 			if err.Error() != tt.want {
-				t.Fatalf("validateRetentionMaxAgeDays(%q) error = %q, want %q", tt.value, err.Error(), tt.want)
+				t.Fatalf("validateRetentionMaxAge(%q) error = %q, want %q", tt.value, err.Error(), tt.want)
 			}
 		})
+	}
+}
+
+func TestInitRetentionFieldStoresDaysOrDuration(t *testing.T) {
+	enforcement := config.RetentionManualOnly
+	tests := []struct {
+		name     string
+		value    string
+		wantDays *int
+		wantAge  string
+	}{
+		{name: "whole days stay max_age_days", value: "30", wantDays: intPtr(30)},
+		{name: "zero keeps forever as max_age_days", value: "0", wantDays: intPtr(0)},
+		{name: "hours become max_age", value: "8h", wantAge: "8h"},
+		{name: "day suffix becomes max_age", value: "7d", wantAge: "7d"},
+		{name: "blank resets to the default days", value: "", wantDays: intPtr(90)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			editor := initRetentionEditor(config.RetentionConfig{MaxAge: "8h", Enforcement: enforcement})
+			document := editor.Document
+			for index := range document {
+				if document[index].ID == initRetentionFieldMaxAge {
+					document[index].Value = tt.value
+				}
+			}
+			got, err := initRetentionFromDocument(config.RetentionConfig{MaxAge: "8h", Enforcement: enforcement}, document)
+			if err != nil {
+				t.Fatalf("initRetentionFromDocument(%q): %v", tt.value, err)
+			}
+			if got.MaxAge != tt.wantAge || !reflect.DeepEqual(got.MaxAgeDays, tt.wantDays) || got.Enforcement != enforcement {
+				t.Fatalf("retention = %#v (days %v), want max_age %q days %v", got, got.MaxAgeDays, tt.wantAge, tt.wantDays)
+			}
+			if err := config.ValidateRetention(got); err != nil {
+				t.Fatalf("ValidateRetention(%#v): %v", got, err)
+			}
+		})
+	}
+}
+
+func TestInitRetentionEditorPrefillsConfiguredDuration(t *testing.T) {
+	model := newInitLinearEditorModel(initRetentionEditor(config.RetentionConfig{MaxAge: "8h"}), 160, 24)
+	if view := model.View(); !strings.Contains(view, "> 8h") {
+		t.Fatalf("view missing the configured 8h window:\n%s", view)
 	}
 }
 
@@ -7446,6 +7527,7 @@ func TestInitInteractiveProfileSubflowBackPreservesBuiltWorkspace(t *testing.T) 
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -7519,6 +7601,7 @@ func TestInitInteractiveSecretsManagementBackPreservesEarlierRetentionDraft(t *t
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -10502,17 +10585,17 @@ func TestInitProfileV2ProfileNameUpdatesAutoManagedLLMCredentialName(t *testing.
 
 	model = focusInitProfileV2Field(t, model, initProfileV2FieldProfileName)
 	model = updateInitProfileV2ReadOnlyModel(t, model, tea.KeyMsg{Type: tea.KeyCtrlU})
-	model = typeInitProfileV2Text(t, model, "open-cli-collective/rianjs-bot")
+	model = typeInitProfileV2Text(t, model, "review-bot")
 
-	if got := model.document.fieldValue(initProfileV2FieldLLMCredentialName); got != "codereview/open-cli-collective_x2frianjs-bot-llm" {
-		t.Fatalf("LLM credential name after profile edit = %q, want normalized profile-derived ref", got)
+	if got := model.document.fieldValue(initProfileV2FieldLLMCredentialName); got != "codereview/review-bot-llm" {
+		t.Fatalf("LLM credential name after profile edit = %q, want profile-derived ref", got)
 	}
 	draft, err := model.validatedDraft()
 	if err != nil {
 		t.Fatalf("validatedDraft: %v", err)
 	}
-	if draft.LLMCredentialRef != "codereview/open-cli-collective_x2frianjs-bot-llm" {
-		t.Fatalf("draft.LLMCredentialRef = %q, want normalized profile-derived ref", draft.LLMCredentialRef)
+	if draft.LLMCredentialRef != "codereview/review-bot-llm" {
+		t.Fatalf("draft.LLMCredentialRef = %q, want profile-derived ref", draft.LLMCredentialRef)
 	}
 }
 
@@ -11128,7 +11211,7 @@ func newTestInitProfileV2EditorWithModelMap(profileName string, routeText string
 		Draft:            draft,
 		GitScopes:        testInitProfileV2GitScopes(),
 		SelectedGitScope: testInitProfileV2GitScopeName,
-		catalog:          llm.Catalog(),
+		config:           config.File{}.WithCatalog(llm.Catalog()),
 		Document:         document,
 	}
 }
@@ -11303,6 +11386,7 @@ func TestInitInteractiveMenuExitWithoutSaveLeavesConfigUntouched(t *testing.T) {
 		t.Fatalf("Load initial config: %v", err)
 	}
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -11345,6 +11429,7 @@ func TestInitInteractiveMenuStagesStandaloneRepositoryAccess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -11435,6 +11520,7 @@ func TestInitInteractiveMenuRepositoryAccessOverwritesExistingBundle(t *testing.
 	saveCredentialTestConfig(t, path, cfg)
 	var stdout bytes.Buffer
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &bytes.Buffer{},
@@ -11613,6 +11699,7 @@ func TestInitInteractiveMenuDeletesStandaloneRepositoryAccessAndEnablesSave(t *t
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -11838,6 +11925,7 @@ func TestInitInteractiveMenuWritesStandaloneRepositoryAccessPAT(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -11888,6 +11976,7 @@ func TestInitInteractiveMenuCarriesGlobalSettingsIntoFirstProfile(t *testing.T) 
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -11968,6 +12057,7 @@ func TestInitInteractiveMenuCanCreateMultipleProfilesBeforeSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12078,6 +12168,7 @@ func TestInitInteractiveMenuResumesUnsavedProfileAfterSwitchingProfiles(t *testi
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12213,6 +12304,7 @@ func TestInitInteractiveMenuFallbackDefaultPreservedWhenCreatingAnotherProfile(t
 		},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12291,6 +12383,7 @@ func TestInitInteractiveMenuFallbackDefaultPreservedWhenCreatingAnotherProfile(t
 }
 
 func TestInitInteractiveMenuRenameProfileReconcilesRoutes(t *testing.T) {
+	recorded := recordReviewRun(t, "work")
 	path := filepath.Join(t.TempDir(), "config.yml")
 	saveCredentialTestConfig(t, path, config.File{
 		RepositoryProfiles: []config.RepositoryProfile{
@@ -12386,8 +12479,13 @@ func TestInitInteractiveMenuRenameProfileReconcilesRoutes(t *testing.T) {
 		saveConfig: config.Save,
 	}
 
-	if err := runInitWithDeps(&cobra.Command{}, opts, initOptions{}, deps); err != nil {
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runInitWithDeps(cmd, opts, initOptions{}, deps); err != nil {
 		t.Fatalf("runInitWithDeps: %v", err)
+	}
+	if got := recorded(); got != "office" {
+		t.Fatalf("review run under %q after the rename, want office", got)
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -12415,6 +12513,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeRebuildsSecretPlanning(t *testing.T
 	path := filepath.Join(t.TempDir(), "config.yml")
 	writeRawCredentialTestConfig(t, path, "profiles: {}\n")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12548,6 +12647,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimePreservesUnrelatedProfileState(t *t
 	})
 	profile = normalizeTestProfileNamed("work", profile)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12644,6 +12744,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeNoOpSkipsStoreOnSaveAndPersistsGlob
 	})
 	wantProfile = normalizeTestProfileNamed("work", wantProfile)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12711,6 +12812,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeDoesNotOpenStoreForPromptContext(t 
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12754,6 +12856,7 @@ func TestInitInteractiveMenuFocusedBackKeepsSessionUntouched(t *testing.T) {
 		t.Fatalf("Load original config: %v", err)
 	}
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -12802,6 +12905,7 @@ func TestInitInteractiveMenuFocusedBackKeepsSessionUntouched(t *testing.T) {
 func TestInitInteractiveMenuFocusedReviewerEntityRebuildsSecretPlanning(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -13853,6 +13957,7 @@ func TestInitInteractiveMenuFocusedGitHubAppReviewerInlineWritesReadyWithoutHint
 	var stderr bytes.Buffer
 	privateKey := testReviewerGitHubAppPrivateKey()
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -13942,6 +14047,7 @@ func TestInitInteractiveMenuFocusedGitHubAppReviewerInlineWritesBeforeCommitAndD
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14017,6 +14123,7 @@ func TestInitInteractiveMenuLabelDerivedReviewerRefOverwritesExistingBundle(t *t
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14090,6 +14197,7 @@ func TestInitInteractiveMenuManualReviewerRefOverwritesExistingBundle(t *testing
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14160,6 +14268,7 @@ func TestInitInteractiveMenuFocusedPATReviewerPromptsForGitTokenOnly(t *testing.
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14213,6 +14322,7 @@ func TestInitInteractiveMenuFocusedUseGitReviewerSkipsReviewerCredentialPrompt(t
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14254,6 +14364,7 @@ func TestInitInteractiveMenuReviewerCredentialDecisionDropsAfterReviewerCleared(
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14330,6 +14441,7 @@ func TestInitInteractiveMenuReviewerCredentialDecisionDropsAfterReviewerRefChang
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -14416,6 +14528,7 @@ func TestInitInteractiveMenuReviewerSetNowDiscardDoesNotWriteConfigOrCredentials
 	cfg = config.Normalize(cfg)
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14483,6 +14596,7 @@ func TestInitInteractiveMenuReviewerBackWithoutStagingDiscardsInlineSecretWrites
 	cfg = config.Normalize(cfg)
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14540,6 +14654,7 @@ func TestInitInteractiveMenuReviewerCredentialStatusShowsStagedOnReentry(t *test
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14648,6 +14763,7 @@ func TestInitInteractiveMenuFocusedReviewerEntitySavePreservesCustomCredentialRe
 	}
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14741,6 +14857,7 @@ func TestInitInteractiveMenuFocusedReviewerEntityLabelOnlySaveSkipsCredentialWri
 	}
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14831,6 +14948,7 @@ func TestInitInteractiveMenuFocusedReviewerEntitySavePreservesExistingCredential
 	}
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14917,6 +15035,7 @@ func TestInitInteractiveMenuFocusedReviewerEntityPromptContextIncludesCredential
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -14968,6 +15087,7 @@ func TestInitInteractiveMenuFocusedReviewProfilesDoesNotOpenStoreForPromptContex
 		ExistingConfig:       cfg,
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15037,6 +15157,7 @@ func TestInitInteractiveMenuFocusedReviewerEntityDeleteUndoReturnsToMenu(t *test
 	}
 	saveCredentialTestConfig(t, path, cfg)
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15097,6 +15218,7 @@ func TestInitInteractiveMenuFocusedReviewerEntityStageReturnsToMenu(t *testing.T
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15156,6 +15278,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeStageReturnsToMenu(t *testing.T) {
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15204,6 +15327,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeStageReturnsToMenu(t *testing.T) {
 func TestInitInteractiveMenuCanCommitLLMRuntimeBeforeReviewProfile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15273,6 +15397,7 @@ func TestInitInteractiveMenuFocusedLLMRuntimeDeleteUndoReturnsToMenu(t *testing.
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15336,6 +15461,7 @@ func TestInitInteractiveLLMRuntimeDeletePersistsReplacementAndReloadsCleanly(t *
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15438,6 +15564,7 @@ func TestInitInteractiveMenuFocusedReviewProfileStageStaysInCategoryUntilBack(t 
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15506,6 +15633,7 @@ func TestInitInteractiveMenuFocusedReviewProfileDoesNotRunRouteSubprompt(t *test
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -15611,8 +15739,8 @@ func TestInitInteractiveMenuDeleteUndoAndSaveFlow(t *testing.T) {
 					ActionTarget: "work",
 				}, nil
 			case 2:
-				if got := prompt.ExistingProfileName; got != "home" {
-					t.Fatalf("second profile prompt ExistingProfileName = %q, want home after deleting active work profile", got)
+				if got := prompt.ExistingProfileName; got != "" {
+					t.Fatalf("second profile prompt ExistingProfileName = %q, want none after deleting the work profile", got)
 				}
 				if _, ok := prompt.PendingProfileDeletes["work"]; !ok {
 					t.Fatalf("PendingProfileDeletes = %#v, want work pending delete before undo", prompt.PendingProfileDeletes)
@@ -15725,6 +15853,7 @@ func TestInitInteractiveMenuFinalSaveSummarizesDeferredNonActiveProfile(t *testi
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -15839,6 +15968,7 @@ func TestInitInteractiveMenuFinalSaveSetNowWritesCredentialsAndMarksProfileReady
 	var finalizePrompt initFinalizePrompt
 	prompterCalls := 0
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -15926,6 +16056,7 @@ func TestInitInteractiveMenuFinalSaveMixedReadinessSummarizesPerProfileState(t *
 	var finalizePrompt initFinalizePrompt
 	prompterCalls := 0
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -16057,6 +16188,7 @@ func TestInitInteractiveMenuGlobalSettingsOnlySaveDoesNotFinalizeBootstrappedPro
 		},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16138,6 +16270,7 @@ func TestInitInteractiveMenuSecretsManagementOnlySaveDoesNotFinalizeBootstrapped
 		},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16202,6 +16335,7 @@ func TestInitInteractiveMenuFinalizeBackReturnsToMenu(t *testing.T) {
 		Profiles: map[string]config.Profile{"work": basicProfile("work")},
 	})
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16245,6 +16379,7 @@ func TestInitInteractiveMenuCancelAfterSecretEntryBeforeFinalSaveWritesNothing(t
 	store := newFakeInitStore(nil)
 	prompterCalls := 0
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16305,6 +16440,7 @@ func TestInitInteractiveMenuCancelAfterSecretEntryBeforeFinalSaveWritesNothing(t
 
 func TestInitInteractiveFinalizationKeyringOpenFailure(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16358,6 +16494,7 @@ func TestInitInteractiveFinalizationKeyringOpenFailure(t *testing.T) {
 func TestInitInteractiveMenuCanCommitSecretsStorageBeforeReviewProfile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16453,6 +16590,7 @@ func TestInitInteractiveMenuCanCommitDeletingLastSecretsStore(t *testing.T) {
 		Profiles: map[string]config.Profile{},
 	})
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -16528,7 +16666,7 @@ func TestApplyInteractiveInitSessionPlanRejectsInvalidConfigBeforeKeyringWrite(t
 			"codereview/broken": {credentials.GitTokenKey: "git-token"},
 		},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			storeOpened = true
 			return newFakeInitStore(nil), nil
@@ -16566,7 +16704,7 @@ func TestApplyInteractiveInitSessionPlanConfigSaveFailureAfterKeyringWritesRepor
 			"codereview/default": {credentials.GitTokenKey: "git-token"},
 		},
 	}
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			return errors.New("disk full")
@@ -16609,7 +16747,7 @@ func TestApplyInteractiveInitSessionPlanSummarizesSecretsStorageOnlyChanges(t *t
 		originalCfg: original,
 		cfg:         next,
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		saveConfig: func(string, config.File) error { return nil },
 	}, plan)
 	if err != nil {
@@ -16655,7 +16793,7 @@ func TestApplyInteractiveInitSessionPlanPartialKeyringWriteFailureReportsCleanup
 			"codereview/b": {credentials.GitTokenKey: "token-b"},
 		},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			t.Fatal("saveConfig called despite partial keyring write failure")
@@ -16687,7 +16825,7 @@ func TestApplyInteractiveInitSessionPlanOverwriteConflictFailsBeforeWrite(t *tes
 		},
 		overwriteRefs: map[string]bool{},
 	}
-	err := applyInteractiveInitSessionPlan(opts, initDeps{
+	err := applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			t.Fatal("saveConfig called despite overwrite conflict")
@@ -16755,7 +16893,7 @@ func TestApplyInteractiveInitSessionPlanWritesSeparateSecretsStoresIndependently
 		},
 	}
 	var opened []string
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			t.Fatal("legacy openStore called for named secrets-profile writes")
 			return nil, nil
@@ -16834,7 +16972,7 @@ func TestApplyInteractiveInitSessionPlanWritesReviewerSecretsToResolvedStore(t *
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) {
 			t.Fatal("legacy openStore called for named reviewer secrets")
 			return nil, nil
@@ -16909,7 +17047,7 @@ func TestApplyInteractiveInitSessionPlanNamedSecretsStoreWriteFailureStopsConfig
 			SecretsStore: resolved,
 		}},
 	}
-	err = applyInteractiveInitSessionPlan(opts, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), opts, initDeps{
 		openResolvedStore: func(resolved credentials.ResolvedSecretsStore, _ string, _ bool, _ config.File) (initStore, error) {
 			if resolved.ID != "work-1password" {
 				t.Fatalf("opened secrets profile %q, want work-1password", resolved.ID)
@@ -16933,6 +17071,7 @@ func TestApplyInteractiveInitSessionPlanNamedSecretsStoreWriteFailureStopsConfig
 func TestInitNonInteractiveBypassesInteractiveMenuPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17202,6 +17341,7 @@ func TestInitInteractiveRejectsNonInteractiveParityFlagsBeforePrompt(t *testing.
 func TestInitInteractiveDeferredLLMHintUsesExplicitLocalOSStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17264,7 +17404,7 @@ func TestInitInteractiveDeferredLLMHintUsesExplicitLocalOSStore(t *testing.T) {
 	if strings.Contains(stderr.String(), "--backend") {
 		t.Fatalf("stderr = %q, want no backend flag in deferred credential hint", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "cr set-credential --store local-os --name codereview/default-llm --key "+credentials.OpenAIAPIKeyKey+" --stdin") {
+	if !strings.Contains(stderr.String(), "cr --profile default set-credential --store local-os --name codereview/default-llm --key "+credentials.OpenAIAPIKeyKey+" --stdin") {
 		t.Fatalf("stderr = %q, want deferred llm follow-up hint without backend flag", stderr.String())
 	}
 }
@@ -17275,6 +17415,7 @@ func TestInitInteractiveCollectsClipboardGitSecretWithoutHint(t *testing.T) {
 	var stderr bytes.Buffer
 	var savedCfg config.File
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -17356,6 +17497,7 @@ func TestInitInteractiveSetNowOverwritesExistingTargetRef(t *testing.T) {
 		pastes:  []string{"new-token"},
 	}
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17391,6 +17533,7 @@ func TestInitInteractiveCanKeepExistingSecretsAfterInspectingTargetRef(t *testin
 	})
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &stderr,
@@ -17450,6 +17593,7 @@ func TestInitInteractiveCollectsGitHubAppBundle(t *testing.T) {
 	store := newFakeInitStore(nil)
 	var savedCfg config.File
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17520,6 +17664,7 @@ func TestInitInteractiveCollectsProviderSpecificLLMKey(t *testing.T) {
 	store := newFakeInitStore(nil)
 	var stderr bytes.Buffer
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &stderr,
@@ -17578,6 +17723,7 @@ func TestInitInteractiveCollectsProviderSpecificLLMKey(t *testing.T) {
 
 func TestInitInteractiveEmptyClipboardSecretDoesNotLeak(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "default",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17631,6 +17777,7 @@ func TestInitInteractiveEmptyClipboardSecretDoesNotLeak(t *testing.T) {
 
 func TestInitInteractiveRejectsKeepForChangedRefWithoutTargetBundle(t *testing.T) {
 	opts := &root.Options{
+		Profile:    "work",
 		Stdin:      strings.NewReader(""),
 		Stdout:     &bytes.Buffer{},
 		Stderr:     &bytes.Buffer{},
@@ -17687,22 +17834,22 @@ func TestInitRejectsInvalidSecretAndProfileInputs(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "two stdin secrets", args: []string{"init", "--non-interactive", "--git-token-stdin", "--llm-api-key-stdin"}},
-		{name: "git and reviewer stdin secrets", args: []string{"init", "--non-interactive", "--git-token-stdin", "--reviewer-token-stdin"}},
-		{name: "reviewer ref matches git ref", args: []string{"init", "--non-interactive", "--reviewer-credential-ref", "codereview/default"}},
-		{name: "unsupported git auth", args: []string{"init", "--non-interactive", "--git-auth-mode", string(config.GitAuthModeOAuthDevice)}},
-		{name: "git token ingress under github app", args: []string{"init", "--non-interactive", "--git-auth-mode", string(config.GitAuthModeGitHubApp), "--git-token-from-env", "CR_GIT_TOKEN"}},
-		{name: "unsupported reviewer auth", args: []string{"init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeOAuthDevice)}},
-		{name: "disable reviewer with reviewer auth", args: []string{"init", "--non-interactive", "--disable-reviewer", "--reviewer-auth-mode", string(config.GitAuthModePAT)}},
-		{name: "disable reviewer with reviewer secret", args: []string{"init", "--non-interactive", "--disable-reviewer", "--reviewer-token-from-env", "CR_REVIEWER_TOKEN"}},
-		{name: "empty reviewer env secret", args: []string{"init", "--non-interactive", "--reviewer-token-from-env", "CR_EMPTY_REVIEWER_TOKEN"}},
-		{name: "llm ingress under subscription auth", args: []string{"init", "--non-interactive", "--llm-api-key-from-env", "CR_LLM_KEY"}},
-		{name: "invalid reviewer model tier", args: []string{"init", "--non-interactive", "--llm-reviewer-model-tier", "flagship"}},
-		{name: "set and clear reviewer model tier", args: []string{"init", "--non-interactive", "--llm-reviewer-model-tier", string(config.ModelTierMedium), "--clear-llm-reviewer-model-tier"}},
-		{name: "obsolete keyring backend flags", args: []string{"init", "--non-interactive", "--keyring-backend", "file", "--reset-keyring-backend"}},
-		{name: "runtime backend with obsolete durable backend flag", args: []string{"--backend", "memory", "init", "--non-interactive", "--keyring-backend", "file"}},
-		{name: "pi rpc adapter without pi provider", args: []string{"init", "--non-interactive", "--llm-adapter", string(config.LLMAdapterPiRPC)}},
-		{name: "codex cli adapter without openai provider", args: []string{"init", "--non-interactive", "--llm-adapter", string(config.LLMAdapterCodexCLI)}},
+		{name: "two stdin secrets", args: []string{"--profile", "default", "init", "--non-interactive", "--git-token-stdin", "--llm-api-key-stdin"}},
+		{name: "git and reviewer stdin secrets", args: []string{"--profile", "default", "init", "--non-interactive", "--git-token-stdin", "--reviewer-token-stdin"}},
+		{name: "reviewer ref matches git ref", args: []string{"--profile", "default", "init", "--non-interactive", "--reviewer-credential-ref", "codereview/default"}},
+		{name: "unsupported git auth", args: []string{"--profile", "default", "init", "--non-interactive", "--git-auth-mode", string(config.GitAuthModeOAuthDevice)}},
+		{name: "git token ingress under github app", args: []string{"--profile", "default", "init", "--non-interactive", "--git-auth-mode", string(config.GitAuthModeGitHubApp), "--git-token-from-env", "CR_GIT_TOKEN"}},
+		{name: "unsupported reviewer auth", args: []string{"--profile", "default", "init", "--non-interactive", "--reviewer-auth-mode", string(config.GitAuthModeOAuthDevice)}},
+		{name: "disable reviewer with reviewer auth", args: []string{"--profile", "default", "init", "--non-interactive", "--disable-reviewer", "--reviewer-auth-mode", string(config.GitAuthModePAT)}},
+		{name: "disable reviewer with reviewer secret", args: []string{"--profile", "default", "init", "--non-interactive", "--disable-reviewer", "--reviewer-token-from-env", "CR_REVIEWER_TOKEN"}},
+		{name: "empty reviewer env secret", args: []string{"--profile", "default", "init", "--non-interactive", "--reviewer-token-from-env", "CR_EMPTY_REVIEWER_TOKEN"}},
+		{name: "llm ingress under subscription auth", args: []string{"--profile", "default", "init", "--non-interactive", "--llm-api-key-from-env", "CR_LLM_KEY"}},
+		{name: "invalid reviewer model tier", args: []string{"--profile", "default", "init", "--non-interactive", "--llm-reviewer-model-tier", "flagship"}},
+		{name: "set and clear reviewer model tier", args: []string{"--profile", "default", "init", "--non-interactive", "--llm-reviewer-model-tier", string(config.ModelTierMedium), "--clear-llm-reviewer-model-tier"}},
+		{name: "obsolete keyring backend flags", args: []string{"--profile", "default", "init", "--non-interactive", "--keyring-backend", "file", "--reset-keyring-backend"}},
+		{name: "runtime backend with obsolete durable backend flag", args: []string{"--backend", "memory", "--profile", "default", "init", "--non-interactive", "--keyring-backend", "file"}},
+		{name: "pi rpc adapter without pi provider", args: []string{"--profile", "default", "init", "--non-interactive", "--llm-adapter", string(config.LLMAdapterPiRPC)}},
+		{name: "codex cli adapter without openai provider", args: []string{"--profile", "default", "init", "--non-interactive", "--llm-adapter", string(config.LLMAdapterCodexCLI)}},
 	}
 	t.Setenv("CR_LLM_KEY", "llm-key")
 	t.Setenv("CR_GIT_TOKEN", "git-token")
@@ -17853,7 +18000,7 @@ func TestApplyInteractiveInitSessionPlanDeletesStaleReviewerKeyWithoutWrites(t *
 		}},
 	}
 	var saved bool
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			saved = true
@@ -17926,7 +18073,7 @@ func TestApplyInteractiveInitSessionPlanSaveFailureDoesNotDeleteStaleReviewerKey
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore:  func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error { return errors.New("disk full") },
 	}, plan)
@@ -17991,7 +18138,7 @@ func TestApplyInteractiveInitSessionPlanKeepsSharedRefPATKeyAfterStagedAuthSwitc
 		}},
 	}
 
-	err = applyInteractiveInitSessionPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
+	err = applyInteractiveInitSessionPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initDeps{
 		openStore:  func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error { return nil },
 	}, plan)
@@ -18050,7 +18197,7 @@ func TestApplyInitPlanDeletesStaleReviewerKeyWithoutWrites(t *testing.T) {
 		}},
 	}
 
-	err = applyInitPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
+	err = applyInitPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			return nil
@@ -18117,7 +18264,7 @@ func TestApplyInitPlanCleanupFailureLeavesSavedConfigAndReportsPartialCleanup(t 
 		}},
 	}
 	var saved bool
-	err = applyInitPlan(&root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
+	err = applyInitPlan(context.Background(), &root.Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, initOptions{}, initDeps{
 		openStore: func(string, bool, config.File) (initStore, error) { return store, nil },
 		saveConfig: func(string, config.File) error {
 			saved = true

@@ -96,6 +96,17 @@ thread analysis. A newer human reply after that marker reopens the thread. Local
 task and action state suppresses duplicate work only while the marked reply has
 not reached the PR.
 
+Thread analysis sees only the thread text. It cannot read the repository, so it
+answers a fix claim from what the human reply describes. A credible description
+gets an acknowledgement and resolution, and a vague one gets a question. It does
+not defer to a later pass: a full review re-analyzes a thread only after a newer
+human reply, so a deferred thread would stay open for good. Two things back
+this. A claimed fix that is not in the code is reported again by the next full
+review. When a review approves, it resolves each open finding thread where a
+human replied and the posting identity answered last without resolving, unless
+its reviewers raised the same finding again. The resolution reply names the
+approved commit. `resolve_threads: never` turns this off.
+
 ## Failure and idempotency behavior
 
 - Reviewer-local LLM failures remain isolated and retain any provider session

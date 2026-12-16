@@ -172,6 +172,9 @@ func newInferSystemOneTestCommand(t *testing.T, opts *root.Options, dependencies
 	if opts.Stdin == nil {
 		opts.Stdin = strings.NewReader("")
 	}
+	if opts.ConfigPath == "" {
+		opts.ConfigPath = savedTestConfig(t)
+	}
 	opts.Stdout = out
 	opts.Stderr = errOut
 	previousRuntime := identityProviderRuntimeFor
@@ -238,7 +241,7 @@ func translateLegacyInferSystemOneArgs(t *testing.T, args []string) ([]string, e
 	if err := os.WriteFile(suitePath, []byte(suite), 0o600); err != nil {
 		return nil, fmt.Errorf("write test identity suite: %w", err)
 	}
-	return append([]string{"benchmark", "run", suitePath, "--provider", "test"}, forwarded...), nil
+	return append([]string{"--profile", "home", "benchmark", "run", suitePath, "--provider", "test"}, forwarded...), nil
 }
 
 func writeInferSystemOneInput(t *testing.T, dir string, input reportidentity.Input) (string, []byte) {

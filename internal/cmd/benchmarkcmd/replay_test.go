@@ -266,6 +266,9 @@ func newReplayCommandForTest(t *testing.T, opts *root.Options) (*cobra.Command, 
 	if opts.Stdin == nil {
 		opts.Stdin = strings.NewReader("")
 	}
+	if opts.ConfigPath == "" {
+		opts.ConfigPath = savedTestConfig(t)
+	}
 	opts.Stdout = out
 	opts.Stderr = errOut
 	cmd, rootOpts := root.NewCommandWithOptions(opts)

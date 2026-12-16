@@ -4,6 +4,7 @@ package pireviewtoolcmd
 import (
 	"errors"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
@@ -26,5 +27,6 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Internal reviewer tool configuration")
-	rootCmd.AddCommand(cmd)
+	// The helper reads only the checkout its --config names.
+	rootCmd.AddCommand(profilecmd.NoProfile(cmd))
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
@@ -258,7 +259,7 @@ func RenderConfigText(w io.Writer, show ConfigShow) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(show.Data.Retention.MaxAgeDaysValue())); err != nil {
+	if err := writeRetentionMaxAge(w, NewConfigRetention(show.Data.Retention)); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", string(show.Data.Retention.Enforcement))
@@ -334,8 +335,13 @@ func RenderConfigPathJSON(w io.Writer, result ConfigPath) error {
 }
 
 // ConfigRetention is the presentation model for `cr config retention`.
+// MaxAge is the effective window in max_age syntax ("8h", "90d", or "0" to
+// keep forever), whichever key set it. MaxAgeDays carries the same window
+// when it is a whole number of days (0 for keep forever) and is omitted
+// otherwise.
 type ConfigRetention struct {
-	MaxAgeDays  int    `json:"max_age_days"`
+	MaxAge      string `json:"max_age"`
+	MaxAgeDays  *int   `json:"max_age_days,omitempty"`
 	Enforcement string `json:"enforcement"`
 }
 
@@ -345,10 +351,20 @@ func NewConfigRetention(retention config.RetentionConfig) ConfigRetention {
 	if enforcement == "" {
 		enforcement = config.DefaultRetentionConfig().Enforcement
 	}
-	return ConfigRetention{
-		MaxAgeDays:  retention.MaxAgeDaysValue(),
+	maxAge, _, err := retention.MaxAgeValue()
+	if err != nil {
+		// Loaded configs are validated; show an invalid value as written.
+		return ConfigRetention{MaxAge: strings.TrimSpace(retention.MaxAge), Enforcement: string(enforcement)}
+	}
+	result := ConfigRetention{
+		MaxAge:      config.FormatRetentionMaxAge(maxAge),
 		Enforcement: string(enforcement),
 	}
+	if maxAge%(24*time.Hour) == 0 {
+		days := int(maxAge / (24 * time.Hour))
+		result.MaxAgeDays = &days
+	}
+	return result
 }
 
 // RenderConfigRetentionText writes a stable human-readable retention summary.
@@ -356,10 +372,19 @@ func RenderConfigRetentionText(w io.Writer, result ConfigRetention) error {
 	if _, err := fmt.Fprintln(w, "Data retention:"); err != nil {
 		return err
 	}
-	if err := writeKV(w, "  Max age days", fmt.Sprint(result.MaxAgeDays)); err != nil {
+	if err := writeRetentionMaxAge(w, result); err != nil {
 		return err
 	}
 	return writeKV(w, "  Enforcement", result.Enforcement)
+}
+
+// writeRetentionMaxAge prints "Max age days" for a whole number of days, as
+// before max_age existed, and "Max age" for any other window.
+func writeRetentionMaxAge(w io.Writer, result ConfigRetention) error {
+	if result.MaxAgeDays != nil {
+		return writeKV(w, "  Max age days", fmt.Sprint(*result.MaxAgeDays))
+	}
+	return writeKV(w, "  Max age", result.MaxAge)
 }
 
 // RenderConfigRetentionJSON writes the retention summary as indented JSON.
@@ -592,6 +617,7 @@ type ConfigClear struct {
 	ActiveSecretsStore   *ConfigSecretsStore    `json:"active_secrets_profile,omitempty"`
 	DryRun               bool                   `json:"dry_run"`
 	Cleared              []ClearedCredentialRef `json:"cleared"`
+	Kept                 []KeptCredentialRef    `json:"kept,omitempty"`
 	ConfigProfileRemoved string                 `json:"config_profile_removed,omitempty"`
 	ConfigPathRemoved    string                 `json:"config_path_removed,omitempty"`
 	Cache                *CacheClear            `json:"cache,omitempty"`
@@ -599,8 +625,16 @@ type ConfigClear struct {
 
 // ClearedCredentialRef describes the keys removed from one credential ref.
 type ClearedCredentialRef struct {
-	Ref  string   `json:"ref"`
-	Keys []string `json:"keys"`
+	Ref   string   `json:"ref"`
+	Store string   `json:"store"`
+	Keys  []string `json:"keys"`
+}
+
+// KeptCredentialRef is a credential left in place because something else in the
+// config may use it.
+type KeptCredentialRef struct {
+	Ref   string `json:"ref"`
+	Store string `json:"store"`
 }
 
 // CacheClear describes cache cleanup performed by `config clear --all`.
@@ -641,6 +675,16 @@ func RenderConfigClearText(w io.Writer, result ConfigClear) error {
 	for _, cleared := range result.Cleared {
 		if _, err := fmt.Fprintf(w, "  - %s: %d key(s)\n", cleared.Ref, len(cleared.Keys)); err != nil {
 			return err
+		}
+	}
+	if len(result.Kept) > 0 {
+		if _, err := fmt.Fprintln(w, "Kept credentials something else in the config may use:"); err != nil {
+			return err
+		}
+		for _, kept := range result.Kept {
+			if _, err := fmt.Fprintf(w, "  - %s in store %s\n", kept.Ref, kept.Store); err != nil {
+				return err
+			}
 		}
 	}
 	if result.ConfigProfileRemoved != "" {

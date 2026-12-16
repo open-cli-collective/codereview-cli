@@ -348,7 +348,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "set initial credential",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",
@@ -363,7 +363,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "existing credential failure",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",
@@ -374,7 +374,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "set overwrite",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",

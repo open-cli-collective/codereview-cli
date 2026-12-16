@@ -61,7 +61,7 @@ func TestReviewAutomaticallyUpgradesCodexBeforeRuntimeAndOnlyOnce(t *testing.T) 
 						return app.Runtime{}, stop
 					})
 				})
-				args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, flags...)
+				args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, flags...)
 				if err := root.Execute(cmd, args); !errors.Is(err, stop) || !called {
 					t.Fatalf("Execute: %v, runtime called=%v", err, called)
 				}

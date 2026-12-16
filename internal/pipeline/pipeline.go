@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -562,7 +563,7 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 		return SelectionResult{}, Failure(FailureTerminal, err)
 	}
 	prepared.relocations = relocationReviewState{Manifest: manifest, BaseTree: baseTree, HeadTree: headTree, Symlinks: symlinks}
-	prepared.changedFiles = relocationReviewablePatchPaths(prepared.parsed.Patches, manifest.Moves)
+	prepared.changedFiles = reviewerAssignmentPaths(prepared.parsed.Patches, manifest.Moves)
 	if err := dossier.Prepare(ctx, dossierEnv(opts, prepared.artifacts), dossier.PreparationRequest{
 		Profile:                 req.Profile,
 		SelectionModelOverride:  req.SelectionModelOverride,
@@ -675,6 +676,27 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 	if !mode.live && strings.TrimSpace(runID) == "" {
 		runID = opts.newRunID()
 	}
+	// Hold the run's activity lock until the run returns, so retention in any
+	// process treats this run as in progress. Fail-open like the active-runs
+	// lock above.
+	releaseRun := datalifecycle.HoldRun(ctx, opts.Layout, runID, opts.emitWarning)
+	if resumedDryRun != nil {
+		// A prune may have deleted the dry run chosen above before the lock
+		// was held. Now that no prune can, look again, and start a fresh run
+		// if it is gone.
+		run, ok, err := findIncompleteDryRun(ctx, opts.Store, req, reviewCtx.reviewPR)
+		if err != nil {
+			releaseRun()
+			return Result{}, err
+		}
+		if !ok || run.RunID != runID {
+			releaseRun()
+			resumedDryRun = nil
+			runID = opts.newRunID()
+			releaseRun = datalifecycle.HoldRun(ctx, opts.Layout, runID, opts.emitWarning)
+		}
+	}
+	defer releaseRun()
 	if sameIdentity(reviewCtx.pr.Author, req.PostingIdentity) && req.Profile.ReviewerCredentials != nil && !req.AllowSelfReview {
 		return Result{}, fmt.Errorf("pipeline: reviewer credentials resolve to PR author %q; pass --allow-self-review to continue", req.PostingIdentity.Login)
 	}
@@ -764,7 +786,7 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 		return Result{}, Failure(FailureTerminal, err)
 	}
 	prepared.relocations = relocationReviewState{Manifest: manifest, BaseTree: baseTree, HeadTree: headTree, Symlinks: symlinks}
-	prepared.changedFiles = relocationReviewablePatchPaths(prepared.parsed.Patches, manifest.Moves)
+	prepared.changedFiles = reviewerAssignmentPaths(prepared.parsed.Patches, manifest.Moves)
 	if err := dossier.Prepare(ctx, dossierEnv(opts, prepared.artifacts), dossier.PreparationRequest{
 		RunID:                   run.RunID,
 		Profile:                 req.Profile,
@@ -870,7 +892,7 @@ func executeLLMPhases(ctx context.Context, opts Options, req Request, mode execu
 			return nil, false, err
 		}
 		cohortScope = ledger.ReviewerCohortScope{PRKey: prepared.prKey, Profile: req.ProfileName, PostingIdentity: runlifecycle.PostingKey(req.PostingIdentity)}
-		selection, reviewerResumeIDs, reusedCohort, err = loadReviewerCohort(ctx, opts, req, cohortScope, prepared.catalog, relocationReviewablePatchPaths(prepared.parsed.Patches, prepared.relocations.Manifest.Moves), maxAgents)
+		selection, reviewerResumeIDs, reusedCohort, err = loadReviewerCohort(ctx, opts, req, cohortScope, prepared.catalog, reviewerAssignmentPaths(prepared.parsed.Patches, prepared.relocations.Manifest.Moves), maxAgents)
 		if err != nil {
 			return executionPhaseFailure(err)
 		}
@@ -1399,8 +1421,9 @@ func runSelectionPhase(ctx context.Context, opts Options, req selectionPhaseRequ
 	}
 	model, effort := runtimeConfig.model, runtimeConfig.effort
 
-	// Deleted files remain visible in the manifest but are not reviewer obligations.
-	reviewerFiles := relocationReviewablePatchPaths(req.ParsedDiff.Patches, req.RelocationMoves)
+	// Deleted files stay visible in the manifest. reviewerAssignmentPaths
+	// assigns them only when nothing else in the change is reviewable.
+	reviewerFiles := reviewerAssignmentPaths(req.ParsedDiff.Patches, req.RelocationMoves)
 	promptInput, promptDeps, err := selectionPromptInputFromArtifacts(req.Artifacts, req.Threads, reviewerFiles)
 	knownThreadIDs := knownThreads(req.Threads)
 	if len(req.ThreadContext) > 0 {
@@ -2438,7 +2461,7 @@ func runReviewer(ctx context.Context, opts Options, req Request, runID string, p
 		return reviewerExecution{}, Failure(FailureTerminal, err)
 	}
 	model, effort := runtimeConfig.model, runtimeConfig.effort
-	changedFilePaths := relocationReviewablePatchPaths(parsed.Patches, resumeState.relocations.Manifest.Moves)
+	changedFilePaths := reviewerAssignmentPaths(parsed.Patches, resumeState.relocations.Manifest.Moves)
 	selected = filterSelectedReviewerAssignment(selected, changedFilePaths)
 	// A reviewer may cite its own assignment plus unassignable paths, nothing else.
 	assignmentScope := reviewerAssignmentScope(selected, changedFilePaths)
@@ -2556,130 +2579,144 @@ func runReviewer(ctx context.Context, opts Options, req Request, runID string, p
 	if reviewerToolEvidenceForcesIncomplete(session.Response.ReviewerToolEvidence) {
 		return execution, nil
 	}
-	repairSelected := llm.SelectedAgent{
-		AgentID:      selected.AgentID,
-		Rationale:    "complete coverage for readable files skipped by the primary review",
-		Files:        append([]string(nil), repairFiles...),
-		AllowedFiles: append([]string(nil), repairFiles...),
-	}
-	repairAssignment := resumeState.relocations.assignment(agent.ID, repairFiles)
-	repairTaskID := reviewerCoverageRepairTaskID(agent.ID)
-	// The repair only adds coverage, so its setup failures are isolated like its execution failures.
-	repairSetupFailed := func(err error) (reviewerExecution, error) {
-		execution.failure = &ReviewerFailure{
-			TaskID:  repairTaskID,
-			AgentID: agent.ID,
-			Error:   sanitizeTaskErrorForMarkdown(err),
+	// Each batch is one bounded pass; failures and fatal errors stop the remaining batches.
+	runRepairBatch := func(batchIndex int, batchFiles []string) (bool, error) {
+		repairSelected := llm.SelectedAgent{
+			AgentID:      selected.AgentID,
+			Rationale:    "complete coverage for readable files skipped by the primary review",
+			Files:        append([]string(nil), batchFiles...),
+			AllowedFiles: append([]string(nil), batchFiles...),
 		}
-		return execution, nil
-	}
-	repairPrompt, repairPromptDeps, err := buildReviewerCoverageRepairPromptWithRelocationAssignment(artifacts, pr, repairSelected, agent, changedFilePaths, repairAssignment)
-	if err != nil {
-		return repairSetupFailed(err)
-	}
-	if err := opts.checkAndPersistPromptBudget(artifacts, repairTaskID, "reviewer coverage repair", repairPrompt); err != nil {
-		return repairSetupFailed(err)
-	}
-	repairIdentity := reviewerCoverageRepairIdentity(agent.ID)
-	repairLogPath, err := artifacts.AgentLog(repairIdentity)
-	if err != nil {
-		return repairSetupFailed(err)
-	}
-	// Its own identity: reusing agent.ID would reset the primary pass's workspace and scratch.
-	repairRequest, cleanupRepairWorkspace, err := workbench.PrepareReviewerRequest(ctx, workbenchDeps(opts), opts.Adapter, artifacts, pr.Head.SHA, repairIdentity, repairSelected.AllowedFiles, model, effort, repairPrompt, repairLogPath, workbench.ReviewerOptions{
-		Offline: req.WithoutDiscussion, SymlinkMetadata: resumeState.relocations.Symlinks,
-		AddedPatchBlobs: resumeState.relocations.addedPatchBlobs(parsed.Patches, repairFiles),
-	})
-	if err != nil {
-		return repairSetupFailed(err)
-	}
-	if req.ReviewerFast {
-		repairRequest.Fast = true
-	}
-	defer func() {
-		if cleanupRepairWorkspace != nil {
-			if cleanupErr := cleanupRepairWorkspace(); cleanupErr != nil {
-				opts.emitWarning(fmt.Sprintf("cleanup coverage repair workspace for %s: %v", agent.ID, cleanupErr))
-			}
-		}
-	}()
-	repairDependencyTaskIDs := []string{taskID}
-	repairFingerprintDeps := append(append([]string(nil), repairDependencyTaskIDs...), repairPromptDeps...)
-	if req.ReviewerFast {
-		repairFingerprintDeps = append(repairFingerprintDeps, "fast=true")
-	}
-	repairFingerprintDeps = append(repairFingerprintDeps, "relocation-manifest="+repairAssignment.ManifestDigest, "relocation-assignment="+repairAssignment.AssignmentDigest, "symlink-metadata="+repairAssignment.SymlinkMetadataDigest, "symlink-contract="+symlinkInspectionContractVersion, "context-contract="+reviewerContextContractVersion)
-	if req.WithoutDiscussion {
-		repairFingerprintDeps = append(repairFingerprintDeps, "without_discussion=true")
-	}
-	repair, repairSession, repairLedgerSession, repairErr := runStructuredTask(ctx, opts, llmTaskSpec{
-		runID:             runID,
-		taskID:            repairTaskID,
-		phase:             "reviewer-coverage-repair",
-		dependencyTaskIDs: repairDependencyTaskIDs,
-		inputFingerprint:  llmlifecycle.Fingerprint(opts.Adapter.Name(), repairTaskID, "reviewer-coverage-repair", model, effort, repairPrompt, repairFingerprintDeps),
-		artifacts:         artifacts,
-		role:              ledger.SessionRoleReviewer,
-		agentID:           &agentID,
-		model:             model,
-		effort:            effort,
-		logPath:           repairLogPath,
-		prompt:            repairPrompt,
-		baseRequest:       repairRequest,
-		resumeSessionID:   session.ProviderReportedSessionID,
-		llmFailureStatus:  llmTaskStatusFailedIsolated,
-	}, func(data []byte) (llm.Findings, error) {
-		decoded, err := llm.DecodeFindings(data, llm.FindingsOptions{
-			KnownAgents:     map[string]bool{agent.ID: true},
-			ChangedFiles:    stringSet(repairFiles),
-			AssignmentFiles: stringSet(repairFiles),
-			HeadFiles:       safeHeadContextPaths(resumeState.relocations.HeadTree),
-			NewFindingID:    opts.newFindingID,
-		})
-		if err != nil {
-			return llm.Findings{}, err
-		}
-		decoded.RelocationReviewedFiles, decoded.RelocationDiagnostic = validateRelocationAssessment(decoded, repairAssignment, resumeState.relocations.HeadTree)
-		if repairAssignment.MoveCount > 0 {
-			decoded.RelocationAssessments = []llm.RelocationAssessmentRecord{{
-				Assessment: decoded.RelocationAssessment, ManifestDigest: repairAssignment.ManifestDigest,
-				AssignmentDigest: repairAssignment.AssignmentDigest, ReviewedFiles: append([]string(nil), decoded.RelocationReviewedFiles...),
-				Valid: decoded.RelocationDiagnostic == "", Diagnostic: decoded.RelocationDiagnostic,
-			}}
-		}
-		return decoded, nil
-	})
-	// No cohort session update here: that slot seeds the next run's primary review.
-	execution.sessions = append(execution.sessions, repairSession)
-	execution.ledgerSessions = appendSessionIfPresent(execution.ledgerSessions, repairLedgerSession)
-	execution.taskIDs = append(execution.taskIDs, repairTaskID)
-	if repairErr != nil {
-		var taskErr *llmTaskError
-		if errors.As(repairErr, &taskErr) && taskErr.status == llmTaskStatusFailedIsolated {
+		repairAssignment := resumeState.relocations.assignment(agent.ID, batchFiles)
+		repairIdentity := reviewerCoverageRepairBatchIdentity(agent.ID, batchIndex)
+		repairTaskID := reviewerTaskID(repairIdentity)
+		// The repair only adds coverage, so its setup failures are isolated like its execution failures.
+		repairSetupFailed := func(err error) (bool, error) {
 			execution.failure = &ReviewerFailure{
 				TaskID:  repairTaskID,
 				AgentID: agent.ID,
-				Error:   sanitizeTaskErrorForMarkdown(repairErr),
+				Error:   sanitizeTaskErrorForMarkdown(err),
 			}
+			return true, nil
+		}
+		repairPrompt, repairPromptDeps, err := buildReviewerCoverageRepairPromptWithRelocationAssignment(artifacts, pr, repairSelected, agent, changedFilePaths, repairAssignment)
+		if err != nil {
+			return repairSetupFailed(err)
+		}
+		if err := opts.checkAndPersistPromptBudget(artifacts, repairTaskID, "reviewer coverage repair", repairPrompt); err != nil {
+			return repairSetupFailed(err)
+		}
+		repairLogPath, err := artifacts.AgentLog(repairIdentity)
+		if err != nil {
+			return repairSetupFailed(err)
+		}
+		// Its own identity: reusing agent.ID would reset the primary pass's workspace and scratch.
+		repairRequest, cleanupRepairWorkspace, err := workbench.PrepareReviewerRequest(ctx, workbenchDeps(opts), opts.Adapter, artifacts, pr.Head.SHA, repairIdentity, repairSelected.AllowedFiles, model, effort, repairPrompt, repairLogPath, workbench.ReviewerOptions{
+			Offline: req.WithoutDiscussion, SymlinkMetadata: resumeState.relocations.Symlinks,
+			AddedPatchBlobs: resumeState.relocations.addedPatchBlobs(parsed.Patches, batchFiles),
+		})
+		if err != nil {
+			return repairSetupFailed(err)
+		}
+		if req.ReviewerFast {
+			repairRequest.Fast = true
+		}
+		defer func() {
+			if cleanupRepairWorkspace != nil {
+				if cleanupErr := cleanupRepairWorkspace(); cleanupErr != nil {
+					opts.emitWarning(fmt.Sprintf("cleanup coverage repair workspace for %s: %v", repairIdentity, cleanupErr))
+				}
+			}
+		}()
+		repairDependencyTaskIDs := []string{taskID}
+		repairFingerprintDeps := append(append([]string(nil), repairDependencyTaskIDs...), repairPromptDeps...)
+		if req.ReviewerFast {
+			repairFingerprintDeps = append(repairFingerprintDeps, "fast=true")
+		}
+		repairFingerprintDeps = append(repairFingerprintDeps, "relocation-manifest="+repairAssignment.ManifestDigest, "relocation-assignment="+repairAssignment.AssignmentDigest, "symlink-metadata="+repairAssignment.SymlinkMetadataDigest, "symlink-contract="+symlinkInspectionContractVersion, "context-contract="+reviewerContextContractVersion)
+		if req.WithoutDiscussion {
+			repairFingerprintDeps = append(repairFingerprintDeps, "without_discussion=true")
+		}
+		repair, repairSession, repairLedgerSession, repairErr := runStructuredTask(ctx, opts, llmTaskSpec{
+			runID:             runID,
+			taskID:            repairTaskID,
+			phase:             "reviewer-coverage-repair",
+			dependencyTaskIDs: repairDependencyTaskIDs,
+			inputFingerprint:  llmlifecycle.Fingerprint(opts.Adapter.Name(), repairTaskID, "reviewer-coverage-repair", model, effort, repairPrompt, repairFingerprintDeps),
+			artifacts:         artifacts,
+			role:              ledger.SessionRoleReviewer,
+			agentID:           &agentID,
+			model:             model,
+			effort:            effort,
+			logPath:           repairLogPath,
+			prompt:            repairPrompt,
+			baseRequest:       repairRequest,
+			resumeSessionID:   session.ProviderReportedSessionID,
+			llmFailureStatus:  llmTaskStatusFailedIsolated,
+		}, func(data []byte) (llm.Findings, error) {
+			decoded, err := llm.DecodeFindings(data, llm.FindingsOptions{
+				KnownAgents:     map[string]bool{agent.ID: true},
+				ChangedFiles:    stringSet(batchFiles),
+				AssignmentFiles: stringSet(batchFiles),
+				HeadFiles:       safeHeadContextPaths(resumeState.relocations.HeadTree),
+				NewFindingID:    opts.newFindingID,
+			})
+			if err != nil {
+				return llm.Findings{}, err
+			}
+			decoded.RelocationReviewedFiles, decoded.RelocationDiagnostic = validateRelocationAssessment(decoded, repairAssignment, resumeState.relocations.HeadTree)
+			if repairAssignment.MoveCount > 0 {
+				decoded.RelocationAssessments = []llm.RelocationAssessmentRecord{{
+					Assessment: decoded.RelocationAssessment, ManifestDigest: repairAssignment.ManifestDigest,
+					AssignmentDigest: repairAssignment.AssignmentDigest, ReviewedFiles: append([]string(nil), decoded.RelocationReviewedFiles...),
+					Valid: decoded.RelocationDiagnostic == "", Diagnostic: decoded.RelocationDiagnostic,
+				}}
+			}
+			return decoded, nil
+		})
+		// No cohort session update here: that slot seeds the next run's primary review.
+		execution.sessions = append(execution.sessions, repairSession)
+		execution.ledgerSessions = appendSessionIfPresent(execution.ledgerSessions, repairLedgerSession)
+		execution.taskIDs = append(execution.taskIDs, repairTaskID)
+		if repairErr != nil {
+			var taskErr *llmTaskError
+			if errors.As(repairErr, &taskErr) && taskErr.status == llmTaskStatusFailedIsolated {
+				execution.failure = &ReviewerFailure{
+					TaskID:  repairTaskID,
+					AgentID: agent.ID,
+					Error:   sanitizeTaskErrorForMarkdown(repairErr),
+				}
+				return true, nil
+			}
+			return true, repairErr
+		}
+		if reviewerToolEvidenceForcesIncomplete(repairSession.Response.ReviewerToolEvidence) {
+			// A repair that never proved its own tool use inspected nothing, so its claim cannot clear a skip.
+			repair.InspectedFiles = nil
+			repair.ContextFiles = nil
+			repair.RelocationReviewedFiles = nil
+			repair.RelocationDiagnostic = "coverage repair tool evidence was incomplete"
+			for i := range repair.RelocationAssessments {
+				repair.RelocationAssessments[i].Valid = false
+				repair.RelocationAssessments[i].ReviewedFiles = nil
+				repair.RelocationAssessments[i].Diagnostic = repair.RelocationDiagnostic
+			}
+		}
+		findings = mergeReviewerFindings(findings, repair)
+		execution.result = findings
+		for _, finding := range repair.Findings {
+			execution.findingSessions[finding.ID] = repairSession.RowID
+		}
+		return false, nil
+	}
+	for batchIndex, batchFiles := range reviewerCoverageRepairBatches(repairFiles) {
+		stop, err := runRepairBatch(batchIndex, batchFiles)
+		if err != nil {
+			return reviewerExecution{}, err
+		}
+		if stop {
 			return execution, nil
 		}
-		return reviewerExecution{}, repairErr
-	}
-	if reviewerToolEvidenceForcesIncomplete(repairSession.Response.ReviewerToolEvidence) {
-		// A repair that never proved its own tool use inspected nothing, so its claim cannot clear a skip.
-		repair.InspectedFiles = nil
-		repair.ContextFiles = nil
-		repair.RelocationReviewedFiles = nil
-		repair.RelocationDiagnostic = "coverage repair tool evidence was incomplete"
-		for i := range repair.RelocationAssessments {
-			repair.RelocationAssessments[i].Valid = false
-			repair.RelocationAssessments[i].ReviewedFiles = nil
-			repair.RelocationAssessments[i].Diagnostic = repair.RelocationDiagnostic
-		}
-	}
-	execution.result = mergeReviewerFindings(findings, repair)
-	for _, finding := range repair.Findings {
-		execution.findingSessions[finding.ID] = repairSession.RowID
 	}
 	return execution, nil
 }
@@ -2707,6 +2744,35 @@ func reviewerCoverageRepairIdentity(agentID string) string {
 
 func reviewerCoverageRepairTaskID(agentID string) string {
 	return reviewerTaskID(reviewerCoverageRepairIdentity(agentID))
+}
+
+// reviewerCoverageRepairBatchSize caps the files one repair pass is asked to
+// read. A broad reviewer handed a large residual in one pass reads a few files
+// and skips the rest again, so the residual is split into passes this size.
+const reviewerCoverageRepairBatchSize = 8
+
+// reviewerCoverageRepairBatches splits sorted repair files into consecutive
+// batches of at most reviewerCoverageRepairBatchSize.
+func reviewerCoverageRepairBatches(files []string) [][]string {
+	var batches [][]string
+	for len(files) > 0 {
+		size := min(len(files), reviewerCoverageRepairBatchSize)
+		batches = append(batches, files[:size:size])
+		files = files[size:]
+	}
+	return batches
+}
+
+// reviewerCoverageRepairBatchIdentity names one repair batch. The first batch
+// keeps the single-pass identity, so a pre-batching run with a repair set of at
+// most one batch resumes unchanged; later batches add ":<n>", which no agent
+// ID can end in because agent names cannot contain a colon.
+func reviewerCoverageRepairBatchIdentity(agentID string, batchIndex int) string {
+	identity := reviewerCoverageRepairIdentity(agentID)
+	if batchIndex == 0 {
+		return identity
+	}
+	return identity + ":" + strconv.Itoa(batchIndex+1)
 }
 
 // reviewerCoverageRepairFiles returns skipped assignment paths whose head
@@ -2978,11 +3044,7 @@ func defaultSessionName(req Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	scope, err := statepaths.ResumeScope(req.ProfileName, runlifecycle.PostingKey(req.PostingIdentity))
-	if err != nil {
-		return "", err
-	}
-	return "default:" + prKey + "__" + scope, nil
+	return statepaths.DefaultSessionName(prKey, req.ProfileName, runlifecycle.PostingKey(req.PostingIdentity))
 }
 
 func requiresDurableSessionMarker(adapter string) bool {
@@ -3078,13 +3140,10 @@ type planRunInputs struct {
 // make a human-opened thread eligible, and resolution does not remove an
 // eligible root.
 func currentPriorRoot(thread threadcontext.Thread) (reportidentitysnapshot.PriorRoot, bool) {
-	if len(thread.Comments) == 0 {
+	if !thread.OpenedByCRFinding() {
 		return reportidentitysnapshot.PriorRoot{}, false
 	}
 	opening := thread.Comments[0]
-	if !opening.AuthoredByPostingIdentity || !opening.HasFindingMarker {
-		return reportidentitysnapshot.PriorRoot{}, false
-	}
 	return reportidentitysnapshot.PriorRoot{
 		ID:       string(thread.ID),
 		FilePath: thread.Anchor.Path,
@@ -3114,6 +3173,21 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 			continue
 		}
 		out = append(out, reviewplan.ExistingThread{Path: root.FilePath, Body: root.Body})
+	}
+	return out
+}
+
+// awaitingFindingThreads maps the threads left waiting on the posting
+// identity to the opening finding, which the plan compares with this run's
+// findings.
+func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
+	var out []reviewplan.AwaitingThread
+	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
+		root, ok := currentPriorRoot(thread)
+		if !ok {
+			continue
+		}
+		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
 	}
 	return out
 }
@@ -3531,6 +3605,7 @@ var generatedLockfiles = map[string]bool{
 	"npm-shrinkwrap.json": true,
 	"yarn.lock":           true,
 	"pnpm-lock.yaml":      true,
+	"bun.lock":            true,
 	"bun.lockb":           true,
 	"go.sum":              true,
 	"Gemfile.lock":        true,
@@ -3540,6 +3615,7 @@ var generatedLockfiles = map[string]bool{
 	"Podfile.lock":        true,
 	"flake.lock":          true,
 	"mix.lock":            true,
+	"packages.lock.json":  true,
 }
 
 // isGeneratedLockfile reports whether path is a dependency lockfile a reviewer
@@ -3618,7 +3694,8 @@ func mentionableExtraPaths(patches []FilePatch) []string {
 
 // reviewablePatchPaths returns changed paths that a reviewer can inspect at
 // the head. Deleted and empty added paths remain in ParsedDiff and the dossier,
-// but are not a reviewer assignment or coverage obligation.
+// but are not a coverage obligation. reviewerAssignmentPaths assigns them when
+// a change has nothing else to review.
 func reviewablePatchPaths(patches []FilePatch) []string {
 	return excludeFiles(patchPaths(patches), contentlessPatchPaths(patches))
 }
@@ -3682,6 +3759,7 @@ func buildReviewerCoverageWithRelocations(selected []llm.SelectedAgent, results 
 	if len(selected) == 0 && len(changedFiles) == 0 {
 		return nil
 	}
+	allChanged := copySortedStrings(changedFiles)
 	// Generated lockfiles and contentless files (deleted, or added empty) are not
 	// a review obligation: exclude them so neither a reviewer that skips one nor
 	// an unassigned one blocks approval.
@@ -3768,6 +3846,17 @@ func buildReviewerCoverageWithRelocations(selected []llm.SelectedAgent, results 
 			Status:       reviewerCoverageIncompleteUnassigned,
 			SkippedFiles: copySortedStrings(unassigned),
 			Diagnostic:   "changed files were not assigned to a selected reviewer",
+		})
+	}
+	if len(out) == 0 && len(allChanged) > 0 {
+		// Every changed file was exempt and no reviewer ran. Exempt files carry
+		// no coverage obligation, but an approval still claims the change was
+		// reviewed, so the review is incomplete.
+		out = append(out, reviewplan.ReviewerCoverageSummary{
+			AgentID:      "unassigned",
+			Status:       reviewerCoverageIncompleteUnassigned,
+			SkippedFiles: allChanged,
+			Diagnostic:   "no reviewer ran for this change",
 		})
 	}
 	return out
@@ -3964,6 +4053,7 @@ func (opts Options) buildPlan(req Request, pr gitprovider.PR, postMode reviewpla
 		ThreadActions:                 threadActions,
 		ThreadResponses:               append([]review.ThreadResponseAction(nil), runInputs.threadResponses...),
 		ExistingThreads:               existingFindingThreads(runInputs.threadContext),
+		AwaitingThreads:               awaitingFindingThreads(runInputs.threadContext),
 		RepoGuidanceUnavailable:       dossier.RepoGuidanceUnavailableReason(runInputs.repoSources) != "",
 		RepoGuidanceUnavailableReason: dossier.RepoGuidanceUnavailableReason(runInputs.repoSources),
 		EventOptions: reviewplan.EventOptions{

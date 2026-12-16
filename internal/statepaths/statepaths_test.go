@@ -252,6 +252,15 @@ func TestRunPaths(t *testing.T) {
 	if lockFile != paths.LockFile {
 		t.Fatalf("LockFile() = %q, want Run().LockFile %q", lockFile, paths.LockFile)
 	}
+	// Retention finds a live run's lock from its ledger row, so the path from
+	// the row's fields must be the one the run itself holds.
+	keyLock, err := layout.RunKeyLockFile(prKey, spec.HeadSHA, spec.BaseSHA, spec.Profile, spec.PostingIdentity)
+	if err != nil {
+		t.Fatalf("RunKeyLockFile: %v", err)
+	}
+	if keyLock != lockFile {
+		t.Fatalf("RunKeyLockFile() = %q, want LockFile() %q", keyLock, lockFile)
+	}
 	if got := layout.HTTPCacheDir(); got != filepath.Join("cache", "http") {
 		t.Fatalf("HTTPCacheDir = %q", got)
 	}
@@ -666,5 +675,66 @@ func assertDir0700(t *testing.T, dir string) {
 		if perm := info.Mode().Perm(); perm != 0o700 {
 			t.Fatalf("%s mode = %o, want 0700", dir, perm)
 		}
+	}
+}
+
+func TestLockPathsRejectUnsafeSegments(t *testing.T) {
+	layout := NewLayout("data", "cache")
+	for _, runID := range []string{"", "  ", ".", "..", "a/b", `a\b`} {
+		if path, err := layout.RunActivityLock(runID); err == nil {
+			t.Errorf("RunActivityLock(%q) = %q, want error", runID, path)
+		}
+	}
+	if path, err := layout.RunActivityLock("run-1"); err != nil || path != filepath.Join("data", "locks", "runs", "run-1.lock") {
+		t.Errorf("RunActivityLock(run-1) = %q, %v", path, err)
+	}
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, prKey := range []string{"", "..", "a/b"} {
+		if path, err := layout.RunKeyLockFile(prKey, sha, sha, "default", "bot"); err == nil {
+			t.Errorf("RunKeyLockFile(%q) = %q, want error", prKey, path)
+		}
+	}
+}
+
+func TestRenameDefaultSession(t *testing.T) {
+	name, err := DefaultSessionName("github.com_example_my%5Frepo_1", "a_b", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := DefaultSessionName("github.com_example_my%5Frepo_1", "c_d", "bot_user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := RenameDefaultSession(name, "a_b", "c_d"); !ok || got != want {
+		t.Errorf("RenameDefaultSession = %q, %v; want %q", got, ok, want)
+	}
+	for _, other := range []string{"daily", "a_b", "default:notes", want} {
+		if got, ok := RenameDefaultSession(other, "a_b", "c_d"); ok || got != other {
+			t.Errorf("RenameDefaultSession(%q) = %q, %v; want it unchanged", other, got, ok)
+		}
+	}
+}
+
+func TestProfileLockSeparatesEveryName(t *testing.T) {
+	layout := Layout{DataRoot: t.TempDir()}
+	paths := map[string]string{}
+	// Two letter cases, a Windows device name, a separator, and a name longer
+	// than a file name can be.
+	for _, name := range []string{"work", "Work", "con", "a/b", strings.Repeat("x", 300)} {
+		path, err := layout.ProfileLock(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(path) != filepath.Join(layout.LocksRoot(), "profiles") || len(filepath.Base(path)) > 100 {
+			t.Errorf("ProfileLock(%.10q) = %s", name, path)
+		}
+		key := strings.ToLower(path)
+		if other, taken := paths[key]; taken {
+			t.Errorf("%q and %q share a lock file", name, other)
+		}
+		paths[key] = name
+	}
+	if _, err := layout.ProfileLock(""); err == nil {
+		t.Error("ProfileLock accepts an empty name")
 	}
 }

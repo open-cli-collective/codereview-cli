@@ -62,6 +62,9 @@ type Status struct {
 	LatestCRComment         *Comment
 	LatestHumanReplyAfterCR *Comment
 	PendingHumanReply       bool
+	// HasHumanReply is true when anyone other than the posting identity has
+	// commented in the thread.
+	HasHumanReply bool
 }
 
 // ThreadSummary is compact reviewer context for a provider-resolved or
@@ -137,6 +140,41 @@ func PendingCRAuthoredFindingThreads(threads []Thread) []Thread {
 			continue
 		}
 		if !thread.Status.CRAuthoredFinding || !thread.Status.PendingHumanReply {
+			continue
+		}
+		out = append(out, thread)
+	}
+	return out
+}
+
+// OpenedByCRFinding reports whether the posting identity opened the thread
+// with a finding. CRAuthoredFinding is also true for a thread a human opened
+// that CR answered with a marked reply.
+func (thread Thread) OpenedByCRFinding() bool {
+	if len(thread.Comments) == 0 {
+		return false
+	}
+	opening := thread.Comments[0]
+	return opening.AuthoredByPostingIdentity && opening.HasFindingMarker
+}
+
+// AwaitingCRReplyFindingThreads filters to unresolved threads CR opened with a
+// finding, where a human replied and CR answered last without a summary.
+// PendingCRAuthoredFindingThreads takes the threads with a newer human reply,
+// so together the two cover every unresolved CR-opened finding thread a human
+// replied to that CR has not settled with a summary. Nothing analyzes these threads
+// again until a human replies, so an approving review closes them.
+func AwaitingCRReplyFindingThreads(threads []Thread) []Thread {
+	out := make([]Thread, 0, len(threads))
+	for _, thread := range threads {
+		if thread.Resolved {
+			continue
+		}
+		status := thread.Status
+		if !status.CRAuthoredFinding || !status.HasHumanReply || status.PendingHumanReply || status.HasCRSummary {
+			continue
+		}
+		if !thread.OpenedByCRFinding() {
 			continue
 		}
 		out = append(out, thread)
@@ -227,6 +265,9 @@ func statusForComments(comments []Comment) Status {
 	latestCRIndex := -1
 	for i := range comments {
 		comment := &comments[i]
+		if !comment.AuthoredByPostingIdentity {
+			status.HasHumanReply = true
+		}
 		if comment.AuthoredByPostingIdentity && (comment.HasFindingMarker || comment.HasThreadReplyMarker) {
 			status.CRAuthoredFinding = true
 		}

@@ -19,19 +19,22 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
 )
 
-func identityShadowSystemOneKeyResolver(cfg config.File, stores *runtimeCredentialStores) func(context.Context, string, string) (string, error) {
-	resolve := identityJudgeKeyResolver(cfg, stores)
+func identityShadowSystemOneKeyResolver(cfg config.File, profileName string, stores *runtimeCredentialStores) func(context.Context, string, string) (string, error) {
+	resolve := identityJudgeKeyResolver(cfg, profileName, stores)
 	return func(ctx context.Context, storeID, name string) (string, error) {
 		return resolve(ctx, "system_one", identityshadow.Credential{Store: storeID, Name: name})
 	}
 }
 
-func identityJudgeKeyResolver(cfg config.File, stores *runtimeCredentialStores) func(context.Context, string, identityshadow.Credential) (string, error) {
+func identityJudgeKeyResolver(cfg config.File, profileName string, stores *runtimeCredentialStores) func(context.Context, string, identityshadow.Credential) (string, error) {
 	return func(ctx context.Context, kind string, ref identityshadow.Credential) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		location := config.CredentialLocation{Store: ref.Store, Name: ref.Name}
+		if err := credentials.CheckOwner(cfg, profileName, location); err != nil {
+			return "", err
+		}
 		_, reader, err := stores.Open(location)
 		if err != nil {
 			return "", err
