@@ -1,28 +1,43 @@
 {
   "schema_version": 1,
-  "revision": "baseline-2026-10-30",
-  "generated_at": "2026-10-30",
+  "revision": "baseline-2026-12-17",
+  "generated_at": "2026-12-17",
   "files": {
     "runtimes.csv": "c8259b7dd4ea3a9ab149656c74a3e37fa58874ecb57d75a59ff4b8642a32ff0d",
-    "models.csv": "5c2f47df5eb9a83e9b0aab446f74bf4a667bf01f01b3b90a25316e05631b9eb2",
-    "defaults.csv": "7d7ee13a060a70130597b35708d13baddd3f6576cf7aa7f986d7532918734531",
-    "pricing.csv": "236305213c9876472c4efad072e9c3bb07cbfe20276dd70b65d6fd9729131447"
+    "models.csv": "77524c237629a6671feff7dad9e76042b61600c273f605f0a694c623531d0990",
+    "defaults.csv": "448757d84110f330599aec190cefef0845cbb046fb30ddebf3a97ac18baef6e8",
+    "pricing.csv": "0f08f5717e0d6a98fa5d5856a0f21b9040e857658ccdaecf129acc9c87a7a847"
   },
   "sources": [
     {
       "kind": "official",
-      "path": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-      "revision": "gpt-6.1-sol-2026-10-02"
+      "path": "https://platform.claude.com/docs/en/models/fable-5-2/overview",
+      "revision": "claude-fable-5-2-2026-12-17"
     },
     {
       "kind": "official",
-      "path": "https://platform.claude.com/docs/en/models/sonnet-5-5/overview",
-      "revision": "claude-sonnet-5-5-2026-10-02"
+      "path": "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+      "revision": "claude-haiku-5-5-2026-12-17"
+    },
+    {
+      "kind": "official",
+      "path": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "revision": "gpt-6.2-astra-2026-12-17"
+    },
+    {
+      "kind": "official",
+      "path": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "revision": "gpt-6.2-sol-2026-12-17"
+    },
+    {
+      "kind": "official",
+      "path": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "revision": "gpt-6.3-astra-2026-12-17"
     },
     {
       "kind": "harness",
       "path": "https://learn.chatgpt.com/docs/agent-configuration/speed",
-      "revision": "codex-speed-2026-10-02"
+      "revision": "codex-speed-2026-12-17"
     }
   ]
 }

@@ -64,7 +64,7 @@ func TestWorkstreamUsageUsesInjectedCatalogPricingBasis(t *testing.T) {
 	in := 1_000_000
 	out := 1_000_000
 	workstream := workstreamUsageFromTotalsForCatalog("reviewer", workstreamTotals{
-		model: "claude-sonnet-5",
+		model: "claude-sonnet-5-5",
 		usage: llm.Usage{TokensIn: &in, TokensOut: &out, Speed: "standard"},
 	}, catalog)
 	if workstream.CostUSD == nil {
@@ -1378,7 +1378,7 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
 	provider.diff.Raw = smallDiff("main.go") + smallDiff("other.go")
-	req.ReviewerModelOverride = "claude-opus-4-8"
+	req.ReviewerModelOverride = "claude-fable-5-2"
 	req.ReviewerFast = true
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
@@ -1417,7 +1417,7 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 	}
 	assertReviewerRuntimeArtifact(t, result.Artifacts.AgentSourcesJSON, "harness:reviewer", reviewerRuntimeResolution{
 		Mode:           "override",
-		ResolvedModel:  "claude-opus-4-8",
+		ResolvedModel:  "claude-fable-5-2",
 		ResolvedEffort: "medium",
 		Fast:           true,
 		FastIgnored:    false,
@@ -4366,7 +4366,7 @@ func TestDryRunFastAppliesOnlyToReviewerAndRecordsArtifact(t *testing.T) {
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
-	req.ReviewerModelOverride = "claude-opus-4-8"
+	req.ReviewerModelOverride = "claude-fable-5-2"
 	req.ReviewerFast = true
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
 	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
@@ -4396,7 +4396,7 @@ func TestDryRunFastAppliesOnlyToReviewerAndRecordsArtifact(t *testing.T) {
 	}
 	assertReviewerRuntimeArtifact(t, result.Artifacts.AgentSourcesJSON, "harness:reviewer", reviewerRuntimeResolution{
 		Mode:           "override",
-		ResolvedModel:  "claude-opus-4-8",
+		ResolvedModel:  "claude-fable-5-2",
 		ResolvedEffort: "medium",
 		Fast:           true,
 		FastIgnored:    false,

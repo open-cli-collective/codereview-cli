@@ -385,7 +385,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 			}
 			profile.LLM = cfg.LLMRuntimes[profile.LLMRuntime]
 			if changed {
-				if _, err := fmt.Fprintf(opts.Stderr, "Updated Codex review settings: small=gpt-6-luna/max, medium=gpt-6.1-sol/low, large=gpt-6.1-sol/medium; removed old effort ceilings. Customize with cr --profile %q config llm models set <tier> <model> or cr --profile %q config llm efforts set <tier> <effort>.\n", profileName, profileName); err != nil {
+				if _, err := fmt.Fprintf(opts.Stderr, "Updated Codex review settings: small=gpt-6-luna/max, medium=gpt-6.2-sol/low, large=gpt-6.2-sol/medium; removed old effort ceilings. Customize with cr --profile %q config llm models set <tier> <model> or cr --profile %q config llm efforts set <tier> <effort>.\n", profileName, profileName); err != nil {
 					return err
 				}
 			}

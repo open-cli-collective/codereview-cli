@@ -239,10 +239,10 @@ func TestRunCatalogShowUsesExplicitCatalogCapabilities(t *testing.T) {
 	}
 	var foundFast, foundUnknown bool
 	for _, model := range show.Models {
-		if model.RuntimeID == "openai-api-key" && model.ModelID == "gpt-6.1-sol" {
-			foundFast = model.Fast && model.FastKnown
+		if model.RuntimeID == "openai-api-key" && model.ModelID == "gpt-6.2-sol" {
+			foundFast = model.Fast && model.FastKnown && model.Ultrafast && model.UltraKnown
 		}
-		if model.RuntimeID == "anthropic-api-key" && model.ModelID == "claude-haiku-4-5" {
+		if model.RuntimeID == "anthropic-api-key" && model.ModelID == "claude-sonnet-5-5" {
 			foundUnknown = !model.Fast && !model.FastKnown && !model.Ultrafast && !model.UltraKnown
 		}
 	}

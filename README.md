@@ -255,7 +255,7 @@ cr --profile work config route set \
   --repo codereview-cli
 
 cr --profile work config agent-source add ~/.config/codereview/agents
-cr --profile work config llm models set medium claude-sonnet-4-6
+cr --profile work config llm models set medium claude-sonnet-5-5
 cr config retention set --max-age-days 30 --enforcement manual_only
 printf '%s' "$GITHUB_TOKEN" | cr --profile work set-credential \
   --store local-os \
@@ -454,7 +454,7 @@ profiles:
         store: work-1password
         name: codereview/work-llm
       model_map:
-        medium: claude-sonnet-4-6
+        medium: claude-sonnet-5-5
     agent_sources:
       - ~/.config/codereview/agents
     review_policy:
@@ -623,7 +623,7 @@ cr --profile work config route set \
   --repo codereview-cli
 
 cr --profile work config agent-source add ~/.config/codereview/agents
-cr --profile work config llm models set medium claude-sonnet-4-6
+cr --profile work config llm models set medium claude-sonnet-5-5
 cr config retention set --max-age-days 30 --enforcement manual_only
 ```
 
@@ -794,8 +794,8 @@ llm_runtimes:
     auth: subscription
     adapter: codex_cli
     model_map:
-      large: openai-codex/gpt-5.6-sol
-      medium: openai-codex/gpt-5.6-terra
+      large: openai-codex/gpt-6.2-sol
+      medium: openai-codex/gpt-6.1-terra
     max_effort:
       large: medium
 profiles:
@@ -851,13 +851,21 @@ Dry-run and no-post runs also record selected reviewer runtime resolution in
 | `resolved_effort` | Actual reviewer effort after the tier ceiling and any explicit reviewer-effort override |
 | `model_map_source` | `built_in` or `config` for the resolved tier mapping |
 
+The bundled catalog includes these review models for both API keys and subscriptions.
+
+- OpenAI supports `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6-luna`.
+- Anthropic supports `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`.
+
+Use `--reviewer-model` for one review or `cr config llm models set` to change a tier.
+Availability depends on your account and CLI version.
+
 Built-in model maps:
 
 | Provider | Adapter | small | medium | large |
 |----------|---------|-------|--------|-------|
-| `openai` | `codex_cli` | `gpt-6-luna` at max | `gpt-6-sol` at low | `gpt-6-sol` at medium |
-| `openai` | `openai_api` | `gpt-6-luna` at max | `gpt-6-sol` at low | `gpt-6-sol` at medium |
-| `anthropic` | `claude_cli` | `claude-sonnet-5` at low | `claude-sonnet-5` at medium | `claude-opus-5-5` at medium |
+| `openai` | `codex_cli` | `gpt-6-luna` at max | `gpt-6.2-sol` at low | `gpt-6.2-sol` at medium |
+| `openai` | `openai_api` | `gpt-6-luna` at max | `gpt-6.2-sol` at low | `gpt-6.2-sol` at medium |
+| `anthropic` | `claude_cli` | `claude-sonnet-5-5` at low | `claude-sonnet-5-5` at medium | `claude-opus-5-5` at medium |
 | `anthropic` | `anthropic_api` | unset | unset | unset |
 | `pi` | `pi_rpc` | unset | unset | unset |
 
@@ -1575,16 +1583,18 @@ hooks, gates, posting, fail-on behavior, or stdout.
 Fast mode defaults off; set `fast: true` on a profile to enable it by default.
 `--fast` and `--no-fast` override the profile. Unsupported runtime/model
 combinations warn and continue at normal speed. Fast mode supports `claude_cli`
-and `anthropic_api` with `claude-opus-5-5`, `claude-opus-5`, or `claude-opus-4-8`,
+and `anthropic_api` with `claude-fable-5-2` or `claude-opus-5-5`,
 and `codex_cli` and `openai_api` with the OpenAI models in the bundled catalog,
-including `gpt-6.1-sol` and `gpt-6.1-terra`.
-Anthropic has removed Opus 4.7 fast mode. Claude CLI receives a per-session
+including `gpt-6.3-astra` and `gpt-6.2-sol`.
+For Fable 5.2, use Claude Code 2.1.321 or later and enable `/fast` while
+Fable 5.2 is selected before requesting fast mode from `cr`.
+Claude CLI receives a per-session
 `fastMode` setting, Anthropic API
 requests use its fast-mode beta, and Codex CLI receives `service_tier="fast"`.
 Fast mode has premium pricing and applies only to reviewer agents, not
 selection, synthesis, approval-override classification, or `cr respond` thread
 analysis.
-Anthropic API fast mode is a research preview that requires account access;
+Anthropic API fast mode requires account access;
 requests without access fail as upstream errors during the run. Subscription
 fast mode bills usage credits, requires owner enablement on Team and Enterprise,
 and can silently degrade to standard speed when credits or fast capacity are

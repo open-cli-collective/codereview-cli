@@ -1440,7 +1440,7 @@ func TestReviewFreshSessionPropagatesWithoutChangingRunMode(t *testing.T) {
 func TestReviewFastPropagatesToPipelineRequest(t *testing.T) {
 	runner := &fakeRunner{result: testPipelineResult(false)}
 	cmd, _ := newTestCommand(t, testConfig(), fakeFactory(runner))
-	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--reviewer-model", "claude-opus-4-8"}); err != nil {
+	if err := root.Execute(cmd, []string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29", "--dry-run", "--fast", "--reviewer-model", "claude-fable-5-2"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
 	if len(runner.requests) != 1 || !runner.requests[0].ReviewerFast {
@@ -2055,7 +2055,7 @@ func reviewTestCatalog(t *testing.T) (*modelcatalog.Catalog, string) {
 		files[name] = body
 	}
 	files["models.csv"] = append(files["models.csv"], []byte("openai-api-key,custom-review-model,low|medium,Y,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
-	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.1-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
+	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.2-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
 	files["pricing.csv"] = append(files["pricing.csv"], []byte("custom-review-model,standard,all,3,7,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(source, name), body, 0o600); err != nil { // #nosec G703 -- source is under t.TempDir.

@@ -103,16 +103,16 @@ candidates:
     profile: work-anthropic
     stages:
       selection:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-5
         effort: medium
         prompt: prompts/selection-v1.md
       reviewers:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-5
         effort: medium
         agent_dirs:
           - ../agents
       synthesis:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-5
         effort: low
         prompt: prompts/synthesis-v1.md
     max_agents: 5

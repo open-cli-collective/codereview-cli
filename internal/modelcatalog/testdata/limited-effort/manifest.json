@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "revision": "limited-effort-test",
+  "generated_at": "2026-12-17",
+  "files": {
+    "runtimes.csv": "6a6f9d0d9082e69fa1029e56ff460cf38d5bbc17da0a3f37ea315a2dd742e70c",
+    "models.csv": "8bfc2760dcff9736514a0a0eb0913a3c3d2860eb8dffba72a713848248a71d30",
+    "defaults.csv": "c7f98199577554812fde95f5bcee97d8a54864421e0c2e8edf0c639701614645",
+    "pricing.csv": "fbee7419eb2f3667f827133f3f66a84b8217417fdee12b2ab9a28a3c2f6ea2f1"
+  }
+}

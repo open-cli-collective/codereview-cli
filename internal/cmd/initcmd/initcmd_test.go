@@ -10349,18 +10349,18 @@ func TestInitProfileV2ModelMapPreservesOverrideAgainstSelectedCatalogDefault(t *
 		Adapter:  config.LLMAdapterOpenAIAPI,
 	}.WithCatalog(catalog)
 	editor := newTestInitProfileV2EditorWithModelMap("monit", "github.com/SignalFT", llm, config.ModelMap{
-		string(config.ModelTierMedium): "gpt-6.1-sol",
+		string(config.ModelTierMedium): "gpt-6.2-sol",
 	})
 	model := newInitProfileV2ReadOnlyModel(editor, 160, 40)
-	if got := model.document.fieldValue(initProfileV2FieldModelMap(config.ModelTierMedium)); got != "gpt-6.1-sol" {
+	if got := model.document.fieldValue(initProfileV2FieldModelMap(config.ModelTierMedium)); got != "gpt-6.2-sol" {
 		t.Fatalf("medium model field = %q, want explicit override retained against selected catalog default", got)
 	}
 	draft, err := model.validatedDraft()
 	if err != nil {
 		t.Fatalf("validatedDraft: %v", err)
 	}
-	if got := draft.ModelMap[string(config.ModelTierMedium)]; got != "gpt-6.1-sol" {
-		t.Fatalf("medium model override = %q, want gpt-6.1-sol", got)
+	if got := draft.ModelMap[string(config.ModelTierMedium)]; got != "gpt-6.2-sol" {
+		t.Fatalf("medium model override = %q, want gpt-6.2-sol", got)
 	}
 }
 
@@ -10392,7 +10392,7 @@ func TestInitProfileV2LLMRuntimeSelectionRefreshesModelMapFields(t *testing.T) {
 	if got := model.document.fieldValue(initProfileV2FieldModelMap(config.ModelTierSmall)); got != "gpt-6-luna" {
 		t.Fatalf("small model after runtime change = %q, want OpenAI built-in", got)
 	}
-	if got := model.document.fieldValue(initProfileV2FieldModelMap(config.ModelTierMedium)); got != "gpt-6.1-sol" {
+	if got := model.document.fieldValue(initProfileV2FieldModelMap(config.ModelTierMedium)); got != "gpt-6.2-sol" {
 		t.Fatalf("medium model after runtime change = %q, want OpenAI built-in", got)
 	}
 	smallIndex := model.document.fieldIndexByID(initProfileV2FieldModelMap(config.ModelTierSmall))
@@ -11230,7 +11230,7 @@ func initProfileTestCatalogWithMediumDefault(t *testing.T, modelID string) *mode
 			t.Fatalf("read catalog %s: %v", name, err)
 		}
 		if name == "defaults.csv" {
-			body = []byte(strings.Replace(string(body), "openai-api-key,medium,gpt-6.1-sol,low,", "openai-api-key,medium,"+modelID+",low,", 1))
+			body = []byte(strings.Replace(string(body), "openai-api-key,medium,gpt-6.2-sol,low,", "openai-api-key,medium,"+modelID+",low,", 1))
 		}
 		if err := os.WriteFile(filepath.Join(source, name), body, 0o600); err != nil { // #nosec G703 -- source is under t.TempDir.
 			t.Fatalf("write catalog %s: %v", name, err)

@@ -1,0 +1,2 @@
+runtime_id,provider,auth,harness,adapter,suggested_name,display_name,maximum_effort,requires_credential_ref,source_url,verified_date
+openai-api-key,openai,api_key,openai_api,openai_api,openai-api-key,OpenAI API,max,Y,https://developers.openai.com/api/docs/overview,2026-10-02

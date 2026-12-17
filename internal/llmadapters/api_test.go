@@ -223,7 +223,7 @@ func TestOpenAIAPIAdapterFastRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newAPIAdapter: %v", err)
 	}
-	_, body, err := adapter.buildProviderRequest(Request{Model: "gpt-6.1-sol", Prompt: "prompt", Fast: true})
+	_, body, err := adapter.buildProviderRequest(Request{Model: "gpt-6.2-sol", Prompt: "prompt", Fast: true})
 	if err != nil {
 		t.Fatalf("buildProviderRequest: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestParsedOpenAIUsageLeavesBundledEstimatesUnavailable(t *testing.T) {
 				t.Fatalf("parseOpenAIResponse: %v", err)
 			}
 			usage := response.Usage
-			_, ok := pricing.EstimateUsageUSDFor(catalog, "gpt-6.1-sol", pricing.Usage{
+			_, ok := pricing.EstimateUsageUSDFor(catalog, "gpt-6.2-sol", pricing.Usage{
 				TokensIn:         usage.TokensIn,
 				TokensOut:        usage.TokensOut,
 				CacheRead:        usage.CacheRead,

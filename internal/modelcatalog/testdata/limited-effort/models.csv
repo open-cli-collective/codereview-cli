@@ -1,0 +1,2 @@
+runtime_id,model_id,supported_efforts,fast,ultrafast,min_harness_version,source_url,verified_date
+openai-api-key,limited-model,low|medium|high,,,,https://example.com/models,2026-12-17
