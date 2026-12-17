@@ -15,8 +15,7 @@ import (
 	"testing"
 	"time"
 
-	statusfeed "github.com/piekstra/status-feed"
-
+	report "github.com/open-cli-collective/cli-common/progress"
 	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/spf13/cobra"
 
@@ -29,6 +28,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/config/configtest"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
+	"github.com/open-cli-collective/codereview-cli/internal/feedtest"
 	"github.com/open-cli-collective/codereview-cli/internal/gateio"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
@@ -2203,16 +2203,16 @@ func TestReviewWritesAStatusFeedAndLeavesItsOutputAlone(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		runner func() *fakeRunner
-		state  statusfeed.State
+		state  string
 	}{
-		{"posted", func() *fakeRunner { return &fakeRunner{liveResult: testLiveResult(false)} }, statusfeed.Done},
-		{"failed", func() *fakeRunner { return &fakeRunner{liveErr: errors.New("upstream gave up")} }, statusfeed.Error},
+		{"posted", func() *fakeRunner { return &fakeRunner{liveResult: testLiveResult(false)} }, "done"},
+		{"failed", func() *fakeRunner { return &fakeRunner{liveErr: errors.New("upstream gave up")} }, "error"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(statusfeed.EnvDir, "")
+			t.Setenv(report.EnvDir, "")
 			plainOut, plainErr, _ := run(tt.runner())
 			dir := t.TempDir()
-			t.Setenv(statusfeed.EnvDir, dir)
+			t.Setenv(report.EnvDir, dir)
 			out, errOut, err := run(tt.runner())
 			if out != plainOut || errOut != plainErr {
 				t.Errorf("the feed changed the output:\n%s%s\nwas:\n%s%s", out, errOut, plainOut, plainErr)
@@ -2221,14 +2221,14 @@ func TestReviewWritesAStatusFeedAndLeavesItsOutputAlone(t *testing.T) {
 			if len(files) != 1 {
 				t.Fatalf("feeds = %v, want one", files)
 			}
-			feed, readErr := statusfeed.ReadFile(files[0])
+			feed, readErr := feedtest.ReadFile(files[0])
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
 			if feed.Run.Title != "review open-cli-collective/codereview-cli#29" || feed.End == nil || feed.End.State != tt.state || feed.End.Exit != exitcode.FromError(err) {
 				t.Errorf("run %+v end %+v, cr exits %d", feed.Run, feed.End, exitcode.FromError(err))
 			}
-			if tt.state == statusfeed.Done && (feed.End.Outcome["outcome"] != ledger.OutcomeComment.String() || feed.End.Msg != "Outcome: "+ledger.OutcomeComment.String()) {
+			if tt.state == "done" && (feed.End.Outcome["outcome"] != ledger.OutcomeComment.String() || feed.End.Msg != "Outcome: "+ledger.OutcomeComment.String()) {
 				t.Errorf("end %+v, want the posted outcome", feed.End)
 			}
 		})
