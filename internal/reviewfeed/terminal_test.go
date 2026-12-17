@@ -11,6 +11,9 @@ import (
 func TestATerminalGetsTheReviewAsAWholeAndItsOutcome(t *testing.T) {
 	var terminal bytes.Buffer
 	feed := Start(func(string) string { return "" }, &terminal, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	if got := terminal.String(); !strings.Contains(got, "\x1b]9;4;3;0\x07") {
+		t.Errorf("terminal got %q before reviewer selection, want indeterminate progress", got)
+	}
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
 	logger.InfoFields("review", "select_reviewers", "reviewers", progress.Field{Key: "selected_count", Value: "2"})
