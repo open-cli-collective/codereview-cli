@@ -481,3 +481,55 @@ func activeRevision(t *testing.T, dir string) string {
 func digest(body []byte) string {
 	return strings.ToLower(strings.TrimSpace(fmt.Sprintf("%x", sha256.Sum256(body))))
 }
+
+func TestBundledReviewModels(t *testing.T) {
+	catalog, err := LoadBundled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	openAI := []string{"openai-api-key", "openai-subscription-codex-cli"}
+	anthropic := []string{"anthropic-api-key", "anthropic-subscription-claude-cli"}
+	models := []struct {
+		id        string
+		runtimes  []string
+		ultrafast bool
+	}{
+		{"gpt-6.3-astra", openAI, false},
+		{"gpt-6.2-astra", openAI, true},
+		{"gpt-6.2-sol", openAI, true},
+		{"gpt-6.1-terra", openAI, false},
+		{"gpt-6-luna", openAI, false},
+		{"claude-opus-5-5", anthropic, false},
+		{"claude-sonnet-5-5", anthropic, false},
+		{"claude-fable-5-2", anthropic, false},
+		{"claude-haiku-5-5", anthropic, false},
+	}
+	if got, want := len(catalog.Models()), 2*len(models); got != want {
+		t.Fatalf("bundled runtime/model pairs = %d, want %d", got, want)
+	}
+	for _, tc := range models {
+		t.Run(tc.id, func(t *testing.T) {
+			for _, runtime := range tc.runtimes {
+				found := false
+				for _, model := range catalog.ModelsForRuntime(runtime) {
+					if model.ModelID != tc.id {
+						continue
+					}
+					found = true
+					if strings.Join(model.SupportedEfforts, "|") != "low|medium|high|xhigh|max" || model.Ultrafast != tc.ultrafast {
+						t.Errorf("unexpected capabilities for %s: %+v", runtime, model)
+					}
+				}
+				if !found {
+					t.Errorf("missing from %s", runtime)
+				}
+			}
+			if len(catalog.PricesFor(tc.id, "standard")) == 0 {
+				t.Error("missing standard pricing")
+			}
+			if tc.ultrafast && len(catalog.PricesFor(tc.id, "ultrafast")) != 2 {
+				t.Error("expected short and long ultrafast prices")
+			}
+		})
+	}
+}

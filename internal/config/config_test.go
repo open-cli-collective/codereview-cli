@@ -473,8 +473,8 @@ func TestModelMapValidationAndResolution(t *testing.T) {
 	if effective[ModelTierMedium].Model != "gpt-custom" || effective[ModelTierMedium].Source != ModelMapSourceConfig {
 		t.Fatalf("medium resolution = %#v, want config override", effective[ModelTierMedium])
 	}
-	if got, ok := ResolveModelTier(resolved.LLM, ModelTierLarge); !ok || got.Model != "gpt-6.1-sol" || got.Source != ModelMapSourceBuiltIn {
-		t.Fatalf("ResolveModelTier large = %#v ok=%t, want built-in gpt-6.1-sol", got, ok)
+	if got, ok := ResolveModelTier(resolved.LLM, ModelTierLarge); !ok || got.Model != "gpt-6.2-sol" || got.Source != ModelMapSourceBuiltIn {
+		t.Fatalf("ResolveModelTier large = %#v ok=%t, want built-in gpt-6.2-sol", got, ok)
 	}
 	if resolved.LLM.ReviewerModelTier != "" {
 		t.Fatalf("ReviewerModelTier = %q, want empty by default", resolved.LLM.ReviewerModelTier)
@@ -527,8 +527,8 @@ func TestBuiltInModelMapIsProviderAdapterSpecific(t *testing.T) {
 			adapter:  LLMAdapterCodexCLI,
 			want: ModelMap{
 				"small":  "gpt-6-luna",
-				"medium": "gpt-6.1-sol",
-				"large":  "gpt-6.1-sol",
+				"medium": "gpt-6.2-sol",
+				"large":  "gpt-6.2-sol",
 			},
 		},
 		{
@@ -537,8 +537,8 @@ func TestBuiltInModelMapIsProviderAdapterSpecific(t *testing.T) {
 			adapter:  LLMAdapterOpenAIAPI,
 			want: ModelMap{
 				"small":  "gpt-6-luna",
-				"medium": "gpt-6.1-sol",
-				"large":  "gpt-6.1-sol",
+				"medium": "gpt-6.2-sol",
+				"large":  "gpt-6.2-sol",
 			},
 		},
 		{

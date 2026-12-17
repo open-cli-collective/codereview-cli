@@ -294,7 +294,7 @@ func TestJoinRequiredReviewersCapCountsMembersThisPassDoesNotRun(t *testing.T) {
 }
 
 func TestJoinRequiredReviewersFastMode(t *testing.T) {
-	const fastModel = "claude-opus-4-8"
+	const fastModel = "claude-fable-5-2"
 	for _, tc := range []struct {
 		name         string
 		requiredFast bool
