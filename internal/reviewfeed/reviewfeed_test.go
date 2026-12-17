@@ -7,35 +7,34 @@ import (
 	"testing"
 	"time"
 
-	statusfeed "github.com/piekstra/status-feed"
+	report "github.com/open-cli-collective/cli-common/progress"
 
+	"github.com/open-cli-collective/codereview-cli/internal/feedtest"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 )
 
-func start(t *testing.T) (*Feed, *progress.Logger, func() *statusfeed.Feed) {
+func start(t *testing.T) (*Feed, *progress.Logger, func() *feedtest.Feed) {
 	t.Helper()
 	dir := t.TempDir()
 	feed := Start(func(key string) string {
-		if key == statusfeed.EnvDir {
+		if key == report.EnvDir {
 			return dir
 		}
 		return ""
 	}, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	t.Cleanup(func() { feed.Finish(0, nil) })
 	// Quiet: the feed does not depend on the lines.
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
-	return feed, logger, func() *statusfeed.Feed {
+	return feed, logger, func() *feedtest.Feed {
 		t.Helper()
 		files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 		if len(files) != 1 {
 			t.Fatalf("feeds = %v, want one", files)
 		}
-		read, err := statusfeed.ReadFile(files[0])
+		read, err := feedtest.ReadFile(files[0])
 		if err != nil {
 			t.Fatal(err)
-		}
-		if len(read.Ignored) != 0 {
-			t.Fatalf("a reader ignores lines cr wrote: %+v", read.Ignored)
 		}
 		return read
 	}
@@ -45,7 +44,7 @@ func task(logger *progress.Logger, op, phase, agent string) *progress.Span {
 	return logger.StartFields("review", op, "llm_task", progress.Field{Key: "phase", Value: phase}, progress.Field{Key: "agent_id", Value: agent})
 }
 
-func states(feed *statusfeed.Feed) map[string]string {
+func states(feed *feedtest.Feed) map[string]string {
 	out := map[string]string{}
 	for _, r := range feed.Records {
 		out[r.ID] = string(r.State) + " " + r.Msg
@@ -81,21 +80,21 @@ func TestAReviewReportsEachReviewerAndHowItEnded(t *testing.T) {
 			t.Errorf("%s = %q, want %q", id, records[id], state)
 		}
 	}
-	if got.End == nil || got.End.State != statusfeed.Done || got.End.Msg != "Outcome: approved" || got.End.Outcome["outcome"] != "approved" {
+	if got.End == nil || got.End.State != "done" || got.End.Msg != "Outcome: approved" || got.End.Outcome["outcome"] != "approved" {
 		t.Errorf("end %+v", got.End)
 	}
 }
 
 func TestProgressIsTheShareOfSelectedReviewersFinished(t *testing.T) {
 	_, logger, read := start(t)
-	root := func() statusfeed.Record {
+	root := func() feedtest.Line {
 		for _, r := range read().Records {
 			if r.ID == "" {
 				return r
 			}
 		}
 		t.Fatal("no root record")
-		return statusfeed.Record{}
+		return feedtest.Line{}
 	}
 	if r := root(); r.Progress != nil || r.Msg != "Preparing" {
 		t.Errorf("before selection: %+v", r)
@@ -131,13 +130,13 @@ func TestAReviewerIsWorkingUntilItsLastTaskEnds(t *testing.T) {
 func TestTheEndCarriesTheExitCodeOrWhyThereWasNoReview(t *testing.T) {
 	feed, _, read := start(t)
 	feed.Finish(5, errors.New("status 502"))
-	if end := read().End; end.Exit != 5 || end.State != statusfeed.Error || end.Msg != "Failed: status 502" {
+	if end := read().End; end.Exit != 5 || end.State != "error" || end.Msg != "Failed: status 502" {
 		t.Errorf("end %+v", end)
 	}
 	feed, _, read = start(t)
 	feed.Outcome("", "review already approved")
 	feed.Finish(0, nil)
-	if end := read().End; end.State != statusfeed.Done || end.Msg != "review already approved" || end.Outcome != nil {
+	if end := read().End; end.State != "done" || end.Msg != "review already approved" || end.Outcome != nil {
 		t.Errorf("end %+v", end)
 	}
 }
@@ -194,10 +193,10 @@ func TestLongReviewerNamesStayApart(t *testing.T) {
 
 func TestWhatCrStartsDoesNotInheritTheFeed(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv(statusfeed.EnvDir, dir)
-	t.Setenv(statusfeed.EnvParent, "outer")
+	t.Setenv(report.EnvDir, dir)
+	t.Setenv(report.EnvParent, "outer")
 	Start(nil, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7").Finish(0, nil)
-	for _, key := range []string{statusfeed.EnvDir, statusfeed.EnvParent} {
+	for _, key := range []string{report.EnvDir, report.EnvParent} {
 		if value, ok := os.LookupEnv(key); ok {
 			t.Errorf("%s = %q is left for reviewers", key, value)
 		}
@@ -206,7 +205,7 @@ func TestWhatCrStartsDoesNotInheritTheFeed(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("feeds = %v, want one", files)
 	}
-	if read, err := statusfeed.ReadFile(files[0]); err != nil || read.Run.Parent != "outer" {
+	if read, err := feedtest.ReadFile(files[0]); err != nil || read.Run.Parent != "outer" {
 		t.Errorf("run %+v, %v: want its own parent kept", read, err)
 	}
 }

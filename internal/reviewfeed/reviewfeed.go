@@ -1,7 +1,6 @@
-// Package reviewfeed reports a review to the app that runs cr, as a status feed
-// (https://github.com/piekstra/status-feed) built from its progress records,
-// and to a person's terminal, as OSC 7501
-// (https://www.superlogical.com/rex/docs/build/program-status).
+// Package reviewfeed translates review events into cli-common progress
+// reports. Hosts receive per-reviewer status through the file feed and
+// interactive terminals receive overall progress via OSC 9;4 and OSC 7501.
 package reviewfeed
 
 import (
@@ -13,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	statusfeed "github.com/piekstra/status-feed"
+	report "github.com/open-cli-collective/cli-common/progress"
 
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
@@ -25,7 +24,7 @@ const maxSegment = 32
 // method does nothing. Errors writing them are dropped: a review never fails
 // over its feed.
 type Feed struct {
-	run *statusfeed.Run
+	run *report.Run
 
 	mu       sync.Mutex
 	selected int
@@ -34,7 +33,7 @@ type Feed struct {
 	open     map[string]int
 	failed   map[string]string
 	finished map[string]bool
-	outcome  map[string]any
+	outcome  map[string]string
 	// endMsg is what the review came to, for the end.
 	endMsg string
 }
@@ -45,16 +44,16 @@ type Feed struct {
 // it, must not report to the app as runs of its own. A terminal, when not nil,
 // gets the review as a whole; see Terminal.
 func Start(getenv func(string) string, terminal io.Writer, command, pr, url string) *Feed {
-	run, err := statusfeed.Start(statusfeed.Options{App: "cr", Version: version.Version, Title: command + " " + pr, Getenv: getenv, Terminal: terminal})
+	run, err := report.Start(report.Options{App: "cr", Version: version.Version, Title: command + " " + pr, Getenv: getenv, Terminal: terminal})
 	if getenv == nil {
-		_ = os.Unsetenv(statusfeed.EnvDir)
-		_ = os.Unsetenv(statusfeed.EnvParent)
+		_ = os.Unsetenv(report.EnvDir)
+		_ = os.Unsetenv(report.EnvParent)
 	}
-	if err != nil || (!run.Enabled() && terminal == nil) {
+	if err != nil || !run.Enabled() {
 		return &Feed{}
 	}
 	f := &Feed{run: run, open: map[string]int{}, failed: map[string]string{}, finished: map[string]bool{}}
-	_ = run.Link(statusfeed.Link{Rel: "pr", Label: pr, URL: url})
+	_ = run.Link(report.Link{Rel: "pr", Label: pr, URL: url})
 	f.root("Preparing")
 	return f
 }
@@ -98,7 +97,7 @@ func (f *Feed) task(e progress.Event) {
 			delete(f.failed, id)
 		}
 		f.open[id]++
-		_ = f.run.Status(statusfeed.Record{ID: id, Title: title, State: statusfeed.Working})
+		_ = f.run.Status(report.Record{ID: id, Title: title, State: report.Working})
 		// A reviewer asked to go on, to cover what it missed, is not finished.
 		if f.finished[id] {
 			delete(f.finished, id)
@@ -116,9 +115,9 @@ func (f *Feed) task(e progress.Event) {
 	if f.open[id] > 0 {
 		return
 	}
-	rec := statusfeed.Record{ID: id, Title: title, State: statusfeed.Done}
+	rec := report.Record{ID: id, Title: title, State: report.Done}
 	if msg, bad := f.failed[id]; bad {
-		rec.State, rec.Msg = statusfeed.Error, msg
+		rec.State, rec.Msg = report.Error, msg
 	} else if e.Op == progress.OpLoadLLMTask {
 		rec.Msg = "Reused from an earlier run"
 	}
@@ -133,7 +132,7 @@ func (f *Feed) task(e progress.Event) {
 // reviewers that finished, left out until they are selected; from then on the
 // count is the message.
 func (f *Feed) root(msg string) {
-	rec := statusfeed.Record{State: statusfeed.Working, Msg: msg}
+	rec := report.Record{State: report.Working, Msg: msg}
 	if f.selected > 0 {
 		done := min(len(f.finished), f.selected)
 		percent := done * 100 / f.selected
@@ -153,7 +152,7 @@ func (f *Feed) Outcome(outcome, message string) {
 	defer f.mu.Unlock()
 	f.endMsg = message
 	if outcome != "" {
-		f.outcome = map[string]any{"outcome": outcome}
+		f.outcome = map[string]string{"outcome": outcome}
 		f.endMsg = "Outcome: " + outcome
 	}
 }
@@ -165,12 +164,12 @@ func (f *Feed) Finish(exit int, err error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	end := statusfeed.End{Exit: exit, State: statusfeed.Done, Msg: "Finished", Outcome: f.outcome}
+	end := report.End{Exit: exit, State: report.Done, Msg: "Finished", Outcome: f.outcome}
 	if f.endMsg != "" {
 		end.Msg = f.endMsg
 	}
 	if err != nil {
-		end.State, end.Msg = statusfeed.Error, "Failed: "+err.Error()
+		end.State, end.Msg = report.Error, "Failed: "+err.Error()
 	}
 	_ = f.run.End(end)
 }
@@ -182,7 +181,7 @@ func (f *Feed) Interrupt(exit int) {
 	if f == nil || f.run == nil {
 		return
 	}
-	_ = f.run.End(statusfeed.End{Exit: exit, State: statusfeed.Idle, Msg: "Interrupted"})
+	_ = f.run.End(report.End{Exit: exit, State: report.Idle, Msg: "Interrupted"})
 }
 
 // record is the feed id and title of a task: a reviewer's under review/, any

@@ -1493,15 +1493,15 @@ file scope. `--quiet` suppresses these records.
 
 An app that runs `cr` can show a review as it goes. Set `STATUS_FEED_DIR` to a
 directory that exists, and `cr review` and `cr preflight` write a
-[status feed](https://github.com/piekstra/status-feed) there: the pull request,
+[status feed](https://github.com/piekstra/status-feed/blob/v0.1.1/SPEC.md) there with the pull request,
 each reviewer as it works and ends, the share finished, and the exit code and
 outcome. It changes nothing cr prints, and `--quiet` does not turn it off.
 
-At a terminal they also send the review's state, the share finished and the
-outcome to stderr as
-[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), which
-some terminals show in tab headers and the rest ignore. They do not with
-`--json`, with `TERM=dumb`, or when stderr is not a terminal (on Windows, a
+At a terminal, `cr` sends [OSC 9;4](https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences)
+to stderr for a progress bar. It starts indeterminate, shows the percentage of
+selected reviewers finished, and clears on exit. [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)
+also carries the review state, reviewer count and outcome. Both are disabled
+with `--json`, with `TERM=dumb`, or when stderr is not a terminal (on Windows, a
 console that interprets escape sequences). `--quiet` does not turn them off,
 since they print nothing.
 

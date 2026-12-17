@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	statusfeed "github.com/piekstra/status-feed"
-	"github.com/piekstra/status-feed/osc7501"
+	report "github.com/open-cli-collective/cli-common/progress"
 
+	"github.com/open-cli-collective/codereview-cli/internal/feedtest"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewfeed"
 )
 
 func TestASignalEndsTheReportsIdleAndStillEndsCr(t *testing.T) {
 	if dir := os.Getenv("REVIEWCMD_TEST_FEED"); dir != "" {
-		getenv := func(key string) string { return map[string]string{statusfeed.EnvDir: dir}[key] }
+		getenv := func(key string) string { return map[string]string{report.EnvDir: dir}[key] }
 		feed := reviewfeed.Start(getenv, os.Stderr, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
 		defer onInterrupt(feed.Interrupt)()
 		fmt.Println("ready")
@@ -72,7 +72,7 @@ func TestASignalEndsTheReportsIdleAndStillEndsCr(t *testing.T) {
 			if len(files) != 1 {
 				t.Fatalf("feeds = %v, want one", files)
 			}
-			read, rerr := statusfeed.ReadFile(files[0])
+			read, rerr := feedtest.ReadFile(files[0])
 			if rerr != nil {
 				t.Fatal(rerr)
 			}
@@ -89,14 +89,11 @@ func TestASignalEndsTheReportsIdleAndStillEndsCr(t *testing.T) {
 			if status, ok := exit.Sys().(syscall.WaitStatus); !ok || status.Signal() != tt.signal {
 				t.Errorf("child ended by %v, want the signal itself", exit)
 			}
-			if read.End == nil || read.End.State != statusfeed.Idle || read.End.Exit != tt.exit {
+			if read.End == nil || read.End.State != "idle" || read.End.Exit != tt.exit {
 				t.Errorf("feed end %+v", read.End)
 			}
-			want, err := osc7501.Encode(osc7501.Report{App: "cr", State: osc7501.Idle, Msg: "Interrupted"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasSuffix(terminal.String(), string(want)) {
+			want := "\x1b]9;4;0;0\x07\x1b]7501;state=idle:app=cr:msg=SW50ZXJydXB0ZWQ=\x1b\\"
+			if !strings.HasSuffix(terminal.String(), want) {
 				t.Errorf("terminal got %q, want it to end with %q", terminal.String(), want)
 			}
 		})

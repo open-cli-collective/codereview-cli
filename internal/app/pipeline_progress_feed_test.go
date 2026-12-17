@@ -5,8 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	statusfeed "github.com/piekstra/status-feed"
+	report "github.com/open-cli-collective/cli-common/progress"
 
+	"github.com/open-cli-collective/codereview-cli/internal/feedtest"
 	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
@@ -17,7 +18,7 @@ import (
 // the real ones.
 func TestPipelineProgressReachesTheStatusFeed(t *testing.T) {
 	dir := t.TempDir()
-	feed := reviewfeed.Start(func(key string) string { return map[string]string{statusfeed.EnvDir: dir}[key] }, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
+	feed := reviewfeed.Start(func(key string) string { return map[string]string{report.EnvDir: dir}[key] }, nil, "review", "example/repo#7", "https://github.com/example/repo/pull/7")
 	logger := progress.New(nil, true, nil)
 	logger.Observe(feed.Observe)
 	agents := []string{"docs", "security", "tests", "policies"}
@@ -40,16 +41,16 @@ func TestPipelineProgressReachesTheStatusFeed(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("feeds = %v, want one", files)
 	}
-	read, err := statusfeed.ReadFile(files[0])
+	read, err := feedtest.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]statusfeed.Record{}
+	got := map[string]feedtest.Line{}
 	for _, r := range read.Records {
 		got[r.ID] = r
 	}
-	for id, state := range map[string]statusfeed.State{
-		"review/docs": statusfeed.Done, "review/security": statusfeed.Error, "review/tests": statusfeed.Error, "review/policies": statusfeed.Working,
+	for id, state := range map[string]string{
+		"review/docs": "done", "review/security": "error", "review/tests": "error", "review/policies": "working",
 	} {
 		if got[id].State != state {
 			t.Errorf("%s = %+v, want %s", id, got[id], state)
