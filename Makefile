@@ -6,6 +6,21 @@ export GOFLAGS
 
 all: check
 
+# sign-local(path,binary): sign a local macOS build with the developer's Apple
+# Development certificate, under the release identifier, so Keychain grants
+# survive rebuilds. Skipped in CI, off macOS, with LOCAL_CODESIGN=0, or without
+# a certificate; a codesign failure warns and keeps the build. A missing binary
+# fails. See cli-common docs/distribution.md.
+define sign-local
+@[ -f "$(1)" ] || { echo "error: $(1) not found; fix the path passed to sign-local" >&2; exit 1; }; \
+if [ "$$(uname -s)" = Darwin ] && [ -z "$${CI:-}" ] && [ "$${LOCAL_CODESIGN:-1}" != 0 ]; then \
+	id="$${LOCAL_CODESIGN_IDENTITY:-$$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: /{print $$2; exit}')}"; \
+	if [ -z "$$id" ]; then echo "note: $(2) left ad-hoc signed (no Apple Development certificate)" >&2; \
+	elif out=$$(codesign --force --timestamp=none --sign "$$id" --identifier "org.open-cli-collective.$(2)" "$(1)" 2>&1); then echo "signed $(2) as org.open-cli-collective.$(2)"; \
+	else printf 'warning: could not sign %s, so macOS will ask for Keychain access again:\n%s\n' "$(2)" "$$out" >&2; fi; \
+fi
+endef
+
 build:
 	go build -v ./...
 
@@ -66,6 +81,7 @@ check: tidy fmt lint test build
 
 install:
 	go install ./cmd/cr
+	$(call sign-local,$$(d=$$(go env GOBIN); echo $${d:-$$(go env GOPATH)/bin})/cr,cr)
 
 # goreleaser wrappers. `snapshot` builds locally without publishing (the same
 # build CI's release.yml runs). `release` is the real publish and is intended for
