@@ -231,6 +231,8 @@ make clean   # remove build artifacts
 make test-pi-runtime  # installed Pi runtime gate (see Pi Runtime Gate)
 ```
 
+On macOS outside CI, `make install` signs the installed `cr` with your Apple Development certificate as `org.open-cli-collective.cr`, so a rebuilt binary keeps its own Keychain access (native reads, writes and deletes) instead of asking again. Set `LOCAL_CODESIGN=0` to skip it, for example before building a branch you have not reviewed, or `LOCAL_CODESIGN_IDENTITY` to pick a certificate by name or SHA-1 when you have several. See cli-common [distribution.md](https://github.com/open-cli-collective/cli-common/blob/main/docs/distribution.md).
+
 `make snapshot` runs a local GoReleaser snapshot build without publishing.
 
 ### Concurrency checks
