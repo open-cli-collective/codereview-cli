@@ -231,7 +231,7 @@ make clean   # remove build artifacts
 make test-pi-runtime  # installed Pi runtime gate (see Pi Runtime Gate)
 ```
 
-On macOS outside CI, `make install` signs the installed `cr` with your Apple Development certificate as `org.open-cli-collective.cr`, so a rebuilt binary keeps its own Keychain access (native reads, writes and deletes) instead of asking again. Set `LOCAL_CODESIGN=0` to skip it or `LOCAL_CODESIGN_IDENTITY` to pick a certificate by name or SHA-1 when you have several. A signed build inherits the Keychain grant you gave earlier builds, so build a branch you have not reviewed with plain `go build`, which never signs; `LOCAL_CODESIGN=0 make build` also skips signing, but only a Makefile you trust honors it. See cli-common [distribution.md](https://github.com/open-cli-collective/cli-common/blob/main/docs/distribution.md).
+On macOS outside CI, `make install` signs the installed `cr` with your Apple Development certificate as `org.open-cli-collective.cr`, so a rebuilt binary keeps its own Keychain access (native reads, writes and deletes) instead of asking again. Set `LOCAL_CODESIGN=0` to skip it or `LOCAL_CODESIGN_IDENTITY` to pick a certificate by name or SHA-1 when you have several. A signed build inherits the Keychain grant you gave earlier builds, so build a branch you have not reviewed with `go build -tags=keyring_nopassage -o cr ./cmd/cr`, which uses the Makefile's build tags but never signs (its version reads as the default); `LOCAL_CODESIGN=0 make install` also skips signing, but only a Makefile you trust honors it. See cli-common [distribution.md](https://github.com/open-cli-collective/cli-common/blob/main/docs/distribution.md).
 
 `make snapshot` runs a local GoReleaser snapshot build without publishing.
 
