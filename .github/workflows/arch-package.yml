@@ -3,6 +3,7 @@ name: Arch package
 on:
   pull_request:
     paths:
+      - ".github/actions/mac-relay/**"
       - .goreleaser.yml
       - .github/workflows/arch-package.yml
       - scripts/verify-package-render.sh
@@ -13,26 +14,11 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
-        with:
-          version: v2.19.0
-          args: release --snapshot --clean --skip=before
-      - name: Verify rendered packages
-        run: scripts/verify-package-render.sh
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: arch-packages
-          path: dist/*.pkg.tar.zst
-          if-no-files-found: error
+    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
+    with:
+      task: package
+      hosted: macos-15
+      minutes: 20
 
   install:
     needs: package
