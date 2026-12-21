@@ -856,9 +856,9 @@ The bundled catalog includes these review models for both API keys and subscript
 - OpenAI supports `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6-luna`.
 - Anthropic supports `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-haiku-5-5`. The catalog also retains `claude-opus-5-5` and `claude-sonnet-5-5` for existing profiles.
 
-**Before running `cr catalog update`**, upgrade [Claude Code to 2.1.354 or later](https://code.claude.com/docs/en/model-config) if your `claude_cli` profile uses the new 5.6 defaults. The catalog can refresh independently of either executable. The updater does not check your Claude Code version, so a successful refresh can leave an older CLI unable to start the next review. The `anthropic_api` adapter calls the API directly and does not require Claude Code.
+The `claude_cli` adapter requires [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config) whenever it runs Opus 5.6 or Sonnet 5.6. This includes explicit model IDs, bundled defaults in a new CR binary, and defaults downloaded by `cr catalog update`. The updater does not check your Claude Code version, so a successful refresh can leave an older CLI unable to start the next review. The `anthropic_api` adapter calls the API directly and does not require Claude Code.
 
-If you need to stay on an older CLI, pin compatible models before refreshing. For example, to preserve the previous Claude CLI defaults for a profile named `work`:
+If you need to stay on an older CLI, pin compatible models and efforts before upgrading CR or refreshing the catalog. The commands below restore the previous defaults for **every profile sharing the named LLM runtime** used by `work`. If only `work` should stay on 5.5, give it a dedicated runtime first.
 
 ```bash
 cr --profile work config llm models set small claude-sonnet-5-5
@@ -869,7 +869,7 @@ cr --profile work config llm efforts set medium medium
 cr --profile work config llm efforts set large medium
 ```
 
-Explicit mappings take precedence over catalog defaults. Pinning a model alone can change the effort because the reviewer's requested effort can replace the built-in preset. To resume a saved cohort, preserve each reviewer's resolved model and effort. If you intend to change either, run `cr review` with `--fresh-session` to select a new cohort.
+Explicit mappings take precedence over catalog defaults. Pinning a model alone can change the effort because the reviewer's requested effort can replace the built-in preset. To resume a saved cohort, preserve each reviewer's resolved model and effort. Use `--fresh-session` to select a new cohort when changing either value. That flag alone leaves local review gates in place. To force a new live review on an already reviewed PR, use [`--rerun --fresh-session`](docs/review-lifecycle.md#fresh-session).
 
 Use `--reviewer-model` for one review. Availability depends on your account and CLI version.
 
