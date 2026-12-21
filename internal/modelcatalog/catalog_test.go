@@ -499,6 +499,8 @@ func TestBundledReviewModels(t *testing.T) {
 		{"gpt-6.2-sol", openAI, true},
 		{"gpt-6.1-terra", openAI, false},
 		{"gpt-6-luna", openAI, false},
+		{"claude-opus-5-6", anthropic, false},
+		{"claude-sonnet-5-6", anthropic, false},
 		{"claude-opus-5-5", anthropic, false},
 		{"claude-sonnet-5-5", anthropic, false},
 		{"claude-fable-5-2", anthropic, false},

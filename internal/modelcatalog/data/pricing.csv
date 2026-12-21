@@ -2,8 +2,10 @@ model_id,speed,context_band,input_usd_per_million,output_usd_per_million,cache_r
 claude-fable-5-2,standard,all,8,40,0.2,,10,16,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-17
 claude-fable-5-2,fast,all,16,80,0.4,,20,32,https://platform.claude.com/docs/en/build-with-claude/fast-mode,2026-12-17
 claude-opus-5-5,standard,all,4,20,0.2,,5,8,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-17
+claude-opus-5-6,standard,all,4,20,0.2,,5,8,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-21
 claude-opus-5-5,fast,all,8,40,0.4,,10,16,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-17
 claude-sonnet-5-5,standard,all,2,10,0.1,,2.5,4,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-17
+claude-sonnet-5-6,standard,all,2,10,0.1,,2.5,4,https://platform.claude.com/docs/en/about-claude/pricing,2026-12-21
 claude-haiku-5-5,standard,short,0.1,0.5,0.01,,0.125,0.2,https://platform.claude.com/docs/en/models/haiku-5-5/overview,2026-12-17
 claude-haiku-5-5,standard,long,0.5,2.5,0.05,,0.625,1,https://platform.claude.com/docs/en/models/haiku-5-5/overview,2026-12-17
 gpt-6.3-astra,standard,short,8,40,0.4,10,,,https://developers.openai.com/api/docs/pricing,2026-12-17

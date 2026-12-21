@@ -546,9 +546,9 @@ func TestBuiltInModelMapIsProviderAdapterSpecific(t *testing.T) {
 			provider: LLMProviderAnthropic,
 			adapter:  LLMAdapterClaudeCLI,
 			want: ModelMap{
-				"small":  "claude-sonnet-5-5",
-				"medium": "claude-sonnet-5-5",
-				"large":  "claude-opus-5-5",
+				"small":  "claude-sonnet-5-6",
+				"medium": "claude-sonnet-5-6",
+				"large":  "claude-opus-5-6",
 			},
 		},
 		{name: "anthropic api", provider: LLMProviderAnthropic, adapter: LLMAdapterAnthropicAPI, want: ModelMap{}},

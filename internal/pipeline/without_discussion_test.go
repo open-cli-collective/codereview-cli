@@ -85,7 +85,7 @@ func storePriorSessions(ctx context.Context, t *testing.T, store *ledger.Store, 
 		Scope: scope, Adapter: "fake-llm", CreatedAt: fixedNow().Add(-time.Hour), UpdatedAt: fixedNow().Add(-time.Hour),
 		Members: []ledger.ReviewerCohortMember{{
 			AgentID: "harness:reviewer", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"main.go"},
-			Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: priorReviewerSession,
+			Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: priorReviewerSession,
 		}},
 	}); err != nil {
 		t.Fatalf("ReplaceReviewerCohort: %v", err)

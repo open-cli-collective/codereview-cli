@@ -255,7 +255,7 @@ cr --profile work config route set \
   --repo codereview-cli
 
 cr --profile work config agent-source add ~/.config/codereview/agents
-cr --profile work config llm models set medium claude-sonnet-5-5
+cr --profile work config llm models set medium claude-sonnet-5-6
 cr config retention set --max-age-days 30 --enforcement manual_only
 printf '%s' "$GITHUB_TOKEN" | cr --profile work set-credential \
   --store local-os \
@@ -454,7 +454,7 @@ profiles:
         store: work-1password
         name: codereview/work-llm
       model_map:
-        medium: claude-sonnet-5-5
+        medium: claude-sonnet-5-6
     agent_sources:
       - ~/.config/codereview/agents
     review_policy:
@@ -623,7 +623,7 @@ cr --profile work config route set \
   --repo codereview-cli
 
 cr --profile work config agent-source add ~/.config/codereview/agents
-cr --profile work config llm models set medium claude-sonnet-5-5
+cr --profile work config llm models set medium claude-sonnet-5-6
 cr config retention set --max-age-days 30 --enforcement manual_only
 ```
 
@@ -854,7 +854,9 @@ Dry-run and no-post runs also record selected reviewer runtime resolution in
 The bundled catalog includes these review models for both API keys and subscriptions.
 
 - OpenAI supports `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6-luna`.
-- Anthropic supports `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`.
+- Anthropic supports `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-haiku-5-5`. The catalog also retains `claude-opus-5-5` and `claude-sonnet-5-5` for existing profiles.
+
+Run `cr catalog update` to refresh an installed catalog. Explicit tier mappings take precedence over the defaults. To resume a saved reviewer cohort after a refresh, keep its original model mappings. If the resolved model changes, CR requires a fresh session. [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config) is required for Opus 5.6 and Sonnet 5.6.
 
 Use `--reviewer-model` for one review or `cr config llm models set` to change a tier.
 Availability depends on your account and CLI version.
@@ -865,7 +867,7 @@ Built-in model maps:
 |----------|---------|-------|--------|-------|
 | `openai` | `codex_cli` | `gpt-6-luna` at max | `gpt-6.2-sol` at low | `gpt-6.2-sol` at medium |
 | `openai` | `openai_api` | `gpt-6-luna` at max | `gpt-6.2-sol` at low | `gpt-6.2-sol` at medium |
-| `anthropic` | `claude_cli` | `claude-sonnet-5-5` at low | `claude-sonnet-5-5` at medium | `claude-opus-5-5` at medium |
+| `anthropic` | `claude_cli` | `claude-sonnet-5-6` at low | `claude-sonnet-5-6` at medium | `claude-opus-5-6` at medium |
 | `anthropic` | `anthropic_api` | unset | unset | unset |
 | `pi` | `pi_rpc` | unset | unset | unset |
 

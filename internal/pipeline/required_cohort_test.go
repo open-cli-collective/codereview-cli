@@ -29,7 +29,7 @@ func goOnlyCohort() ledger.ReviewerCohort {
 		Members: []ledger.ReviewerCohortMember{{
 			AgentID: "lang:go", AssignmentMode: ledger.ReviewerAssignmentScoped,
 			Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-			Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "go-session",
+			Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "go-session",
 		}},
 	}
 }
@@ -69,7 +69,7 @@ func TestJoinRequiredReviewersAddsMissingRequiredReviewerAndGrowsCohort(t *testi
 	}
 	added := grown.Members[1]
 	if added.AgentID != "privacy:data" || added.AssignmentMode != ledger.ReviewerAssignmentScoped ||
-		added.Model != "claude-sonnet-5-5" || added.Effort != "medium" || added.ProviderSessionID != "" ||
+		added.Model != "claude-sonnet-5-6" || added.Effort != "medium" || added.ProviderSessionID != "" ||
 		!reflect.DeepEqual(added.Files, wantFiles) {
 		t.Fatalf("added member = %#v, want scoped resolved member without a session", added)
 	}
@@ -84,7 +84,7 @@ func TestJoinRequiredReviewersWidensSavedRequiredMemberToNewMatches(t *testing.T
 	cohort.Members = append(cohort.Members, ledger.ReviewerCohortMember{
 		AgentID: "privacy:data", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-		Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "privacy-session",
+		Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "privacy-session",
 	})
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	// handler.go is new since the cohort was saved; rebasing hands it to the
@@ -253,7 +253,7 @@ func TestReuseReviewerCohortKeepsFilesABroadRequiredMemberHeld(t *testing.T) {
 	cohort := goOnlyCohort()
 	cohort.Members = []ledger.ReviewerCohortMember{{
 		AgentID: "repo:req", AssignmentMode: ledger.ReviewerAssignmentBroad,
-		Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "req-session",
+		Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "req-session",
 	}}
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	changed := []string{"main.go", "README.md"}
@@ -280,7 +280,7 @@ func TestJoinRequiredReviewersCapCountsMembersThisPassDoesNotRun(t *testing.T) {
 	cohort.Members = append(cohort.Members, ledger.ReviewerCohortMember{
 		AgentID: "lang:ts", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"app.ts"}, AllowedFiles: []string{"app.ts"},
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: "claude-sonnet-5-6", Effort: "medium",
 	})
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 

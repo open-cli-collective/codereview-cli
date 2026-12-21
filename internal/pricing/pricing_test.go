@@ -57,6 +57,13 @@ func TestEstimateUSDCurrentClaudeRates(t *testing.T) {
 		want      float64
 	}{
 		{
+			name:   "sonnet 5.6",
+			model:  "claude-sonnet-5-6",
+			input:  1_000_000,
+			output: 1_000_000,
+			want:   12,
+		},
+		{
 			name:   "sonnet 5.5",
 			model:  "claude-sonnet-5-5",
 			input:  1_000_000,
@@ -68,6 +75,13 @@ func TestEstimateUSDCurrentClaudeRates(t *testing.T) {
 			model:     "claude-fable-5-2",
 			cacheRead: 1_000_000,
 			want:      0.2,
+		},
+		{
+			name:   "opus 5.6",
+			model:  "claude-opus-5-6",
+			input:  1_000_000,
+			output: 1_000_000,
+			want:   24,
 		},
 		{
 			name:   "opus 5.5",

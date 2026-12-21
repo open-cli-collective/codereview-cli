@@ -2,11 +2,15 @@ runtime_id,model_id,supported_efforts,fast,ultrafast,min_harness_version,source_
 anthropic-api-key,claude-fable-5-2,low|medium|high|xhigh|max,Y,,,https://platform.claude.com/docs/en/models/fable-5-2/overview,2026-12-17
 anthropic-api-key,claude-haiku-5-5,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/haiku-5-5/overview,2026-12-17
 anthropic-api-key,claude-opus-5-5,low|medium|high|xhigh|max,Y,,,https://platform.claude.com/docs/en/models,2026-12-17
+anthropic-api-key,claude-opus-5-6,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/overview,2026-12-21
 anthropic-api-key,claude-sonnet-5-5,low|medium|high|xhigh|max,,,,https://platform.claude.com/docs/en/models/sonnet-5-5/overview,2026-12-17
+anthropic-api-key,claude-sonnet-5-6,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/overview,2026-12-21
 anthropic-subscription-claude-cli,claude-fable-5-2,low|medium|high|xhigh|max,Y,,,https://platform.claude.com/docs/en/models/fable-5-2/overview,2026-12-17
 anthropic-subscription-claude-cli,claude-haiku-5-5,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/haiku-5-5/overview,2026-12-17
 anthropic-subscription-claude-cli,claude-opus-5-5,low|medium|high|xhigh|max,Y,,,https://platform.claude.com/docs/en/models,2026-12-17
+anthropic-subscription-claude-cli,claude-opus-5-6,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/overview,2026-12-21
 anthropic-subscription-claude-cli,claude-sonnet-5-5,low|medium|high|xhigh|max,,,,https://platform.claude.com/docs/en/models/sonnet-5-5/overview,2026-12-17
+anthropic-subscription-claude-cli,claude-sonnet-5-6,low|medium|high|xhigh|max,N,,,https://platform.claude.com/docs/en/models/overview,2026-12-21
 openai-api-key,gpt-6-luna,low|medium|high|xhigh|max,Y,,,https://developers.openai.com/api/docs/models,2026-12-17
 openai-api-key,gpt-6.1-terra,low|medium|high|xhigh|max,Y,,,https://developers.openai.com/api/docs/models,2026-12-17
 openai-api-key,gpt-6.2-astra,low|medium|high|xhigh|max,Y,Y,,https://developers.openai.com/api/docs/models/gpt-6.2-astra,2026-12-17
