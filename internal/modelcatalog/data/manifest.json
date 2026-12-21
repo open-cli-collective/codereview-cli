@@ -1,14 +1,19 @@
 {
   "schema_version": 1,
-  "revision": "baseline-2026-12-17",
-  "generated_at": "2026-12-17",
+  "revision": "baseline-2026-12-21",
+  "generated_at": "2026-12-21",
   "files": {
     "runtimes.csv": "c8259b7dd4ea3a9ab149656c74a3e37fa58874ecb57d75a59ff4b8642a32ff0d",
-    "models.csv": "77524c237629a6671feff7dad9e76042b61600c273f605f0a694c623531d0990",
-    "defaults.csv": "448757d84110f330599aec190cefef0845cbb046fb30ddebf3a97ac18baef6e8",
-    "pricing.csv": "0f08f5717e0d6a98fa5d5856a0f21b9040e857658ccdaecf129acc9c87a7a847"
+    "models.csv": "8394d826ee403f9e48b4328c3b303dd2c97305c665ad68abe6270cb1843c59c0",
+    "defaults.csv": "e4fa03af95e2c91b2d6447fd395fe44714a1d975796a19ebbc19a44a4ab3d4a3",
+    "pricing.csv": "419e44b2ac5330fadfe16bc8db6d6d93b42a1e1df7950fd7b0617b7a7270ffdc"
   },
   "sources": [
+    {
+      "kind": "official",
+      "path": "https://platform.claude.com/docs/en/models/overview",
+      "revision": "claude-opus-sonnet-5-6-2026-12-21"
+    },
     {
       "kind": "official",
       "path": "https://platform.claude.com/docs/en/models/fable-5-2/overview",

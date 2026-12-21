@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
+	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/runlifecycle"
@@ -29,7 +30,7 @@ func goOnlyCohort() ledger.ReviewerCohort {
 		Members: []ledger.ReviewerCohortMember{{
 			AgentID: "lang:go", AssignmentMode: ledger.ReviewerAssignmentScoped,
 			Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-			Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "go-session",
+			Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "go-session",
 		}},
 	}
 }
@@ -69,7 +70,7 @@ func TestJoinRequiredReviewersAddsMissingRequiredReviewerAndGrowsCohort(t *testi
 	}
 	added := grown.Members[1]
 	if added.AgentID != "privacy:data" || added.AssignmentMode != ledger.ReviewerAssignmentScoped ||
-		added.Model != "claude-sonnet-5-5" || added.Effort != "medium" || added.ProviderSessionID != "" ||
+		added.Model != "claude-sonnet-5-6" || added.Effort != "medium" || added.ProviderSessionID != "" ||
 		!reflect.DeepEqual(added.Files, wantFiles) {
 		t.Fatalf("added member = %#v, want scoped resolved member without a session", added)
 	}
@@ -84,7 +85,7 @@ func TestJoinRequiredReviewersWidensSavedRequiredMemberToNewMatches(t *testing.T
 	cohort.Members = append(cohort.Members, ledger.ReviewerCohortMember{
 		AgentID: "privacy:data", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-		Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "privacy-session",
+		Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "privacy-session",
 	})
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	// handler.go is new since the cohort was saved; rebasing hands it to the
@@ -145,6 +146,29 @@ func TestJoinRequiredReviewersRejectsMaxAgentsBelowGrownCohort(t *testing.T) {
 	_, _, err = joinRequiredReviewers(req, catalog, cohort, rebased, changed, 1, fixedNow())
 	if err == nil || !strings.Contains(err.Error(), "--max-agents 1") || !strings.Contains(err.Error(), "--fresh-session") {
 		t.Fatalf("error = %v, want a max-agents conflict that points at --fresh-session", err)
+	}
+}
+
+func TestReuseReviewerCohortAcrossSonnetDefaultUpgrade(t *testing.T) {
+	req := Request{Profile: testProfile(""), ProfileName: "default"}
+	cohort := goOnlyCohort()
+	cohort.Members[0].Model = "claude-sonnet-5-5"
+	catalog := requiredCohortCatalog()
+	catalog.Agents = catalog.Agents[:1]
+	reuse := func() (map[string]string, error) {
+		_, resumes, _, err := reuseReviewerCohort(req, catalog, cohort, []string{"main.go"}, 0, cohort.Adapter, fixedNow())
+		return resumes, err
+	}
+	if _, err := reuse(); err == nil || !strings.Contains(err.Error(), "--fresh-session") {
+		t.Fatalf("expected a fresh session after the default model changed, got %v", err)
+	}
+	req.Profile.LLM.ModelMap = config.ModelMap{"medium": "claude-sonnet-5-5"}
+	if resumes, err := reuse(); err != nil || resumes["lang:go"] != "go-session" {
+		t.Fatalf("matching model and effort should resume the saved session, got %v, %v", resumes, err)
+	}
+	req.Profile.LLM.EffortMap = config.EffortMap{"medium": "high"}
+	if _, err := reuse(); err == nil || !strings.Contains(err.Error(), "--fresh-session") {
+		t.Fatalf("expected a fresh session after the effort changed, got %v", err)
 	}
 }
 
@@ -253,7 +277,7 @@ func TestReuseReviewerCohortKeepsFilesABroadRequiredMemberHeld(t *testing.T) {
 	cohort := goOnlyCohort()
 	cohort.Members = []ledger.ReviewerCohortMember{{
 		AgentID: "repo:req", AssignmentMode: ledger.ReviewerAssignmentBroad,
-		Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "req-session",
+		Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "req-session",
 	}}
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	changed := []string{"main.go", "README.md"}
@@ -280,7 +304,7 @@ func TestJoinRequiredReviewersCapCountsMembersThisPassDoesNotRun(t *testing.T) {
 	cohort.Members = append(cohort.Members, ledger.ReviewerCohortMember{
 		AgentID: "lang:ts", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"app.ts"}, AllowedFiles: []string{"app.ts"},
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: "claude-sonnet-5-6", Effort: "medium",
 	})
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 

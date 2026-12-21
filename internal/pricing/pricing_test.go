@@ -149,25 +149,34 @@ func TestEstimateUsageUSDPricesOpus55ReducedCacheReadAndFastMode(t *testing.T) {
 	}
 }
 
-func TestEstimateUsageUSDPricesEachSonnetBucketIndependently(t *testing.T) {
-	tests := []struct {
-		name  string
-		usage Usage
-		want  float64
+func TestEstimateUsageUSDPricesEachClaudeBucketIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		model                                 string
+		input, output, read, write5m, write1h float64
 	}{
-		{name: "input", usage: Usage{TokensIn: p(1_000_000), Speed: "standard"}, want: 2},
-		{name: "output", usage: Usage{TokensOut: p(1_000_000), Speed: "standard"}, want: 10},
-		{name: "cache read", usage: Usage{CacheRead: p(1_000_000), Speed: "standard"}, want: 0.1},
-		{name: "five minute cache write", usage: Usage{CacheCreate5m: p(1_000_000), Speed: "standard"}, want: 2.5},
-		{name: "one hour cache write", usage: Usage{CacheCreate1h: p(1_000_000), Speed: "standard"}, want: 4},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cost, ok := EstimateUsageUSD("claude-sonnet-5-5", tt.usage)
-			if !ok || math.Abs(cost-tt.want) > 1e-9 {
-				t.Fatalf("cost = %v, ok = %v, want %v,true", cost, ok, tt.want)
-			}
-		})
+		{"claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4},
+		{"claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4},
+		{"claude-opus-5-6", 4, 20, 0.2, 5, 8},
+	} {
+		for _, tt := range []struct {
+			name  string
+			usage Usage
+			want  float64
+		}{
+			{"input", Usage{TokensIn: p(1_000_000)}, tc.input},
+			{"output", Usage{TokensOut: p(1_000_000)}, tc.output},
+			{"cache read", Usage{CacheRead: p(1_000_000)}, tc.read},
+			{"five minute cache write", Usage{CacheCreate5m: p(1_000_000)}, tc.write5m},
+			{"one hour cache write", Usage{CacheCreate1h: p(1_000_000)}, tc.write1h},
+		} {
+			t.Run(tc.model+"/"+tt.name, func(t *testing.T) {
+				tt.usage.Speed = "standard"
+				cost, ok := EstimateUsageUSD(tc.model, tt.usage)
+				if !ok || math.Abs(cost-tt.want) > 1e-9 {
+					t.Fatalf("cost = %v, ok = %v, want %v,true", cost, ok, tt.want)
+				}
+			})
+		}
 	}
 }
 

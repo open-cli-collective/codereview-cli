@@ -93,7 +93,7 @@ func TestResolveStageModelUsesBuiltInModelAndEffort(t *testing.T) {
 		tier   config.ModelTier
 		model  string
 		effort string
-	}{{config.ModelTierSmall, "claude-sonnet-5-5", "low"}, {config.ModelTierMedium, "claude-sonnet-5-5", "medium"}, {config.ModelTierLarge, "claude-opus-5-5", "medium"}} {
+	}{{config.ModelTierSmall, "claude-sonnet-5-6", "low"}, {config.ModelTierMedium, "claude-sonnet-5-6", "medium"}, {config.ModelTierLarge, "claude-opus-5-6", "medium"}} {
 		got, err := ResolveStageModel(Request{Profile: profile, Stage: StageReviewer, Tier: tt.tier, DefaultEffort: "high"})
 		if err != nil || got.Model != tt.model || got.Effort != tt.effort {
 			t.Fatalf("anthropic/%s: result=%#v err=%v, want %s/%s", tt.tier, got, err, tt.model, tt.effort)
@@ -282,7 +282,7 @@ func TestResolveStageModelMapsSmallTierForClaudeCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveStageModel: %v", err)
 	}
-	if resolved.Model != "claude-sonnet-5-5" || resolved.Source != config.ModelMapSourceBuiltIn {
+	if resolved.Model != "claude-sonnet-5-6" || resolved.Source != config.ModelMapSourceBuiltIn {
 		t.Fatalf("resolved = %#v, want the built-in Claude CLI small model", resolved)
 	}
 }
