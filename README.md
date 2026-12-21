@@ -856,10 +856,22 @@ The bundled catalog includes these review models for both API keys and subscript
 - OpenAI supports `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6-luna`.
 - Anthropic supports `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-haiku-5-5`. The catalog also retains `claude-opus-5-5` and `claude-sonnet-5-5` for existing profiles.
 
-Run `cr catalog update` to refresh an installed catalog. Explicit tier mappings take precedence over the defaults. To resume a saved reviewer cohort after a refresh, keep its original model mappings. If the resolved model changes, CR requires a fresh session. [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config) is required for Opus 5.6 and Sonnet 5.6.
+**Before running `cr catalog update`**, upgrade [Claude Code to 2.1.354 or later](https://code.claude.com/docs/en/model-config) if your `claude_cli` profile uses the new 5.6 defaults. The catalog can refresh independently of either executable. The updater does not check your Claude Code version, so a successful refresh can leave an older CLI unable to start the next review. The `anthropic_api` adapter calls the API directly and does not require Claude Code.
 
-Use `--reviewer-model` for one review or `cr config llm models set` to change a tier.
-Availability depends on your account and CLI version.
+If you need to stay on an older CLI, pin compatible models before refreshing. For example, to preserve the previous Claude CLI defaults for a profile named `work`:
+
+```bash
+cr --profile work config llm models set small claude-sonnet-5-5
+cr --profile work config llm models set medium claude-sonnet-5-5
+cr --profile work config llm models set large claude-opus-5-5
+cr --profile work config llm efforts set small low
+cr --profile work config llm efforts set medium medium
+cr --profile work config llm efforts set large medium
+```
+
+Explicit mappings take precedence over catalog defaults. Pinning a model alone can change the effort because the reviewer's requested effort can replace the built-in preset. To resume a saved cohort, preserve each reviewer's resolved model and effort. If you intend to change either, run `cr review` with `--fresh-session` to select a new cohort.
+
+Use `--reviewer-model` for one review. Availability depends on your account and CLI version.
 
 Built-in model maps:
 
