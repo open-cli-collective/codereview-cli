@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -18,6 +19,7 @@ env:
 
 jobs:
   build-platform:                          # OS matrix — NOT a required check
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: build (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -31,13 +33,14 @@ jobs:
           go-version-file: go.mod
 
   build-platform-macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
     with:
       task: build-platform
 
   build:                                   # required aggregate — stable bare name
     needs: [build-platform, build-platform-macos]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     steps:
       # Fail only on a real failure/cancellation; a skipped leg must NOT fail
@@ -46,6 +49,7 @@ jobs:
         run: echo "::error::a build-platform leg failed or was cancelled" && exit 1
 
   test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -54,6 +58,7 @@ jobs:
           go-version-file: go.mod
 
   test-race:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -66,6 +71,7 @@ jobs:
           target: test-race
 
   test-no1password-optout:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     env:
       GOFLAGS: -tags=keyring_nopassage,keyring_no1password
@@ -76,6 +82,7 @@ jobs:
           go-version-file: go.mod
 
   static-smoke:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
@@ -88,6 +95,7 @@ jobs:
           target: test-static-smoke
 
   pi-runtime:                              # installed Pi RPC runtime gate — not a required check
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -106,6 +114,7 @@ jobs:
           target: test-pi-runtime
 
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -114,6 +123,7 @@ jobs:
           go-version-file: go.mod
 
   identity-check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
