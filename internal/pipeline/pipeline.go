@@ -3182,12 +3182,9 @@ func existingFindingThreads(threads []threadcontext.Thread) []reviewplan.Existin
 // findings.
 func awaitingFindingThreads(threads []threadcontext.Thread) []reviewplan.AwaitingThread {
 	var out []reviewplan.AwaitingThread
-	for _, thread := range threadcontext.AwaitingCRReplyFindingThreads(threads) {
-		root, ok := currentPriorRoot(thread)
-		if !ok {
-			continue
-		}
-		out = append(out, reviewplan.AwaitingThread{ThreadID: string(thread.ID), Path: root.FilePath, Body: root.Body})
+	waiting := threadcontext.AwaitingCRReplyFindingThreads(threads)
+	for _, root := range currentPriorRoots(waiting) {
+		out = append(out, reviewplan.AwaitingThread{ThreadID: root.ID, Path: root.FilePath, Body: root.Body})
 	}
 	return out
 }

@@ -9,14 +9,9 @@ Brief description of changes.
 - [ ] Documentation update
 - [ ] Repo scaffolding / maintenance
 
-## Checklist
+## Verification
 
-- [ ] I have read the contributing guide
-- [ ] My change follows the project structure and conventions
-- [ ] `make tidy` passes
-- [ ] `make lint` passes
-- [ ] `make test` passes
-- [ ] `make build` passes
+What behavior did you verify?
 
 ## Related Issues
 

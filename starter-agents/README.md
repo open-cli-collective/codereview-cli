@@ -7,7 +7,7 @@ a base to extend instead of a blank page.
 
 Each agent is a directory with an `index.yaml` (routing, model tier, effort)
 and a `prompt.md` (what to review). The format is described in
-[docs/review-guidance.md](../docs/review-guidance.md).
+[the deployment guide](../README.md#org-deployment--mdm).
 
 ## What is included
 

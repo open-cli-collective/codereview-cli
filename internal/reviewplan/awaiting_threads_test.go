@@ -167,6 +167,7 @@ func TestApprovalClosesAreNotRequired(t *testing.T) {
 func TestAwaitingThreadWithoutAComparableFindingStaysOpen(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty":        "",
+		"whitespace":   " \t\n",
 		"markers only": "<!-- codereview:skip -->",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -179,9 +180,27 @@ func TestAwaitingThreadWithoutAComparableFindingStaysOpen(t *testing.T) {
 			if plan.Outcome != OutcomeApproved {
 				t.Fatalf("outcome = %q, want approved", plan.Outcome)
 			}
-			if got := len(actionsOfKind(plan.Actions, ActionKindResolveThread)); got != 0 {
-				t.Fatalf("resolves = %d, want the thread left open", got)
+			if got := len(actionsOfKind(plan.Actions, ActionKindResolveThread)) + len(actionsOfKind(plan.Actions, ActionKindThreadReply)); got != 0 {
+				t.Fatalf("thread actions = %d, want none", got)
 			}
 		})
+	}
+}
+
+func TestApprovalClosesOnlyComparableWaitingThreads(t *testing.T) {
+	req := approvingRequest()
+	req.AwaitingThreads = []AwaitingThread{
+		{ThreadID: "a", Path: "a.go", Body: " "},
+		{ThreadID: "b", Path: "b.go", Body: "old problem"},
+		{ThreadID: "c", Path: "c.go", Body: "<!-- codereview:skip -->"},
+	}
+	plan, err := Build(req)
+	if err != nil || plan.Outcome != OutcomeApproved {
+		t.Fatalf("outcome = %q, error = %v, want approval", plan.Outcome, err)
+	}
+	replies := actionsOfKind(plan.Actions, ActionKindThreadReply)
+	resolves := actionsOfKind(plan.Actions, ActionKindResolveThread)
+	if len(replies) != 1 || len(resolves) != 1 || replies[0].ThreadID != "b" || resolves[0].ThreadID != "b" {
+		t.Fatalf("unexpected actions: %#v", plan.Actions)
 	}
 }

@@ -114,11 +114,6 @@ a profile `agent_sources` directory, a repository's `.codereview/agents/`, or
 general-purpose catalog to start from, with instructions for using it as a
 profile source and for adding repository-specific reviewers on top of it.
 
-For repo review guidance, reviewer-facing dossier context, and dossier/workbench
-retention conventions, see [docs/review-guidance.md](docs/review-guidance.md).
-For first runs, reruns, fresh sessions, thread checkpoints, and interrupted-run
-recovery, see [docs/review-lifecycle.md](docs/review-lifecycle.md).
-
 ## Profiles
 
 A profile names the accounts and settings one command runs with: repository
@@ -519,6 +514,8 @@ required_on_match: true
 needs_full_file_content: false
 ```
 
+Agent names ending in `-coverage-repair` are reserved for follow-up reviews.
+
 Prefix a `file_globs` entry with `!` to exclude matching paths from that
 agent's scope. Exclusions apply after all includes, regardless of declaration
 order, and every nonempty `file_globs` list must contain at least one include.
@@ -540,8 +537,7 @@ cr wraps every agent prompt in its own output contract. One rule in it forbids
 quoting a suspected credential, secret, or personal or financial value from the
 change in any posted text. Findings name the kind of value and its location
 instead, masked to at most its last 2 characters ("account number ending
-..21"). Agent prompts do not need to repeat the rule; see
-[Sensitive Values In Model-Written Text](docs/checkout-native-review-contract.md#sensitive-values-in-model-written-text).
+..21"). Agent prompts do not need to repeat the rule.
 
 Set `required_on_match: true` when an agent must run whenever `file_globs`
 matches a changed file. This applies to profile, repo, and `--agents-dir`
@@ -906,7 +902,7 @@ all-tools-disabled flag.
 
 Repository guidance reaches reviewers through trusted agent prompts, which can
 tell a reviewer to read `AGENTS.md`, `CLAUDE.md`, or `docs/` from the checkout
-as files. See [docs/review-guidance.md](docs/review-guidance.md).
+as files. See [agent sources](#cr-agents-list).
 
 Credential key matrix:
 
@@ -1419,6 +1415,13 @@ cr --profile <name> agents list [PR] [--agents-dir <path> ...] [--json]
 Lists trusted review agents. If a PR URL is supplied, repo-local agents are
 loaded from the PR base branch under `.codereview/agents`, not from the PR head.
 This keeps unreviewed agent changes from affecting their own review.
+
+To check which definitions a review used, open
+`dossier/final/repo-guidance.md` in the run directory. It records the pinned
+base revision and any skipped definitions. A malformed definition can be
+skipped when other reviewers load. An unreadable or wholly invalid repository
+catalog blocks review. A missing catalog allows other sources to supply reviewers.
+
 Filesystem profile and flag sources include structured provenance with
 configured path, canonical path, warnings, and SHA-256 fingerprint prefix so an
 operator can verify which org-shipped agent version was used.
@@ -2072,5 +2075,3 @@ The main binary lives in `cmd/cr`. Command wiring is in `internal/cmd`, provider
 boundaries are under `internal/gitprovider`, and review orchestration is split
 between `internal/pipeline`, `internal/reviewrun`, `internal/reviewplan`, and
 `internal/outbox`.
-
-See [docs/development.md](docs/development.md) for local development notes.

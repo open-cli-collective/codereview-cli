@@ -3603,3 +3603,29 @@ func fileBackendDir(t *testing.T) string {
 	}
 	return dir
 }
+
+func TestConfigInspectionCommandsSupportJSON(t *testing.T) {
+	cmd, _ := newTestCommand(filepath.Join(t.TempDir(), "config.yml"))
+	configCmd, _, err := cmd.Find([]string{"config"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check func(*cobra.Command)
+	check = func(c *cobra.Command) {
+		for _, child := range c.Commands() {
+			check(child)
+		}
+		if c.HasSubCommands() {
+			return
+		}
+		switch c.Name() {
+		case "set", "unset", "add", "remove", "reset", "clear":
+			return
+		}
+		flag := c.Flags().Lookup("json")
+		if flag == nil || flag.Value.Type() != "bool" || flag.DefValue != "false" || flag.Hidden {
+			t.Errorf("%s needs a visible opt-in --json flag", c.CommandPath())
+		}
+	}
+	check(configCmd)
+}
