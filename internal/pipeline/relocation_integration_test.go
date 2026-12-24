@@ -259,6 +259,63 @@ func TestPatchlessSameBlobRenamesRemainOrdinaryReviewObligations(t *testing.T) {
 	}
 }
 
+func TestEditedBinaryRenameRemainsOrdinaryReviewObligation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		skip        bool
+		wantOutcome reviewplan.Outcome
+	}{
+		{name: "inspected", wantOutcome: reviewplan.OutcomeApproved},
+		{name: "skipped withholds approval", skip: true, wantOutcome: reviewplan.OutcomeComment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openPipelineStore(t)
+			defer closeStore(t, store)
+			provider, req, contextPath, renamePath, residualPath := newPatchlessRenameFixture(t, "binary-edit")
+			adapter := &relocationWorkspaceAdapter{FakeAdapter: &llm.FakeAdapter{NameValue: "relocation-test"}, contextPath: contextPath}
+			if tc.skip {
+				adapter.skipPrimary = renamePath
+			}
+			result, err := dryRunForTest(context.Background(), Options{
+				Provider: provider, Adapter: adapter, Store: store, Layout: statepaths.NewLayout(t.TempDir(), t.TempDir()), Now: fixedNow,
+				NewRunID: func() string { return "run-binary-rename" }, NewSessionRowID: sequence("binary-rename-session"),
+				NewFindingID: findingSequence("binary-rename-finding"), NewActionID: actionSequence(), MaxConcurrency: 1,
+			}, req)
+			if err != nil {
+				t.Fatalf("dry run: %v", err)
+			}
+			if result.Plan.Outcome != tc.wantOutcome || len(result.ReviewerCoverage) != 1 {
+				t.Fatalf("outcome/coverage = %q/%#v, want %q and one reviewer", result.Plan.Outcome, result.ReviewerCoverage, tc.wantOutcome)
+			}
+			coverage := result.ReviewerCoverage[0]
+			if len(coverage.RelocationReviewedFiles) != 0 {
+				t.Fatalf("edited binary rename received relocation coverage: %#v", coverage.RelocationReviewedFiles)
+			}
+			if !relocationTestContainsString(coverage.InspectedFiles, residualPath) {
+				t.Fatalf("unrelated changed file %q was not inspected: %#v", residualPath, coverage)
+			}
+			if tc.skip {
+				if coverage.Status != reviewerCoverageIncompleteSkipped || !relocationTestContainsString(coverage.SkippedFiles, renamePath) || !relocationTestContainsString(coverage.MissingFiles, renamePath) {
+					t.Fatalf("skipped binary rename was not an unresolved obligation: %#v", coverage)
+				}
+			} else if !relocationTestContainsString(coverage.InspectedFiles, renamePath) || len(coverage.MissingFiles) != 0 {
+				t.Fatalf("binary rename was not assigned and inspected: %#v", coverage)
+			}
+			data, err := os.ReadFile(result.Artifacts.RelocationsJSON)
+			if err != nil {
+				t.Fatalf("read relocations.json: %v", err)
+			}
+			var manifest relocationManifest
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatalf("decode relocations.json: %v", err)
+			}
+			if len(manifest.Moves) != 0 {
+				t.Fatalf("manifest certified edited binary rename: %#v", manifest.Moves)
+			}
+		})
+	}
+}
+
 func TestChangedSymlinkMetadataInspectionPreservesOrdinaryCoverageInDryRunAndLive(t *testing.T) {
 	for _, mode := range []string{"dry-run", "live"} {
 		t.Run(mode, func(t *testing.T) {
@@ -677,6 +734,9 @@ func newPatchlessRenameFixture(t *testing.T, kind string) (*readOnlyProvider, Re
 	case "mode":
 		oldPath, renamePath = "scripts/tool.sh", "scripts/renamed-tool.sh"
 		writeFile(t, filepath.Join(repo, oldPath), "#!/bin/sh\necho reviewed\n")
+	case "binary-edit":
+		oldPath, renamePath = "assets/old.png", "assets/new.png"
+		writeFile(t, filepath.Join(repo, oldPath), "\x89PNG\x00"+strings.Repeat("pixels\x00", 512)+"old")
 	case "symlink":
 		oldPath, renamePath = "links/old", "links/new"
 		writeFile(t, filepath.Join(repo, "targets/target.txt"), "target\n")
@@ -715,11 +775,16 @@ func newPatchlessRenameFixture(t *testing.T, kind string) (*readOnlyProvider, Re
 			t.Fatal(err)
 		}
 	}
+	findRenames := "--find-renames=100%"
+	if kind == "binary-edit" {
+		writeFile(t, filepath.Join(repo, renamePath), "\x89PNG\x00"+strings.Repeat("pixels\x00", 512)+"new")
+		findRenames = "--find-renames"
+	}
 	writeFile(t, filepath.Join(repo, residualPath), "package src\n\nconst route = \"/new\"\n")
 	gitCommandMustSucceed(t, repo, "add", "-A")
 	gitCommandMustSucceed(t, repo, "commit", "-m", "rename without hunks and change unrelated file")
 	head := gitCommandMustSucceed(t, repo, "rev-parse", "HEAD")
-	diff := gitCommandOutput(t, repo, "diff", "--find-renames=100%", "--no-ext-diff", strings.TrimSpace(string(base)), strings.TrimSpace(string(head)))
+	diff := gitCommandOutput(t, repo, "diff", findRenames, "--no-ext-diff", strings.TrimSpace(string(base)), strings.TrimSpace(string(head)))
 	if kind == "symlink-to-regular" {
 		// The provider seam supplies one normalized patch per changed path; local
 		// Git encodes this file-type transition as delete/add sections for the same
@@ -734,7 +799,7 @@ func newPatchlessRenameFixture(t *testing.T, kind string) (*readOnlyProvider, Re
 	}
 	var foundRename, foundResidual, foundTransition bool
 	for _, patch := range parsed.Patches {
-		if patch.OldPath == oldPath && patch.Path == renamePath && len(patch.Hunks) == 0 {
+		if patch.OldPath == oldPath && patch.Path == renamePath && len(patch.Hunks) == 0 && patch.Binary == (kind == "binary-edit") {
 			foundRename = true
 		}
 		if kind == "symlink-to-regular" && patch.Path == renamePath && len(patch.Hunks) > 0 {

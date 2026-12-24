@@ -418,7 +418,9 @@ func validatePatchlessRenames(patches []FilePatch, moves []relocationMove, base,
 		certified[move.OldPath+"\x00"+move.Path] = true
 	}
 	for _, patch := range patches {
-		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 {
+		// A binary marker reports a content change that never has hunks. The file
+		// stays an ordinary assigned review obligation, as a rename with hunks does.
+		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 || patch.Binary {
 			continue
 		}
 		if certified[patch.OldPath+"\x00"+patch.Path] {
