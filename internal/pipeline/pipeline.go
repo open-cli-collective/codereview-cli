@@ -545,7 +545,6 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 	if err != nil {
 		return SelectionResult{}, err
 	}
-	result := prepared.selectionResult()
 	if err := workbench.Prepare(ctx, workbenchDeps(opts), workbench.Request{
 		PRRef:            req.PRRef,
 		ReviewPR:         prepared.reviewPR,
@@ -558,6 +557,7 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 	if err := recoverOmittedPatches(ctx, opts, &prepared); err != nil {
 		return SelectionResult{}, err
 	}
+	result := prepared.selectionResult()
 	manifest, baseTree, headTree, err := prepareRelocationManifest(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
 	if err != nil {
 		return SelectionResult{}, Failure(FailureTerminal, err)

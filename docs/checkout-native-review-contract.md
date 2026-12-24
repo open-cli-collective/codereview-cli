@@ -132,6 +132,8 @@ Notes:
   type changed, or a file git cannot compare. Those keep a header-only entry that
   reads as binary, and a warning names them. Files missing from the listing
   altogether, such as those past GitHub's 3,000-file cap, are not detected.
+  Findings on a recovered file go in the rollup, because the host may reject an
+  inline comment on a file it served no patch for.
 - Each reviewer's `ws/<key>/r` (role `reviewer`) is a disposable reviewer
   checkout. Clone it through Git transport (`--no-local`) rather than copying the
   canonical object directory: background repacking can replace pack files

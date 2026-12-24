@@ -52,6 +52,12 @@ func recoverOmittedPatches(ctx context.Context, opts Options, prepared *prepared
 	if err != nil {
 		return err
 	}
+	// Filling replaces entries one for one, so indexes still line up.
+	for i, patch := range prepared.parsed.Patches {
+		if len(patch.Hunks) == 0 && len(parsed.Patches[i].Hunks) > 0 {
+			parsed.PlanDiff.Files[i].HostPatchOmitted = true
+		}
+	}
 	prepared.rawDiff = raw
 	prepared.parsed = parsed
 	return dossier.WriteChangedFiles(prepared.artifacts, dossierChangedFiles(parsed.Patches))

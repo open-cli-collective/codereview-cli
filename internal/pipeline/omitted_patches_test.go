@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
+	"github.com/open-cli-collective/codereview-cli/internal/review"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
@@ -277,6 +278,54 @@ func TestReviewRecoversOmittedPatches(t *testing.T) {
 			}
 			if got := warnings.String(); !strings.Contains(got, "omitted the patch for 1 changed file(s)") || !strings.Contains(got, missing) {
 				t.Fatalf("warnings = %q, want only %s named", got, missing)
+			}
+		})
+	}
+}
+
+func TestSelectionOnlyReturnsRecoveredPatches(t *testing.T) {
+	provider, req := dryRunHarness(t)
+	provider.diff = gitprovider.UnifiedDiff{Raw: patchlessEntry("main.go"), Reconstructed: true}
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection", selectionJSON("harness:reviewer", "main.go"), 1, 1))
+	result, err := selectionOnlyForTest(t.Context(), Options{Provider: provider, Adapter: adapter, Now: fixedNow}, selectionRequestFromReview(req, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch := result.ParsedDiff.Patches[0]; patch.Binary || len(patch.Hunks) == 0 {
+		t.Fatalf("selection result still carries the omitted patch: %+v", patch)
+	}
+}
+
+func TestFindingOnRecoveredPatchStaysInRollup(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		diff gitprovider.UnifiedDiff
+		want review.Anchoring
+	}{
+		{"recovered", gitprovider.UnifiedDiff{Raw: patchlessEntry("main.go"), Reconstructed: true}, review.AnchoringRollupOnly},
+		{"served by the host", gitprovider.UnifiedDiff{Raw: smallDiff("main.go"), Reconstructed: true}, review.AnchoringInline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, req := dryRunHarness(t)
+			provider.diff = tc.diff
+			adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+			adapter.Queue(fakeLLMResult("selection", selectionJSON("harness:reviewer", "main.go"), 1, 1))
+			adapter.Queue(fakeLLMResult("reviewer", `{"schema_version":1,"agent_id":"harness:reviewer","inspected_files":["main.go"],"skipped_files":[],"constraints":[],"findings":[{"severity":"major","file_path":"main.go","anchor":{"kind":"line","side":"RIGHT","line":1},"body":"Example finding."}]}`, 1, 1))
+			adapter.Queue(fakeLLMResult("rollup", rollupJSON("comment", []string{"finding-1"}), 1, 1))
+			store := openPipelineStore(t)
+			defer closeStore(t, store)
+			result, err := dryRunForTest(t.Context(), Options{
+				Provider: provider, Adapter: adapter, Store: store,
+				Layout: statepaths.NewLayout(t.TempDir(), t.TempDir()), Now: fixedNow,
+				NewRunID: func() string { return "recovered-anchor" }, NewSessionRowID: sequence("session"),
+				NewFindingID: findingSequence("finding"), NewActionID: actionSequence(), MaxConcurrency: 1,
+			}, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Plan.AnchoredFindings) != 1 || result.Plan.AnchoredFindings[0].Anchoring != tc.want {
+				t.Fatalf("findings = %+v, want one anchored %q", result.Plan.AnchoredFindings, tc.want)
 			}
 		})
 	}
