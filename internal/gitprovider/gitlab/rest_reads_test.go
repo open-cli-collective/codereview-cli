@@ -143,6 +143,7 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 				{OldPath: "gone.go", NewPath: "gone.go", DeletedFile: true, Diff: "@@ -1 +0,0 @@\n-bye\n"},
 				{OldPath: "old-name.go", NewPath: "new-name.go", RenamedFile: true},
 				{OldPath: "logo.png", NewPath: "logo.png"},
+				{OldPath: "collapsed.go", NewPath: "collapsed.go", DeletedFile: true},
 			})
 		default:
 			t.Fatalf("unexpected path %q", r.URL.EscapedPath())
@@ -175,6 +176,9 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 		"rename to new-name.go",
 		"diff --git a/logo.png b/logo.png",
 		"Binary files a/logo.png and b/logo.png differ",
+		"diff --git a/collapsed.go b/collapsed.go",
+		"--- a/collapsed.go",
+		"+++ /dev/null",
 		"",
 	}, "\n")
 	if diff.Raw != want {

@@ -130,8 +130,9 @@ Notes:
   `git diff <merge-base> <head>` output from the workbench checkout before
   anything reads the diff. It does not recover a patch over 1 MiB, a file whose
   type changed, or a file git cannot compare. Those keep a header-only entry that
-  reads as binary, and a warning names them. Files missing from the listing
-  altogether, such as those past GitHub's 3,000-file cap, are not detected.
+  reads as binary or deleted, and a terminal warning counts them and names the
+  first ten. Files missing from the listing altogether, such as those past
+  GitHub's 3,000-file cap, are not detected.
   Findings on a recovered file go in the rollup, because the host may reject an
   inline comment on a file it served no patch for.
 - Each reviewer's `ws/<key>/r` (role `reviewer`) is a disposable reviewer

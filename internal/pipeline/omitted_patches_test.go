@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,7 +83,7 @@ func fillForTest(t *testing.T, fixture omittedPatchFixture, raw string) (map[str
 	if err != nil {
 		t.Fatal(err)
 	}
-	filled, unrecovered, err := fillOmittedPatches(t.Context(), nil, fixture.repo, fixture.base, fixture.head, parsed.Patches)
+	filled, unrecovered, err := fillOmittedPatches(t.Context(), nil, fixture.repo, t.TempDir(), fixture.base, fixture.head, parsed.Patches)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +165,97 @@ func TestFillOmittedPatches(t *testing.T) {
 	}
 }
 
+// repeatReader yields one line over and over without holding the whole text.
+type repeatReader struct {
+	line   string
+	offset int
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.line[r.offset]
+		r.offset = (r.offset + 1) % len(r.line)
+	}
+	return len(p), nil
+}
+
+func TestReadPatchSectionsBoundsOversizedSections(t *testing.T) {
+	const small = "diff --git a/small.go b/small.go\n--- a/small.go\n+++ b/small.go\n@@ -1 +1 @@\n-before\n+after\n"
+	const hugeHeader = "diff --git a/dir/huge file.json b/dir/huge file.json\n"
+	const hugeBytes = 64 << 20
+	for name, line := range map[string]string{
+		"many lines":    "+diff --git a/fake b/fake\n",
+		"one long line": "+++++++++++++++",
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := io.MultiReader(
+				strings.NewReader(hugeHeader+"--- a/dir/huge file.json\n+++ b/dir/huge file.json\n@@ -0,0 +1,9 @@\n"),
+				io.LimitReader(&repeatReader{line: line}, hugeBytes), strings.NewReader("\n"+small))
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			sections, err := readPatchSections(input)
+			runtime.ReadMemStats(&after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > hugeBytes/4 {
+				t.Errorf("reading a %d-byte section allocated %d bytes", hugeBytes, allocated)
+			}
+			if len(sections) != 2 {
+				t.Fatalf("got %d sections, want 2", len(sections))
+			}
+			if huge := sections[0]; !huge.Oversized || huge.Path != "dir/huge file.json" || huge.Patch != hugeHeader {
+				t.Errorf("oversized section = %+v, want only its first line kept", huge)
+			}
+			if got := sections[1]; got.Oversized || got.Path != "small.go" || got.Patch != small {
+				t.Errorf("section after the oversized one = %+v, want it intact", got)
+			}
+		})
+	}
+}
+
+func TestReadPatchSectionsCapIsInclusive(t *testing.T) {
+	header := "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+"
+	for extra, want := range map[int]bool{0: false, 1: true} {
+		diff := header + strings.Repeat("x", maxRecoveredPatchBytes-len(header)-1+extra) + "\n"
+		sections, err := readPatchSections(strings.NewReader(diff))
+		if err != nil || len(sections) != 1 || sections[0].Oversized != want {
+			t.Errorf("%d bytes: got %d sections, err %v, want one with Oversized=%t", len(diff), len(sections), err, want)
+		}
+	}
+}
+
+// The git command returns all of stdout in memory, so patches must not go there.
+func TestFillOmittedPatchesKeepsPatchesOffStdout(t *testing.T) {
+	fixture := newOmittedPatchFixture(t)
+	temp := t.TempDir()
+	git := gitCommandOrDefault(nil)
+	diffs := 0
+	command := func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		out, err := git(ctx, dir, args...)
+		if slices.Contains(args, "diff") {
+			diffs++
+			if len(out) != 0 {
+				t.Errorf("git diff returned %d bytes on stdout", len(out))
+			}
+		}
+		return out, err
+	}
+	parsed, err := parseUnifiedDiff(patchlessEntry("huge.json") + patchlessEntry("edited.go") + patchlessRename("moved/old.txt", "moved/new.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fillOmittedPatches(t.Context(), command, fixture.repo, temp, fixture.base, fixture.head, parsed.Patches); err != nil {
+		t.Fatal(err)
+	}
+	if diffs != 2 {
+		t.Errorf("ran %d git diffs, want 2", diffs)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("temporary files left behind: %v, err %v", left, err)
+	}
+}
+
 func TestFillOmittedPatchesIgnoresGitConfiguration(t *testing.T) {
 	fixture := newOmittedPatchFixture(t)
 	for key, value := range map[string]string{
@@ -191,13 +285,13 @@ func TestFillOmittedPatchesBatchesPaths(t *testing.T) {
 func TestFillOmittedPatchesGitFailures(t *testing.T) {
 	patches := []FilePatch{{OldPath: "a.go", Path: "a.go", Patch: patchlessEntry("a.go"), Binary: true}}
 	failing := func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("git broke") }
-	raw, unrecovered, err := fillOmittedPatches(t.Context(), failing, "", "base", "head", patches)
+	raw, unrecovered, err := fillOmittedPatches(t.Context(), failing, "", "", "base", "head", patches)
 	if err != nil || raw != patches[0].Patch || len(unrecovered) != 1 {
 		t.Fatalf("git failure: raw %q unrecovered %v err %v, want the host's entry reported", raw, unrecovered, err)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := fillOmittedPatches(canceled, failing, "", "base", "head", patches); !errors.Is(err, context.Canceled) {
+	if _, _, err := fillOmittedPatches(canceled, failing, "", "", "base", "head", patches); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled err = %v, want context.Canceled", err)
 	}
 }

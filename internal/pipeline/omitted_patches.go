@@ -1,8 +1,13 @@
 package pipeline
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 
@@ -43,7 +48,7 @@ func recoverOmittedPatches(ctx context.Context, opts Options, prepared *prepared
 	if !prepared.reconstructed {
 		return nil
 	}
-	raw, unrecovered, err := fillOmittedPatches(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts.WorkbenchRepoDir, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
+	raw, unrecovered, err := fillOmittedPatches(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts.WorkbenchRepoDir, prepared.artifacts.WorkbenchDir, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
 	if err != nil {
 		return err
 	}
@@ -68,7 +73,8 @@ func recoverOmittedPatches(ctx context.Context, opts Options, prepared *prepared
 // and head, which is the range hosts diff. Git's answer also settles whether an
 // entry really is binary, empty, or a mode change. Git failures leave entries
 // unrecovered instead of failing the review; only a canceled context is an error.
-func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), repoDir, baseSHA, headSHA string, patches []FilePatch) (string, []unrecoveredPatch, error) {
+// tempDir holds git's output while it is read.
+func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), repoDir, tempDir, baseSHA, headSHA string, patches []FilePatch) (string, []unrecoveredPatch, error) {
 	command := gitCommandOrDefault(gitCommand)
 	replacements := make(map[int]string)
 	var unrecovered []unrecoveredPatch
@@ -102,8 +108,8 @@ func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, st
 		return joinPatches(patches, nil), unrecovered, nil
 	}
 
-	accept := func(index int, patch string) {
-		if len(patch) > maxRecoveredPatchBytes {
+	accept := func(index int, section patchSection, patch string) {
+		if section.Oversized {
 			fail(index, fmt.Sprintf("patch is larger than %d bytes", maxRecoveredPatchBytes))
 			return
 		}
@@ -112,15 +118,15 @@ func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, st
 
 	for start := 0; start < len(samepath); start += omittedPatchPathBatch {
 		batch := samepath[start:min(start+omittedPatchPathBatch, len(samepath))]
-		args := append(append([]string(nil), omittedPatchDiffArgs...), mergeBase, headSHA, "--")
+		args := []string{mergeBase, headSHA, "--"}
 		for _, index := range batch {
 			args = append(args, patches[index].Path)
 		}
-		found, err := omittedPatchSections(ctx, command, repoDir, args)
+		found, err := omittedPatchSections(ctx, command, repoDir, tempDir, args)
 		if ctx.Err() != nil {
 			return "", nil, ctx.Err()
 		}
-		sections := make(map[string][]FilePatch, len(found))
+		sections := make(map[string][]patchSection, len(found))
 		for _, section := range found {
 			sections[section.Path] = append(sections[section.Path], section)
 		}
@@ -137,7 +143,7 @@ func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, st
 				// drop it from reviewer coverage.
 				fail(index, "file type changed")
 			default:
-				accept(index, found[0].Patch)
+				accept(index, found[0], found[0].Patch)
 			}
 		}
 	}
@@ -163,8 +169,7 @@ func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, st
 				// The rename metadata already describes the whole change.
 				continue
 			}
-			args := append(append([]string(nil), omittedPatchDiffArgs...), mergeBase+":"+patch.OldPath, headSHA+":"+patch.Path)
-			found, err := omittedPatchSections(ctx, command, repoDir, args)
+			found, err := omittedPatchSections(ctx, command, repoDir, tempDir, []string{mergeBase + ":" + patch.OldPath, headSHA + ":" + patch.Path})
 			if ctx.Err() != nil {
 				return "", nil, ctx.Err()
 			}
@@ -174,21 +179,98 @@ func fillOmittedPatches(ctx context.Context, gitCommand func(context.Context, st
 			case len(found) != 1:
 				fail(index, "file type changed")
 			default:
-				accept(index, renameHeader(patch.Patch)+withoutFirstLine(found[0].Patch))
+				accept(index, found[0], renameHeader(patch.Patch)+withoutFirstLine(found[0].Patch))
 			}
 		}
 	}
 	return joinPatches(patches, replacements), unrecovered, nil
 }
 
+// patchSection is one file's part of a git diff. An oversized section keeps only
+// its "diff --git" line, which still names the file.
+type patchSection struct {
+	FilePatch
+	Oversized bool
+}
+
 // omittedPatchSections runs one git diff and splits it into per-file sections.
-func omittedPatchSections(ctx context.Context, command func(context.Context, string, ...string) ([]byte, error), repoDir string, args []string) ([]FilePatch, error) {
-	out, err := command(ctx, repoDir, args...)
+// Git writes to a file rather than stdout, because command returns all of stdout
+// at once and one batch can hold many patches that are far over the cap.
+func omittedPatchSections(ctx context.Context, command func(context.Context, string, ...string) ([]byte, error), repoDir, tempDir string, args []string) (_ []patchSection, err error) {
+	output, err := os.CreateTemp(tempDir, "omitted-patches-*")
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := parseUnifiedDiff(string(out))
-	return parsed.Patches, err
+	defer func() {
+		err = errors.Join(err, output.Close(), os.Remove(output.Name()))
+	}()
+	withOutput := make([]string, 0, len(args)+1)
+	withOutput = append(withOutput, omittedPatchDiffArgs...)
+	withOutput = append(withOutput, "--output="+output.Name())
+	withOutput = append(withOutput, args...)
+	if _, err := command(ctx, repoDir, withOutput...); err != nil {
+		return nil, err
+	}
+	return readPatchSections(output)
+}
+
+// readPatchSections splits a git diff into per-file sections and keeps at most
+// maxRecoveredPatchBytes of each. Diff content lines start with a space, "+",
+// "-", or "\", so a line starting with "diff --git " always opens a section.
+func readPatchSections(diff io.Reader) ([]patchSection, error) {
+	var sections []patchSection
+	var text bytes.Buffer
+	headerLen := 0
+	oversized := false
+	flush := func() error {
+		if text.Len() == 0 {
+			return nil
+		}
+		parsed, err := parseUnifiedDiff(text.String())
+		if err != nil {
+			return err
+		}
+		for _, patch := range parsed.Patches {
+			sections = append(sections, patchSection{FilePatch: patch, Oversized: oversized})
+		}
+		text.Reset()
+		headerLen = 0
+		oversized = false
+		return nil
+	}
+
+	reader := bufio.NewReaderSize(diff, 64<<10)
+	lineStart := true
+	for {
+		// A line longer than the buffer arrives in pieces.
+		piece, err := reader.ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+		if lineStart && bytes.HasPrefix(piece, []byte("diff --git ")) {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case oversized:
+		case text.Len()+len(piece) > maxRecoveredPatchBytes:
+			oversized = true
+			text.Truncate(headerLen)
+		default:
+			text.Write(piece)
+		}
+		lineStart = err == nil
+		if lineStart && headerLen == 0 {
+			headerLen = text.Len()
+		}
+		if errors.Is(err, io.EOF) {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+			return sections, nil
+		}
+	}
 }
 
 func omittedPatchTree(ctx context.Context, command func(context.Context, string, ...string) ([]byte, error), repoDir, sha string) (map[string]treeEntry, error) {
