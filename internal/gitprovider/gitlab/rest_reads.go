@@ -197,7 +197,7 @@ func (c *Client) reconstructMergeRequestDiff(ctx context.Context, ref gitprovide
 		return gitprovider.UnifiedDiff{}, gitprovider.WrapError(gitprovider.ErrNotFound, gitprovider.OperationGetDiff,
 			errors.New("gitlab: merge request diff unavailable"))
 	}
-	return gitprovider.UnifiedDiff{Raw: raw}, nil
+	return gitprovider.UnifiedDiff{Raw: raw, Reconstructed: true}, nil
 }
 
 func (c *Client) listMergeRequestDiffs(ctx context.Context, op gitprovider.Operation, ref gitprovider.PRRef) ([]diffFileResponse, error) {
@@ -229,7 +229,7 @@ func (c *Client) GetDiffBetweenRefs(ctx context.Context, ref gitprovider.PRRef, 
 	if _, _, err := c.doREST(ctx, gitprovider.OperationGetDiffBetweenRefs, http.MethodGet, endpoint, acceptJSON, &payload); err != nil {
 		return gitprovider.UnifiedDiff{}, err
 	}
-	return gitprovider.UnifiedDiff{Raw: reconstructUnifiedDiff(payload.Diffs)}, nil
+	return gitprovider.UnifiedDiff{Raw: reconstructUnifiedDiff(payload.Diffs), Reconstructed: true}, nil
 }
 
 // reconstructUnifiedDiff synthesizes standard git-format unified diff text

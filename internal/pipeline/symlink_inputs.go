@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"os/exec"
 	"path"
 	"sort"
 	"strconv"
@@ -16,20 +15,7 @@ import (
 )
 
 func prepareSymlinkMetadata(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, baseTree, headTree map[string]treeEntry, patches []FilePatch) (symlinkmetadata.Artifact, error) {
-	command := gitCommand
-	if command == nil {
-		command = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
-			if dir != "" {
-				cmd.Dir = dir
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
-			}
-			return out, nil
-		}
-	}
+	command := gitCommandOrDefault(gitCommand)
 	linksByPath := make(map[string]symlinkmetadata.Link)
 	for _, patch := range patches {
 		oldPath := patch.OldPath

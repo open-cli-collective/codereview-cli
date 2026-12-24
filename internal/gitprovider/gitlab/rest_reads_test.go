@@ -154,6 +154,9 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDiff: %v", err)
 	}
+	if !diff.Reconstructed {
+		t.Fatal("rebuilt diff is not marked reconstructed")
+	}
 	want := strings.Join([]string{
 		"diff --git a/main.go b/main.go",
 		"--- a/main.go",
@@ -196,6 +199,9 @@ func TestGetDiffBetweenRefsReconstructsCompare(t *testing.T) {
 	diff, err := client.GetDiffBetweenRefs(context.Background(), testPRRef(), "base", "head")
 	if err != nil {
 		t.Fatalf("GetDiffBetweenRefs: %v", err)
+	}
+	if !diff.Reconstructed {
+		t.Fatal("rebuilt diff is not marked reconstructed")
 	}
 	if !strings.Contains(diff.Raw, "diff --git a/a.go b/a.go") || !strings.Contains(diff.Raw, "+y") {
 		t.Fatalf("diff = %q, want reconstructed compare diff", diff.Raw)
