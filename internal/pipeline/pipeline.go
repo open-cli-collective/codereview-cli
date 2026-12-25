@@ -412,6 +412,7 @@ type preparedSelectionContext struct {
 	prKey            string
 	artifacts        ArtifactPaths
 	rawDiff          string
+	reconstructed    bool
 	quota            llm.Quota
 	quotaSupported   bool
 	quotaLow         bool
@@ -544,7 +545,6 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 	if err != nil {
 		return SelectionResult{}, err
 	}
-	result := prepared.selectionResult()
 	if err := workbench.Prepare(ctx, workbenchDeps(opts), workbench.Request{
 		PRRef:            req.PRRef,
 		ReviewPR:         prepared.reviewPR,
@@ -554,6 +554,10 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 	}); err != nil {
 		return SelectionResult{}, err
 	}
+	if err := recoverOmittedPatches(ctx, opts, &prepared); err != nil {
+		return SelectionResult{}, err
+	}
+	result := prepared.selectionResult()
 	manifest, baseTree, headTree, err := prepareRelocationManifest(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
 	if err != nil {
 		return SelectionResult{}, Failure(FailureTerminal, err)
@@ -775,6 +779,9 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 		if errors.Is(err, workbench.ErrUnsafeFetchRef) || errors.Is(err, workbench.ErrInvalidRepositoryIdentity) {
 			return Result{}, Failure(FailureTerminal, err)
 		}
+		return Result{}, err
+	}
+	if err := recoverOmittedPatches(ctx, opts, &prepared); err != nil {
 		return Result{}, err
 	}
 	manifest, baseTree, headTree, err := prepareRelocationManifest(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
@@ -1343,6 +1350,7 @@ func prepareSelectionContext(ctx context.Context, opts Options, req selectionSet
 		prKey:            prKey,
 		artifacts:        artifacts,
 		rawDiff:          diff.Raw,
+		reconstructed:    diff.Reconstructed,
 		quota:            quota,
 		quotaSupported:   quotaSupported,
 		quotaLow:         quotaSupported && (quota.BlockRemainingPct >= 0 && quota.BlockRemainingPct < 5 || quota.WeeklyRemainingPct >= 0 && quota.WeeklyRemainingPct < 5),
