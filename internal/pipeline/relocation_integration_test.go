@@ -263,15 +263,24 @@ func TestEditedBinaryRenameRemainsOrdinaryReviewObligation(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		skip        bool
+		omitted     bool
 		wantOutcome reviewplan.Outcome
 	}{
 		{name: "inspected", wantOutcome: reviewplan.OutcomeApproved},
 		{name: "skipped withholds approval", skip: true, wantOutcome: reviewplan.OutcomeComment},
+		{name: "marker omitted by the host", omitted: true, wantOutcome: reviewplan.OutcomeApproved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := openPipelineStore(t)
 			defer closeStore(t, store)
 			provider, req, contextPath, renamePath, residualPath := newPatchlessRenameFixture(t, "binary-edit")
+			if tc.omitted {
+				marker := "Binary files a/assets/old.png and b/" + renamePath + " differ\n"
+				if !strings.Contains(provider.diff.Raw, marker) {
+					t.Fatalf("fixture diff lacks %q:\n%s", marker, provider.diff.Raw)
+				}
+				provider.diff = gitprovider.UnifiedDiff{Raw: strings.Replace(provider.diff.Raw, marker, "", 1), Reconstructed: true}
+			}
 			adapter := &relocationWorkspaceAdapter{FakeAdapter: &llm.FakeAdapter{NameValue: "relocation-test"}, contextPath: contextPath}
 			if tc.skip {
 				adapter.skipPrimary = renamePath
