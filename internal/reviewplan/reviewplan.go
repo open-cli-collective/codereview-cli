@@ -176,7 +176,12 @@ type DiffFile struct {
 	Path    string
 	Binary  bool
 	Deleted bool
-	Hunks   []DiffHunk
+	// HostPatchOmitted reports that the host served no patch for this file and the
+	// hunks were recovered locally. Hosts can reject a comment on such a file, and
+	// one rejected comment can fail the whole review, so findings on it go in the
+	// rollup.
+	HostPatchOmitted bool
+	Hunks            []DiffHunk
 }
 
 // DiffHunk describes line ranges and fallback target metadata for one hunk.
@@ -837,7 +842,7 @@ func (b *builder) anchorFinding(finding review.Finding) AnchoredFinding {
 		return anchored
 	}
 	anchored.FilePath = diffFile.Path
-	if diffFile.Binary || diffFile.Deleted {
+	if diffFile.Binary || diffFile.Deleted || diffFile.HostPatchOmitted {
 		return anchored
 	}
 	if finding.Anchor.Kind == review.AnchorKindLine && lineInHunk(diffFile, finding.Anchor.Side, finding.Anchor.Line) {

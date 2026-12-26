@@ -174,21 +174,26 @@ func regularBlob(entry treeEntry) bool {
 	return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755")
 }
 
-func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, map[string]treeEntry, error) {
-	command := gitCommand
-	if command == nil {
-		command = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
-			if dir != "" {
-				cmd.Dir = dir
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
-			}
-			return out, nil
-		}
+// gitCommandOrDefault returns command, or a plain git runner when it is nil.
+func gitCommandOrDefault(command func(context.Context, string, ...string) ([]byte, error)) func(context.Context, string, ...string) ([]byte, error) {
+	if command != nil {
+		return command
 	}
+	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+}
+
+func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, map[string]treeEntry, error) {
+	command := gitCommandOrDefault(gitCommand)
 	baseSHA = strings.ToLower(strings.TrimSpace(baseSHA))
 	headSHA = strings.ToLower(strings.TrimSpace(headSHA))
 	if !fullCommitOID(baseSHA) || !fullCommitOID(headSHA) {

@@ -143,6 +143,7 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 				{OldPath: "gone.go", NewPath: "gone.go", DeletedFile: true, Diff: "@@ -1 +0,0 @@\n-bye\n"},
 				{OldPath: "old-name.go", NewPath: "new-name.go", RenamedFile: true},
 				{OldPath: "logo.png", NewPath: "logo.png"},
+				{OldPath: "collapsed.go", NewPath: "collapsed.go", DeletedFile: true},
 			})
 		default:
 			t.Fatalf("unexpected path %q", r.URL.EscapedPath())
@@ -153,6 +154,9 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 	diff, err := client.GetDiff(context.Background(), testPRRef())
 	if err != nil {
 		t.Fatalf("GetDiff: %v", err)
+	}
+	if !diff.Reconstructed {
+		t.Fatal("rebuilt diff is not marked reconstructed")
 	}
 	want := strings.Join([]string{
 		"diff --git a/main.go b/main.go",
@@ -172,6 +176,9 @@ func TestGetDiffFallsBackToDiffsListingWhenRawDiffsMissing(t *testing.T) {
 		"rename to new-name.go",
 		"diff --git a/logo.png b/logo.png",
 		"Binary files a/logo.png and b/logo.png differ",
+		"diff --git a/collapsed.go b/collapsed.go",
+		"--- a/collapsed.go",
+		"+++ /dev/null",
 		"",
 	}, "\n")
 	if diff.Raw != want {
@@ -196,6 +203,9 @@ func TestGetDiffBetweenRefsReconstructsCompare(t *testing.T) {
 	diff, err := client.GetDiffBetweenRefs(context.Background(), testPRRef(), "base", "head")
 	if err != nil {
 		t.Fatalf("GetDiffBetweenRefs: %v", err)
+	}
+	if !diff.Reconstructed {
+		t.Fatal("rebuilt diff is not marked reconstructed")
 	}
 	if !strings.Contains(diff.Raw, "diff --git a/a.go b/a.go") || !strings.Contains(diff.Raw, "+y") {
 		t.Fatalf("diff = %q, want reconstructed compare diff", diff.Raw)

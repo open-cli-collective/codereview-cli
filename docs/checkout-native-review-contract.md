@@ -121,9 +121,20 @@ Notes:
   git does not treat a directory without `refs/` as a repository. Only the head
   is given a ref, so the base commit is not transferred into reviewer
   workspaces when base is not an ancestor of head; reviewers are handed the
-  provider-generated `diff.patch` and nothing in the pipeline resolves the base
-  SHA inside the workspace. That is a decision, not an oversight -- add
+  run's `diff.patch` and nothing in the pipeline resolves the base SHA inside the
+  workspace. That is a decision, not an oversight -- add
   `refs/heads/cr-review-base` if a reviewer ever needs `git log base..HEAD`.
+- `diff.patch` is the provider's diff. When a host refuses the whole diff and the
+  provider rebuilds it from a per-file listing, the host may leave out some
+  files' patches. The pipeline replaces those entries with
+  `git diff <merge-base> <head>` output from the workbench checkout before
+  anything reads the diff. It does not recover a patch over 1 MiB, a file whose
+  type changed, or a file git cannot compare. Those keep a header-only entry that
+  reads as binary or deleted, and a terminal warning counts them and names the
+  first ten. Files missing from the listing altogether, such as those past
+  GitHub's 3,000-file cap, are not detected.
+  Findings on a recovered file go in the rollup, because the host may reject an
+  inline comment on a file it served no patch for.
 - Each reviewer's `ws/<key>/r` (role `reviewer`) is a disposable reviewer
   checkout. Clone it through Git transport (`--no-local`) rather than copying the
   canonical object directory: background repacking can replace pack files
