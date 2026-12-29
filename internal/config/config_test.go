@@ -2240,7 +2240,7 @@ func TestValidationCoversAgentSourcesReviewPolicyAndRetention(t *testing.T) {
 }
 
 func TestRetentionMaxAgeDefaultAndExplicitZero(t *testing.T) {
-	t.Run("omitted defaults to 90", func(t *testing.T) {
+	t.Run("omitted defaults to 3", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.yml")
 		writeFile(t, path, `llm_runtimes:
   claude-local:
@@ -2266,8 +2266,8 @@ data:
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
-		if got := cfg.Data.Retention.MaxAgeDaysValue(); got != 90 {
-			t.Fatalf("MaxAgeDaysValue = %d, want 90", got)
+		if got := cfg.Data.Retention.MaxAgeDaysValue(); got != 3 {
+			t.Fatalf("MaxAgeDaysValue = %d, want 3", got)
 		}
 	})
 
@@ -2320,8 +2320,8 @@ func TestValidateRetentionAppliesDefaultsAndPreservesExplicitZero(t *testing.T) 
 		t.Fatalf("ValidateRetention bad enforcement error = %v, want ErrInvalid", err)
 	}
 	defaults := DefaultRetentionConfig()
-	if defaults.MaxAgeDaysValue() != 90 || defaults.Enforcement != RetentionAtWrite {
-		t.Fatalf("DefaultRetentionConfig = %#v, want 90 days at_write", defaults)
+	if defaults.MaxAgeDaysValue() != 3 || defaults.Enforcement != RetentionAtWrite {
+		t.Fatalf("DefaultRetentionConfig = %#v, want 3 days at_write", defaults)
 	}
 }
 

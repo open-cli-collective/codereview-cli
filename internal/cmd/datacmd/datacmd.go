@@ -41,6 +41,13 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 	cmd := &cobra.Command{
 		Use:   "data",
 		Short: "Manage local review data",
+		Long: `Manage local review data: the ledger, run artifacts under runs/ and
+repository clones under ws/.
+
+Each cr review first prunes run data older than the data.retention
+window, 3 days unless set (cr config retention set --max-age), skipping
+runs still in progress. Set data.retention.enforcement
+to manual_only to prune only with cr data prune.`,
 	}
 	cmd.AddCommand(newShowCommand(opts), newPruneCommand(opts), newPurgeCommand(opts))
 	// Run data is local and shared by every profile.
@@ -85,7 +92,7 @@ func newPruneCommand(opts *root.Options) *cobra.Command {
 		Long: `Prune old local review data.
 
 Without --older-than, --keep-last or --pr, prune applies the configured
-data.retention window. --pr removes every run of one pull request whatever
+data.retention window, 3 days unless set. --pr removes every run of one pull request whatever
 its age, for use once the PR has merged or closed, and with its last run the
 PR's own ledger row and reviewer cohorts. Runs in progress are skipped, not waited for, so prune
 runs while other reviews are running. Prune also removes ledger rows whose

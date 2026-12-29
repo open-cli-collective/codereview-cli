@@ -2100,15 +2100,15 @@ func TestConfigRetentionResetRestoresDefaultsAndPreservesConfig(t *testing.T) {
 	if err := root.Execute(cmd, []string{"config", "retention", "reset"}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if got := out.String(); got != "Data retention:\n  Max age days: 90\n  Enforcement: at_write\n" {
+	if got := out.String(); got != "Data retention:\n  Max age days: 3\n  Enforcement: at_write\n" {
 		t.Fatalf("stdout = %q, want default retention text", got)
 	}
 	saved, err := config.Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if saved.Data.Retention.MaxAgeDaysValue() != 90 || saved.Data.Retention.Enforcement != config.RetentionAtWrite {
-		t.Fatalf("retention = %#v, want 90/at_write", saved.Data.Retention)
+	if saved.Data.Retention != (config.RetentionConfig{}) {
+		t.Fatalf("retention = %#v, want no keys set so the defaults apply", saved.Data.Retention)
 	}
 	wantProfiles := config.Normalize(cfg).WithCatalog(saved.Catalog()).Profiles
 	if !reflect.DeepEqual(saved.Profiles, wantProfiles) {

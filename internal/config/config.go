@@ -32,7 +32,7 @@ const (
 	fileName                   = "config.yml"
 	dirPerm                    = 0o700
 	filePerm                   = 0o600
-	defaultRetentionMaxAgeDays = 90
+	defaultRetentionMaxAgeDays = 3
 )
 
 var (
@@ -2131,9 +2131,12 @@ func validateOptionalSingleLine(field, value string) error {
 	return nil
 }
 
-// DefaultRetentionConfig returns the normalized durable retention defaults.
+// DefaultRetentionConfig returns the retention that applies when config sets
+// none. Config files never store it: a key the user did not set stays unset, so
+// a later change to these defaults reaches every config that relies on them.
 func DefaultRetentionConfig() RetentionConfig {
-	return RetentionConfig{}.normalized()
+	maxAgeDays := defaultRetentionMaxAgeDays
+	return RetentionConfig{MaxAgeDays: &maxAgeDays, Enforcement: RetentionAtWrite}
 }
 
 // ValidateRetention checks retention after applying omitted-field defaults.
@@ -2149,7 +2152,7 @@ func ValidateRetention(retention RetentionConfig) error {
 	} else if retention.MaxAgeDaysValue() < 0 {
 		return invalid("data.retention.max_age_days %d is invalid", retention.MaxAgeDaysValue())
 	}
-	if !retention.Enforcement.Valid() {
+	if !retention.EnforcementValue().Valid() {
 		return invalid("data.retention.enforcement %q is invalid", retention.Enforcement)
 	}
 	return nil
@@ -2712,14 +2715,27 @@ func (p ReviewPolicy) normalized() ReviewPolicy {
 
 func (r RetentionConfig) normalized() RetentionConfig {
 	r.MaxAge = strings.TrimSpace(r.MaxAge)
-	if r.MaxAgeDays == nil && r.MaxAge == "" {
-		maxAgeDays := defaultRetentionMaxAgeDays
-		r.MaxAgeDays = &maxAgeDays
-	}
-	if r.Enforcement == "" {
-		r.Enforcement = RetentionAtWrite
-	}
 	return r
+}
+
+// Effective returns r with the defaults applied to the keys it omits.
+func (r RetentionConfig) Effective() RetentionConfig {
+	r = r.normalized()
+	defaults := DefaultRetentionConfig()
+	if r.MaxAge == "" && r.MaxAgeDays == nil {
+		r.MaxAgeDays = defaults.MaxAgeDays
+	}
+	r.Enforcement = r.EnforcementValue()
+	return r
+}
+
+// EnforcementValue returns the configured enforcement, or at_write when it was
+// omitted.
+func (r RetentionConfig) EnforcementValue() RetentionEnforcement {
+	if r.Enforcement == "" {
+		return RetentionAtWrite
+	}
+	return r.Enforcement
 }
 
 // MaxAgeDaysValue returns the configured max_age_days, applying the default

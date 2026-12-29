@@ -19,7 +19,7 @@ import (
 
 const (
 	// LiveRetention is the default retention window for live review runs.
-	LiveRetention = 90 * 24 * time.Hour
+	LiveRetention = 3 * 24 * time.Hour
 	// DryRunRetention is the default retention window for dry-run review runs.
 	DryRunRetention = 7 * 24 * time.Hour
 	// OrphanGrace is how recently an unreferenced artifact directory must

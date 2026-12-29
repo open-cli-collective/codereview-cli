@@ -18,10 +18,10 @@ func TestPruneDefaultRetentionSelectsLiveAndDryRunWindows(t *testing.T) {
 	layout := testLayout(t)
 	now := testNow()
 	store := &fakeStore{runs: []ledger.Run{
-		testRun(layout, "live-old", ledger.PostModeLive, now.Add(-91*24*time.Hour)),
-		testRun(layout, "live-new", ledger.PostModeLive, now.Add(-89*24*time.Hour)),
-		testRun(layout, "dry-old", ledger.PostModeDryRun, now.Add(-8*24*time.Hour)),
-		testRun(layout, "dry-new", ledger.PostModeDryRun, now.Add(-6*24*time.Hour)),
+		testRun(layout, "live-old", ledger.PostModeLive, now.Add(-4*24*time.Hour)),
+		testRun(layout, "live-new", ledger.PostModeLive, now.Add(-2*24*time.Hour)),
+		testRun(layout, "dry-old", ledger.PostModeDryRun, now.Add(-4*24*time.Hour)),
+		testRun(layout, "dry-new", ledger.PostModeDryRun, now.Add(-2*24*time.Hour)),
 	}}
 
 	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: func() time.Time { return now }}, PruneOptions{DryRun: true})
