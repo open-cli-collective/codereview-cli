@@ -40,11 +40,13 @@ func (p bubbleTeaInitRetentionPrompter) EditRetention(prompt initRetentionPrompt
 }
 
 func initRetentionEditor(retention config.RetentionConfig) initLinearEditor {
-	maxAge := fmt.Sprintf("%d", retention.MaxAgeDaysValue())
+	// An unset window stays blank, so staging these settings does not pin
+	// today's default.
+	maxAge := ""
 	if strings.TrimSpace(retention.MaxAge) != "" {
 		maxAge = strings.TrimSpace(retention.MaxAge)
-	} else if retention.MaxAgeDays == nil {
-		maxAge = fmt.Sprintf("%d", config.DefaultRetentionConfig().MaxAgeDaysValue())
+	} else if retention.MaxAgeDays != nil {
+		maxAge = fmt.Sprintf("%d", *retention.MaxAgeDays)
 	}
 	var document initLinearDocument
 	document.addSection("Global settings", "Configure behavior that applies across review profiles.")
@@ -52,7 +54,7 @@ func initRetentionEditor(retention config.RetentionConfig) initLinearEditor {
 	document.addEditableInput(
 		initRetentionFieldMaxAge,
 		"Maximum run-data age",
-		"How long cr keeps local run metadata, artifacts and repository clones from posted reviews: whole days (90) or a duration (8h, 7d). Use 0 to keep posted-review run data indefinitely. Leave blank to reset to 90 days.",
+		"How long cr keeps local run metadata, artifacts and repository clones from posted reviews: whole days (3) or a duration (8h, 7d). Use 0 to keep posted-review run data indefinitely. Leave blank to use the default, "+fmt.Sprintf("%d", config.DefaultRetentionConfig().MaxAgeDaysValue())+" days.",
 		maxAge,
 		validateInteractiveRetentionMaxAgeField,
 	)
@@ -85,8 +87,6 @@ func initRetentionFromDocument(retention config.RetentionConfig, document initLi
 	}
 	value := strings.TrimSpace(document.fieldValue(initRetentionFieldMaxAge))
 	if value == "" {
-		defaultDays := config.DefaultRetentionConfig().MaxAgeDaysValue()
-		next.MaxAgeDays = &defaultDays
 		return next, nil
 	}
 	days, maxAge, err := parseInteractiveRetentionMaxAge(value)

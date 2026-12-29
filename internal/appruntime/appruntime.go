@@ -3,7 +3,6 @@ package appruntime
 
 import (
 	"context"
-	"strings"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
@@ -11,12 +10,10 @@ import (
 )
 
 // RetentionPolicyFromConfig maps config retention settings to runtime policy.
-// An invalid window is an error, so retention never runs with a window other
-// than the one configured.
+// An unset window resolves to config's default here, so the window prune
+// enforces is the one cr config shows. An invalid window is an error, so
+// retention never runs with a window other than the one configured.
 func RetentionPolicyFromConfig(retention config.RetentionConfig) (datalifecycle.RetentionPolicy, error) {
-	if strings.TrimSpace(retention.MaxAge) == "" && retention.MaxAgeDays == nil {
-		return datalifecycle.RetentionPolicy{}, nil
-	}
 	maxAge, keepForever, err := retention.MaxAgeValue()
 	if err != nil {
 		return datalifecycle.RetentionPolicy{}, err

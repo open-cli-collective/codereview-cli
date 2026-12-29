@@ -67,7 +67,7 @@ func TestRetentionMaxAgeValue(t *testing.T) {
 		wantAge     time.Duration
 		wantForever bool
 	}{
-		{name: "omitted uses the 90-day default", retention: RetentionConfig{}, wantAge: 90 * 24 * time.Hour},
+		{name: "omitted uses the 3-day default", retention: RetentionConfig{}, wantAge: 3 * 24 * time.Hour},
 		{name: "days", retention: RetentionConfig{MaxAgeDays: intPtr(30)}, wantAge: 30 * 24 * time.Hour},
 		{name: "zero days keeps forever", retention: RetentionConfig{MaxAgeDays: intPtr(0)}, wantForever: true},
 		{name: "hours", retention: RetentionConfig{MaxAge: "8h"}, wantAge: 8 * time.Hour},
@@ -117,7 +117,7 @@ func TestValidateRetentionMaxAge(t *testing.T) {
 }
 
 // max_age round-trips through Save and Load as written, and normalization
-// does not add the 90-day max_age_days default beside it.
+// does not add the max_age_days default beside it.
 func TestRetentionMaxAgeRoundTrips(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	if err := Save(path, File{Data: DataConfig{Retention: RetentionConfig{MaxAge: "8h"}}}); err != nil {
@@ -145,5 +145,37 @@ func TestLoadRejectsBothRetentionKeys(t *testing.T) {
 	writeFile(t, path, "data:\n  retention:\n    max_age: 8h\n    max_age_days: 90\n")
 	if _, err := Load(path); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Load = %v, want ErrInvalid for both retention keys", err)
+	}
+}
+
+// Retention keys the config omits stay omitted through Load and Save, so a
+// later change to the defaults reaches the config. Reported values still apply
+// the defaults.
+func TestRetentionDefaultsAreNotWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := Save(path, File{Data: DataConfig{KeepWorkbench: true}}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Data.Retention != (RetentionConfig{}) {
+		t.Fatalf("loaded retention = %#v, want no keys set", cfg.Data.Retention)
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save loaded: %v", err)
+	}
+	// #nosec G304 -- test path is under t.TempDir.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(string(raw), "retention") {
+		t.Fatalf("saved config = %s, want no retention keys", raw)
+	}
+	effective := cfg.Data.Retention.Effective()
+	if effective.MaxAgeDaysValue() != 3 || effective.Enforcement != RetentionAtWrite {
+		t.Fatalf("Effective = %#v, want 3 days at_write", effective)
 	}
 }

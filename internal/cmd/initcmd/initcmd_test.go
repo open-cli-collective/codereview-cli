@@ -6920,7 +6920,7 @@ func TestBubbleTeaInitRetentionEditorShowsLinearGlobalSettingsFlow(t *testing.T)
 		"Configure behavior that applies across review profiles.",
 		"Run data",
 		"Maximum run-data age",
-		"> 90",
+		"use the default, 3 days",
 		"Global settings action",
 		"Stage global settings",
 		"Back without staging",
@@ -7416,7 +7416,7 @@ func TestInitRetentionFieldStoresDaysOrDuration(t *testing.T) {
 		{name: "zero keeps forever as max_age_days", value: "0", wantDays: intPtr(0)},
 		{name: "hours become max_age", value: "8h", wantAge: "8h"},
 		{name: "day suffix becomes max_age", value: "7d", wantAge: "7d"},
-		{name: "blank resets to the default days", value: "", wantDays: intPtr(90)},
+		{name: "blank leaves the window unset to follow the default", value: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -420,7 +420,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		JudgeConfigPath:                   flags.judgeConfigPath,
 		CheckAgentSourceFreshness:         true,
 		Retention:                         retention,
-		RetentionManualOnly:               cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
+		RetentionManualOnly:               cfg.Data.Retention.EnforcementValue() == config.RetentionManualOnly,
 		KeepWorkbench:                     keepWorkbench,
 	}
 	runtimeSpan := logger.Start(command, "build_runtime", "runtime")

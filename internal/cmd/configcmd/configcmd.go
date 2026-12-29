@@ -480,6 +480,11 @@ func newRetentionCommand(opts *root.Options) *cobra.Command {
 	retentionCmd := &cobra.Command{
 		Use:   "retention",
 		Short: "Inspect and update data retention configuration",
+		Long: `Inspect and update data retention configuration.
+
+The window defaults to 3 days and enforcement to at_write, which prunes
+before each review. Unset keys are not written to config.yml, so they follow
+the defaults; reset removes them.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -570,7 +575,9 @@ func newRetentionCommand(opts *root.Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			retention := config.DefaultRetentionConfig()
+			// Clear the keys rather than write the defaults, so the config keeps
+			// following them if they change.
+			retention := config.RetentionConfig{}
 			cfg.Data.Retention = retention
 			if err := saveConfigFile(path, cfg); err != nil {
 				return cmderr.Config(err)

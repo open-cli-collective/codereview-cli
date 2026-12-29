@@ -19,7 +19,7 @@
   },
   "data": {
     "retention": {
-      "max_age_days": 90,
+      "max_age_days": 3,
       "enforcement": "at_write"
     }
   },

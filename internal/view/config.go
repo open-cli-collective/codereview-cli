@@ -82,6 +82,7 @@ func NewConfigShow(profileName string, profile config.Profile, data config.DataC
 		llmCredential = LLMCredential{Mode: "stored_ref", Ref: profile.LLM.Credential.Name}
 	}
 	credentialRef := profile.Git.Credential.Name
+	data.Retention = data.Retention.Effective()
 	return ConfigShow{
 		ActiveProfile:  profileName,
 		Profile:        profile,
@@ -262,7 +263,7 @@ func RenderConfigText(w io.Writer, show ConfigShow) error {
 	if err := writeRetentionMaxAge(w, NewConfigRetention(show.Data.Retention)); err != nil {
 		return err
 	}
-	return writeKV(w, "  Enforcement", string(show.Data.Retention.Enforcement))
+	return writeKV(w, "  Enforcement", string(show.Data.Retention.EnforcementValue()))
 }
 
 func renderConfigModelMap(w io.Writer, llm config.LLMConfig) error {
@@ -347,10 +348,7 @@ type ConfigRetention struct {
 
 // NewConfigRetention builds the retention presentation model.
 func NewConfigRetention(retention config.RetentionConfig) ConfigRetention {
-	enforcement := retention.Enforcement
-	if enforcement == "" {
-		enforcement = config.DefaultRetentionConfig().Enforcement
-	}
+	enforcement := retention.EnforcementValue()
 	maxAge, _, err := retention.MaxAgeValue()
 	if err != nil {
 		// Loaded configs are validated; show an invalid value as written.

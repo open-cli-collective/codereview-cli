@@ -667,10 +667,6 @@ profiles:
       major_event: request_changes
       allow_self_approve: false
       resolve_threads: auto
-data:
-  retention:
-    max_age_days: 90
-    enforcement: at_write
 ```
 
 ### Lifecycle hooks
@@ -735,7 +731,7 @@ Supported values:
 | `review_policy.major_event` | `comment`, `request_changes`. Sets the review event when the highest severity is major. Blocking findings always request changes, a major finding never approves, and the rollup model's proposed event cannot override either rule. Under `request_changes`, the rollup model may soften a major-only review to a comment. |
 | `review_policy.resolve_threads` | `auto`, `never` |
 | `data.retention.max_age` | How long local run data is kept, as a duration: `8h`, `90m`, `7d`. At least `1h`; `0` keeps live runs forever. Use it or `max_age_days`, not both. The window covers live runs, dry runs (whose default is 7 days, shortened to a shorter window), and repository clones under the data root's `ws/` that sit idle past it. |
-| `data.retention.max_age_days` | The same window in whole days. Defaults to 90 when neither key is set; `0` keeps live runs forever. |
+| `data.retention.max_age_days` | The same window in whole days. Defaults to 3 when neither key is set; `0` keeps live runs forever. A config saved by an earlier release may hold `90`, the old default, until `cr config retention reset` removes it. |
 | `data.retention.enforcement` | `at_write` applies the window at the start of each `cr review`; `manual_only` disables that and leaves `cr data prune` as the explicit maintenance path. Pruning runs while other reviews are running: it skips each run that is in progress (its run lock is held, or it has no outcome and wrote artifacts in the last hour, or the last 24 hours for a run started by a cr version without run locks) and removes the rest. Two prunes never run at once; a review whose start-of-run prune finds another one running skips its own. |
 | `data.keep_workbench` | `true` retains the run workbench (`workbench/` and its checkout under the data root's `ws/`) after a successful run. Failed and errored runs always retain it. |
 
@@ -1305,11 +1301,12 @@ Inspects and updates global `data.retention`. `set` accepts `--max-age` as a
 duration (`8h`, `90m`, `1h30m`, `7d`; at least `1h`) or a non-negative
 `--max-age-days`; in both, `0` means keep forever. The two flags are mutually
 exclusive, and each removes the key the other one writes. `--enforcement`
-takes `at_write` or `manual_only`. `reset` restores the default `90` day
-`at_write` policy.
+takes `at_write` or `manual_only`. `reset` removes both keys, so the defaults
+apply: a 3-day window and `at_write`. cr never writes a retention key the user
+did not set, so a config without one follows the defaults as they change.
 
 `get --json` always reports `max_age`, the effective window in `max_age`
-syntax (`"8h"`, `"90d"`, or `"0"` for keep forever). It reports
+syntax (`"8h"`, `"3d"`, or `"0"` for keep forever). It reports
 `max_age_days` only when the window is a whole number of days. The text output
 prints `Max age days: <n>` for a whole number of days and `Max age: <duration>`
 otherwise.
@@ -1938,7 +1935,7 @@ cr data prune [--older-than <duration> | --keep-last <n> | --pr <PR URL>] [--dry
 Prunes selected ledger runs and their artifacts, then removes ledger rows whose
 artifact directory is gone, orphan artifact directories, and repository clones
 under the data root's `ws/`. With no selector it applies the configured
-`data.retention` window (`max_age` or `max_age_days`; 90 days when neither is
+`data.retention` window (`max_age` or `max_age_days`; 3 days when neither is
 set) to live runs, and the same window or 7 days, whichever is shorter, to
 dry-run runs.
 
@@ -2053,8 +2050,10 @@ the stored provider session.
 when `data.retention.enforcement` is `at_write`, without waiting for other
 reviews: runs in progress are skipped. The window is `data.retention.max_age`,
 a duration such as `8h` or `7d` (at least `1h`), or `data.retention.max_age_days`
-in whole days; set one or the other. It defaults to 90 days, and `0` keeps live
-runs forever. Dry-run runs remain throwaway data: they are kept for the window
+in whole days; set one or the other. It defaults to 3 days, and `0` keeps live
+runs forever. Earlier releases defaulted to 90 days and wrote
+`max_age_days: 90` into `config.yml` whenever they saved it; such a config
+keeps 90 days until `cr config retention reset` or `set` changes it. Dry-run runs remain throwaway data: they are kept for the window
 or 7 days, whichever is shorter.
 
 Set `data.retention.enforcement: manual_only` to disable review-time pruning for
