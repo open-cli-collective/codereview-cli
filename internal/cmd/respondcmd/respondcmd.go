@@ -120,7 +120,7 @@ func run(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory Ru
 		PRRef:               ref,
 		PRURL:               prArg,
 		Retention:           retention,
-		RetentionManualOnly: cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
+		RetentionManualOnly: cfg.Data.Retention.EnforcementValue() == config.RetentionManualOnly,
 	})
 	if err != nil {
 		return cmdruntime.MapRunError(err)

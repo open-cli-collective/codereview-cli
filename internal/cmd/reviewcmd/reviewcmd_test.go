@@ -1298,8 +1298,8 @@ func TestRetentionPolicyFromConfigDefaultsWhenMaxAgeOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionPolicyFromConfig: %v", err)
 	}
-	if got.LiveForever || got.LiveMaxAge != 0 || got.DryRunMaxAge != 0 {
-		t.Fatalf("retention policy = %#v, want zero-value default policy", got)
+	if got.LiveForever || got.LiveMaxAge != 3*24*time.Hour || got.DryRunMaxAge != 0 {
+		t.Fatalf("retention policy = %#v, want the 3-day default window", got)
 	}
 }
 

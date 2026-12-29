@@ -161,7 +161,7 @@ func (e inProcessExecutor) Execute(ctx context.Context, req reviewExecutionReque
 		MaxAgents:           req.Candidate.MaxAgents,
 		MaxConcurrency:      req.Candidate.MaxConcurrency,
 		Retention:           retention,
-		RetentionManualOnly: e.cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
+		RetentionManualOnly: e.cfg.Data.Retention.EnforcementValue() == config.RetentionManualOnly,
 		KeepWorkbench:       e.cfg.Data.KeepWorkbench,
 	})
 	if err != nil {

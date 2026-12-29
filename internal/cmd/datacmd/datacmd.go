@@ -290,7 +290,7 @@ var pruneLockWait = 2 * time.Minute
 func configuredRetention(opts *root.Options, explicitSelector bool) (datalifecycle.RetentionPolicy, error) {
 	cfg, err := cmdruntime.LoadConfig(opts)
 	if errors.Is(err, config.ErrNotConfigured) || (err != nil && explicitSelector) {
-		return datalifecycle.RetentionPolicy{}, nil
+		return appruntime.RetentionPolicyFromConfig(config.RetentionConfig{})
 	}
 	if err != nil {
 		return datalifecycle.RetentionPolicy{}, err

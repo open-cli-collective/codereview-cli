@@ -9,16 +9,26 @@ import (
 	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 )
 
 func TestRetentionPolicyFromConfig(t *testing.T) {
-	t.Run("omitted max age uses default policy", func(t *testing.T) {
+	// The window prune enforces for an unset key is the one cr config reports,
+	// and the datalifecycle fallback for callers that bypass config agrees.
+	t.Run("omitted max age uses config's default window", func(t *testing.T) {
 		got, err := RetentionPolicyFromConfig(config.RetentionConfig{})
 		if err != nil {
 			t.Fatalf("RetentionPolicyFromConfig: %v", err)
 		}
-		if got.LiveForever || got.LiveMaxAge != 0 || got.DryRunMaxAge != 0 {
-			t.Fatalf("retention policy = %#v, want zero-value default policy", got)
+		want, _, err := config.DefaultRetentionConfig().MaxAgeValue()
+		if err != nil {
+			t.Fatalf("default MaxAgeValue: %v", err)
+		}
+		if got.LiveForever || got.LiveMaxAge != want || got.DryRunMaxAge != 0 {
+			t.Fatalf("retention policy = %#v, want live max age %s", got, want)
+		}
+		if want != datalifecycle.LiveRetention {
+			t.Fatalf("config default window %s, datalifecycle.LiveRetention %s; want equal", want, datalifecycle.LiveRetention)
 		}
 	})
 
