@@ -19,8 +19,11 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/datacmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/initcmd"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/invitescmd"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/judgecmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/mecmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/pireviewtoolcmd"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/profilescmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/respondcmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/reviewcmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
@@ -56,14 +59,18 @@ func buildRootCommand(stdin io.Reader, stdout, stderr io.Writer) (*cobra.Command
 		credentialcmd.Register,
 		initcmd.Register,
 		mecmd.Register,
+		invitescmd.Register,
 		pireviewtoolcmd.Register,
 		agentscmd.Register,
 		reviewcmd.Register,
+		reviewcmd.RegisterPreflight,
 		respondcmd.Register,
 		sessionscmd.Register,
 		datacmd.Register,
 		benchmarkcmd.Register,
+		judgecmd.Register,
 		catalogcmd.Register,
+		profilescmd.Register(initcmd.AddProfile),
 	)
 	return cmd, opts
 }

@@ -170,6 +170,29 @@ func TestPrepareRejectsUnsafeFetchRef(t *testing.T) {
 	}
 }
 
+func TestPrepareKeepsTransientFetchFailureInTheChain(t *testing.T) {
+	fixture := newForkWorkbenchFixture(t)
+	var fetches int
+	gitRunner := func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "fetch" {
+			fetches++
+			return nil, gitprovider.WrapError(gitprovider.ErrRetryable, "", errors.New("git fetch: The requested URL returned error: 502 (gave up after 4 attempts)"))
+		}
+		cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- tests invoke git with fixed command names and structured arguments.
+		cmd.Env = gittest.Env()
+		cmd.Dir = dir
+		return cmd.CombinedOutput()
+	}
+
+	err := Prepare(context.Background(), Deps{GitCommand: gitRunner}, Request{PRRef: fixture.pr.Ref, ReviewPR: fixture.pr, ChangedFiles: []string{"main.go"}, Artifacts: runartifact.FromDir(t.TempDir())})
+	if !errors.Is(err, gitprovider.ErrRetryable) || !strings.Contains(err.Error(), "returned error: 502") {
+		t.Fatalf("Prepare error = %v, want the transient cause", err)
+	}
+	if fetches != 1 {
+		t.Fatalf("fetches = %d, want the fallback ref skipped once the host is failing", fetches)
+	}
+}
+
 func TestPrepareRefreshesExistingArtifactRoot(t *testing.T) {
 	ctx := context.Background()
 	fixture := newWorkbenchGitFixture(t)
@@ -890,6 +913,47 @@ func TestReviewerWorkspaceScratchPathHasNoEscapes(t *testing.T) {
 	for label, dir := range map[string]string{"repo": workspace.RepoDir, "scratch": workspace.ScratchDir} {
 		if strings.Contains(dir, "%") {
 			t.Fatalf("reviewer %s dir = %q, want no percent escapes the model could decode", label, dir)
+		}
+	}
+}
+
+func TestOfflineWorkbenchAndReviewerWorkspaceHaveNoRemotes(t *testing.T) {
+	ctx := context.Background()
+	for _, offline := range []bool{false, true} {
+		fixture := newWorkbenchGitFixture(t)
+		artifacts := runartifact.FromDir(t.TempDir())
+		deps := Deps{GitCommand: testGitRunner(t, map[string]string{
+			"https://github.com/open-cli-collective/codereview-cli.git": fixture.repoDir,
+		})}
+		req := Request{PRRef: fixture.pr.Ref, ReviewPR: fixture.pr, ChangedFiles: []string{"main.go"}, Artifacts: artifacts, Offline: offline}
+		// The second call takes the reuse path, which must also leave no remotes.
+		for range 2 {
+			if err := Prepare(ctx, deps, req); err != nil {
+				t.Fatalf("Prepare(offline=%v): %v", offline, err)
+			}
+			remotes := strings.TrimSpace(gitCommandOutput(t, artifacts.WorkbenchRepoDir, "remote"))
+			if offline && remotes != "" {
+				t.Fatalf("offline workbench remotes = %q, want none", remotes)
+			}
+			if !offline && remotes != "origin" {
+				t.Fatalf("workbench remotes = %q, want origin", remotes)
+			}
+		}
+
+		workspace, cleanup, err := prepareReviewerWorkspace(ctx, deps, artifacts, fixture.headSHA, "harness:offline", []string{"main.go"}, 1024, ReviewerOptions{Offline: offline})
+		if err != nil {
+			t.Fatalf("prepareReviewerWorkspace(offline=%v): %v", offline, err)
+		}
+		t.Cleanup(cleanupForTest(t, cleanup))
+		remotes := strings.TrimSpace(gitCommandOutput(t, workspace.RepoDir, "remote"))
+		if offline && (remotes != "" || !workspace.NoNetwork) {
+			t.Fatalf("offline reviewer workspace remotes = %q, NoNetwork = %v; want none and true", remotes, workspace.NoNetwork)
+		}
+		if !offline && (remotes != "origin" || workspace.NoNetwork) {
+			t.Fatalf("reviewer workspace remotes = %q, NoNetwork = %v; want origin and false", remotes, workspace.NoNetwork)
+		}
+		if got := strings.TrimSpace(gitCommandOutput(t, workspace.RepoDir, "rev-parse", "HEAD")); got != fixture.headSHA {
+			t.Fatalf("reviewer workspace HEAD = %q, want %q", got, fixture.headSHA)
 		}
 	}
 }

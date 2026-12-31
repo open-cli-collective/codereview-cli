@@ -62,93 +62,23 @@ func TestRefreshUsesReviewerCredentialsWhenPresent(t *testing.T) {
 	}
 }
 
-func TestRefreshAllSortedAndAtomicOnFailure(t *testing.T) {
-	cfg := testConfig()
-	resolver := &fakeResolver{
-		identities: map[string]gitprovider.Identity{
-			"codereview/home": {Login: "new-home"},
-			"codereview/work": {Login: "new-work-user"},
-		},
-		errs: map[string]error{
-			"codereview/work-reviewer": errors.New("lookup failed"),
-		},
-	}
+func TestRefreshAllResolvesOnlyTheSelectedProfile(t *testing.T) {
+	resolver := &fakeResolver{identities: map[string]gitprovider.Identity{
+		"codereview/work":          {Login: "new-work-user"},
+		"codereview/work-reviewer": {Login: "new-bot"},
+	}}
 
-	updated, results, changed, err := RefreshAll(context.Background(), cfg, resolver)
-	if err == nil {
-		t.Fatal("RefreshAll error = nil, want failure")
+	updated, results, changed, err := RefreshAll(context.Background(), testConfig(), "work", resolver)
+	if err != nil || !changed || len(results) != 2 {
+		t.Fatalf("RefreshAll = %#v, %v, %v", results, changed, err)
 	}
-	if changed || results != nil {
-		t.Fatalf("changed=%v results=%#v, want no partial success", changed, results)
+	if len(resolver.calls) != 2 ||
+		resolver.calls[0].Credential.Name != "codereview/work" ||
+		resolver.calls[1].Credential.Name != "codereview/work-reviewer" {
+		t.Fatalf("resolver calls = %#v, want work git then work reviewer", resolver.calls)
 	}
 	if got := updated.Profiles["home"].Git.IdentityCache; got != "old-home" {
-		t.Fatalf("returned home cache = %q, want original", got)
-	}
-	if len(resolver.calls) != 3 ||
-		resolver.calls[0].Credential.Name != "codereview/home" ||
-		resolver.calls[1].Credential.Name != "codereview/work" ||
-		resolver.calls[2].Credential.Name != "codereview/work-reviewer" {
-		t.Fatalf("resolver calls = %#v, want sorted home then work git/reviewer", resolver.calls)
-	}
-}
-
-func TestRefreshAllReviewerCredentialsRollbackOnFailure(t *testing.T) {
-	cfg := config.File{
-		Profiles: map[string]config.Profile{
-			"reviewer": {
-				Git: config.GitConfig{
-					Host:          "github.com",
-					AuthMode:      config.GitAuthModePAT,
-					Credential:    config.CredentialLocation{Store: "test-memory", Name: "codereview/reviewer-git"},
-					IdentityCache: "git-cache",
-				},
-				ReviewerCredentials: &config.ReviewerCredentials{
-					AuthMode:      config.GitAuthModePAT,
-					Credential:    config.CredentialLocation{Store: "test-memory", Name: "codereview/reviewer"},
-					IdentityCache: "old-bot",
-				},
-			},
-			"z-failing": {
-				Git: config.GitConfig{
-					Host:          "github.com",
-					AuthMode:      config.GitAuthModePAT,
-					Credential:    config.CredentialLocation{Store: "test-memory", Name: "codereview/failing"},
-					IdentityCache: "old-failing",
-				},
-			},
-		},
-	}
-	resolver := &fakeResolver{
-		identities: map[string]gitprovider.Identity{
-			"codereview/reviewer-git": {Login: "new-git-user"},
-			"codereview/reviewer":     {Login: "new-bot"},
-		},
-		errs: map[string]error{
-			"codereview/failing": errors.New("lookup failed"),
-		},
-	}
-
-	updated, results, changed, err := RefreshAll(context.Background(), cfg, resolver)
-	if err == nil {
-		t.Fatal("RefreshAll error = nil, want failure")
-	}
-	if changed || results != nil {
-		t.Fatalf("changed=%v results=%#v, want no partial success", changed, results)
-	}
-	if got := updated.Profiles["reviewer"].ReviewerCredentials.IdentityCache; got != "old-bot" {
-		t.Fatalf("returned reviewer cache = %q, want original", got)
-	}
-	if got := updated.Profiles["reviewer"].Git.IdentityCache; got != "git-cache" {
-		t.Fatalf("returned git cache = %q, want original", got)
-	}
-	if got := cfg.Profiles["reviewer"].ReviewerCredentials.IdentityCache; got != "old-bot" {
-		t.Fatalf("input reviewer cache = %q, want original", got)
-	}
-	if len(resolver.calls) != 3 ||
-		resolver.calls[0].Credential.Name != "codereview/reviewer-git" ||
-		resolver.calls[1].Credential.Name != "codereview/reviewer" ||
-		resolver.calls[2].Credential.Name != "codereview/failing" {
-		t.Fatalf("resolver calls = %#v, want reviewer git/reviewer then failing", resolver.calls)
+		t.Fatalf("home cache = %q, want unchanged", got)
 	}
 }
 
@@ -164,7 +94,7 @@ func TestRefreshAllRollsBackSameProfileReviewerFailure(t *testing.T) {
 		},
 	}
 
-	updated, results, changed, err := RefreshAll(context.Background(), cfg, resolver)
+	updated, results, changed, err := RefreshAll(context.Background(), cfg, "work", resolver)
 	if err == nil {
 		t.Fatal("RefreshAll error = nil, want reviewer lookup failure")
 	}
