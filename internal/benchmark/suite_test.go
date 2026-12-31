@@ -150,9 +150,9 @@ func TestValidateForRunAcceptsReviewerModelTierWithoutReviewerModel(t *testing.T
 }
 
 func TestValidateRejectsTierReviewerEffortUnsupportedByResolvedModel(t *testing.T) {
-	catalog, err := modelcatalog.LoadBundled()
+	catalog, err := modelcatalog.LoadPath("../modelcatalog/testdata/limited-effort")
 	if err != nil {
-		t.Fatalf("LoadBundled: %v", err)
+		t.Fatalf("LoadPath: %v", err)
 	}
 	cfg := testConfig()
 	profile := cfg.Profiles["home"]
@@ -160,13 +160,13 @@ func TestValidateRejectsTierReviewerEffortUnsupportedByResolvedModel(t *testing.
 	profile.LLM.Provider = config.LLMProviderOpenAI
 	profile.LLM.Auth = config.LLMAuthAPIKey
 	profile.LLM.Adapter = config.LLMAdapterOpenAIAPI
-	profile.LLM.ModelMap = config.ModelMap{string(config.ModelTierMedium): "gpt-5.4"}
+	profile.LLM.ModelMap = config.ModelMap{string(config.ModelTierMedium): "limited-model"}
 	cfg.Profiles["home"] = profile
 
 	body := strings.Replace(validSuiteYAML(), "      reviewers:\n        model: gpt-5.4\n        effort: high\n", "      reviewers:\n        model_tier: medium\n        effort: max\n", 1)
 	suite := loadSuite(t, body)
 	err = ValidateForRun(suite, cfg)
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `candidate "cand1" stages.reviewers model_tier "medium" effort "max"`) || !strings.Contains(err.Error(), "not verified for model gpt-5.4") {
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `candidate "cand1" stages.reviewers model_tier "medium" effort "max"`) || !strings.Contains(err.Error(), "not verified for model limited-model") {
 		t.Fatalf("ValidateForRun error = %v, want tier resolution context and unsupported model effort", err)
 	}
 }

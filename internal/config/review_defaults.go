@@ -12,7 +12,7 @@ func UpgradeReviewDefaults(cfg File, runtimeName string) (File, bool) {
 		return cfg, false
 	}
 	cfg = cfg.normalized()
-	runtime.ModelMap = ModelMap{"small": "gpt-6-luna", "medium": "gpt-6.1-sol", "large": "gpt-6.1-sol"}
+	runtime.ModelMap = ModelMap{"small": "gpt-6-luna", "medium": "gpt-6.2-sol", "large": "gpt-6.2-sol"}
 	runtime.EffortMap = EffortMap{"small": "max", "medium": "low", "large": "medium"}
 	runtime.MaxEffort = nil
 	runtime.DefaultsVersion = CurrentReviewDefaultsVersion

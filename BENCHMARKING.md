@@ -21,9 +21,15 @@ the base profile plus explicit stage recipes and optional max-agent and
 concurrency overrides. A suite is the container that combines candidates and
 cases into a matrix.
 
-Profiles remain the account and execution context. They provide Git host/auth,
-reviewer identity, LLM provider/auth/adapter, configured agent sources, and
-review policy. Candidate stage recipes only adjust dry-run review runtime
+Profiles remain the account and execution context. `benchmark run` and
+`benchmark select` require `--profile <name>`, the account the benchmark uses.
+Each candidate names its own profile, which may differ in settings but must not
+declare a credential that the `--profile` one does not declare. A candidate on
+another account fails with exit 2 before anything runs; give it a suite of its
+own, or select the others with `--candidate`.
+
+A candidate's profile provides Git host/auth, reviewer identity, LLM
+provider/auth/adapter, configured agent sources, and review policy. Candidate stage recipes only adjust dry-run review runtime
 behavior. Candidate `stages.reviewers.agent_dirs` values are passed as
 additional trusted agent sources; they follow normal `cr review --agents-dir`
 precedence after profile and repo-local base-branch sources.
@@ -97,16 +103,16 @@ candidates:
     profile: work-anthropic
     stages:
       selection:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-6
         effort: medium
         prompt: prompts/selection-v1.md
       reviewers:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-6
         effort: medium
         agent_dirs:
           - ../agents
       synthesis:
-        model: claude-sonnet-4-6
+        model: claude-sonnet-5-6
         effort: low
         prompt: prompts/synthesis-v1.md
     max_agents: 5
@@ -130,6 +136,7 @@ cases:
     pr: https://github.com/OWNER/REPO/pull/123
     review_base_sha: 1111111
     review_head_sha: 2222222
+    without_discussion: true # default for pinned cases; false opts into saved sessions
     expected_base_sha: abc1234
     expected_head_sha: def5678
     anchors:
@@ -147,6 +154,36 @@ the PR's current branch state. Expected SHA fields are optional baseline
 metadata for downstream reports and graders; they do not change what gets
 reviewed. All SHA fields must be non-empty 7 to 64 character hexadecimal SHAs
 when present.
+
+`without_discussion` is an optional per-case boolean for full-pipeline
+`benchmark run`. It defaults to `true` when both review SHAs are pinned, and
+`false` for unpinned cases. Setting it to `true` requires both review SHAs.
+Discussion-free runs do not resume or overwrite saved orchestrator/reviewer
+sessions or the PR's reviewer cohort, so candidates do not inherit earlier
+reviews. Both subprocess and `--in-process` runs apply the same setting.
+Explicit `false` opts into the normal saved-session behavior, including for
+pinned cases. Expected SHA metadata alone does not enable discussion-free mode.
+
+For cross-version comparisons with `--cr-bin`, isolated cases require a binary
+that supports `cr review --without-discussion` and reports
+`run.without_discussion: true` in review JSON. An older binary may reject the
+flag; a successful child exit without that marker is recorded as
+`discussion_isolation_unverified` and counted as a failed benchmark cell.
+The harness preserves the child's actual exit code and raw output and never
+retries without the flag. To deliberately benchmark an older binary, set
+`without_discussion: false` and account for possible saved-session contamination.
+Doctor and selected-case artifacts record the effective setting. Per-run
+metrics, manifests, summaries, and comparisons distinguish
+`requested_without_discussion` from `without_discussion_verified`; a missing
+marker is never treated as proof of isolation. `benchmark compare` rechecks
+the current review artifact against the original stdout SHA-256 recorded as
+`review_json_sha256` in run metrics, summaries and the manifest. Missing digests
+cannot verify isolated runs. Replacing or corrupting the artifact invalidates prior
+verification and fails a cell that requested discussion-free execution.
+
+Selector-only `benchmark select` already uses a caller-owned selection run with
+no saved review sessions. It preserves this case setting in its recipe but does
+not need the full-review flag.
 
 Candidate `profile` must reference a configured profile. Candidate PR hosts must
 match the candidate profile's Git host. For the current full-pipeline
@@ -212,8 +249,8 @@ cr benchmark doctor .codereview/benchmarks/oss-model-cost-check.yml \
 Run the selected candidate x case matrix:
 
 ```bash
-cr benchmark run .codereview/benchmarks/oss-model-cost-check.yml
-cr benchmark run .codereview/benchmarks/oss-model-cost-check.yml \
+cr --profile work benchmark run .codereview/benchmarks/oss-model-cost-check.yml
+cr --profile work benchmark run .codereview/benchmarks/oss-model-cost-check.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr \
   --results-dir .cr-bench/results/debug-run \
@@ -224,8 +261,8 @@ Run the selected candidate x case matrix through the extracted selection phase
 only:
 
 ```bash
-cr benchmark select .codereview/benchmarks/oss-model-cost-check.yml
-cr benchmark select .codereview/benchmarks/oss-model-cost-check.yml \
+cr --profile work benchmark select .codereview/benchmarks/oss-model-cost-check.yml
+cr --profile work benchmark select .codereview/benchmarks/oss-model-cost-check.yml \
   --candidate claude-sonnet-medium \
   --case merged-security-pr \
   --results-dir .cr-bench/results/debug-select \
@@ -238,6 +275,84 @@ Compare an already-completed benchmark result directory:
 cr benchmark compare .cr-bench/results/debug-run
 cr benchmark compare .cr-bench/results/debug-run --json
 ```
+
+Replay recorded report-identity decisions from one explicit local fixture:
+
+```bash
+cr benchmark replay .codereview/benchmarks/report-identity-example.json
+```
+
+`replay` emits one compact JSON result to stdout. It reads only the named fixture
+and does not load a profile, model catalog, ledger, provider, or adapter. It does
+not create result files or initiate model calls. The command returns 0 for
+`complete` and `unresolved`, 1 for a valid result with recorded `error` choices
+or for an I/O failure, and 2 for invalid arguments, flags, or fixture content.
+
+The v1 fixture is one JSON object with these required top-level fields:
+
+| Field | Values and shape |
+|-------|------------------|
+| `schema_version` | Integer `1`. |
+| `task` | `cohort` or `prior_threads`. |
+| `findings` | Required array of the normal finding fields `finding_id`, `severity`, `file_path`, `anchor`, and `body`; optional `anchoring` is preserved. `anchor` requires `kind` and may include `side` and `line`. |
+| `threads` | Required array of `thread_id`, `eligible`, `file_path`, and `body`. `cohort` requires an empty array. |
+| `decisions` | Required array of `left_id`, `right_id`, `choice`, and `input_sha256`. Choices are `same`, `different`, `abstain`, or `error`; each hash is 64 lowercase hexadecimal characters. |
+
+Finding IDs and thread IDs use unique, case-sensitive identifiers of 1–128
+ASCII bytes from `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`. IDs are unique across
+both arrays. Severity is exactly `blocking`, `major`, `minor`, or `nits`;
+`anchor.kind` is exactly `file` or `line`. A line anchor requires `side` of
+`LEFT` or `RIGHT` and a positive `line`; a file anchor omits both. Optional
+`anchoring` is `inline`, `file-level-native`, `file-level-fallback`, or
+`rollup-only`. Paths and bodies are preserved exactly; whitespace-only values
+are rejected. `eligible` must be a JSON boolean and is supplied by the caller,
+with no thread-status or author inference.
+
+For each expected pair, the hash is SHA-256 of compact UTF-8 JSON for the fixed
+projection `{"schema_version":1,"task":"...","left":<record>,"right":<record>}`.
+Finding keys follow `finding_id`, `severity`, `file_path`, `anchor`, `body`, and
+optional `anchoring`; anchor keys follow `kind`, optional `side`, optional
+`line`. Thread keys follow `thread_id`, `eligible`, `file_path`, `body`. Cohort
+pairs use finding input order; prior-thread pairs use finding then thread order.
+Hashes attest to this pair projection, not to fixture bytes, a model call, or
+provenance. Cohort decisions may list their IDs in reverse order; replay
+normalizes them to the pair's input order. Prior-thread decisions use finding
+then thread order.
+
+For example, an empty observation list is valid and leaves each expected pair
+`missing`:
+
+```json
+{
+  "schema_version": 1,
+  "task": "cohort",
+  "findings": [
+    {"finding_id": "finding-a", "severity": "major", "file_path": "src/a.go", "anchor": {"kind": "file"}, "body": "Synthetic example finding A"},
+    {"finding_id": "finding-b", "severity": "minor", "file_path": "src/b.go", "anchor": {"kind": "file"}, "body": "Synthetic example finding B"}
+  ],
+  "threads": [],
+  "decisions": []
+}
+```
+
+Every expected pair, including a missing pair, is returned with the hash of its
+fixed v1 input projection. A caller can replay once to obtain those hashes, then
+record decisions against that exact pair input. Fixture whitespace and decision
+ordering do not change pair hashes or result ordering. V1 rejects unknown and
+duplicate object keys, missing or null arrays, malformed IDs, invalid enums,
+unknown pairs, duplicate pairs, and hash mismatches. The input is limited to 4
+MiB, 100 findings, 100 threads, 10,000 decisions, 10,000 expected pairs, 16 KiB
+per body, and 4 KiB per path.
+
+For `cohort`, the command compares every unordered finding pair. A complete
+result forms groups only when `same` is an equivalence relation. Any missing,
+abstained, failed, or contradictory observation makes every group a singleton;
+the result includes deterministic issue records. For `prior_threads`, it compares
+each finding with every eligible thread and retains every `same` association,
+including multiple associations. Ineligible threads remain in the originals but
+never become pairs. Both tasks retain every input record in the result. The
+rollup fields are a compatibility projection; they do not choose a review event
+or an action.
 
 Use repeatable `--candidate <id>` and `--case <id>` flags for benchmark
 selection. Do not use ambiguous benchmark model-selection language. Models are
@@ -270,8 +385,9 @@ When set on the case, `run` also passes:
 |------------|-------------|
 | `review_base_sha` | `--review-base-sha <sha>` |
 | `review_head_sha` | `--review-head-sha <sha>` |
+| `without_discussion` | `--without-discussion` when effectively true; defaults to true for pinned cases |
 
-Unset fields are omitted. Benchmark candidate artifacts record reviewer
+Other unset fields are omitted. Benchmark candidate artifacts record reviewer
 `effort_source` as `inherited` or `override`, so reports can distinguish the
 two execution recipes even when the inherited effort is resolved later per
 agent. Effort values are `low`, `medium`, `high`, `xhigh`, or `max`; validation
@@ -280,8 +396,8 @@ rejects levels unsupported by the candidate profile's runtime. `claude_cli`,
 `anthropic_api` supports through `high`. Effective extended-effort support
 depends on the selected model and, for CLI adapters, the installed CLI.
 
-Posting, retry, approval, thread-resolution, session,
-and live-review flags are never taken from the suite.
+Apart from the per-case `without_discussion` setting, posting, retry, approval,
+thread-resolution, session, and live-review flags are never taken from the suite.
 
 `--cr-bin <path>` selects the binary used for child review runs. If omitted,
 `run` uses the current `cr` binary. `doctor` reports the binary it would use.
@@ -295,7 +411,7 @@ recipes directly into `pipeline.SelectionOnly`:
 | `stages.selection.model` | `SelectionModelOverride` |
 | `stages.selection.effort` | `SelectionEffortOverride` |
 | `stages.selection.prompt` | file contents loaded into `SelectionPromptInstructions` |
-| `stages.reviewers.agent_dirs[]` | `AgentDirs` |
+| `stages.reviewers.agent_dirs[]` | `AgentDirs`, each resolved against the suite file directory |
 | `review_base_sha` / `review_head_sha` | pinned review SHAs |
 
 Selector-only benchmarks do not run reviewer agents, do not run synthesis, do
@@ -311,6 +427,95 @@ and writes `comparison.json` and `comparison.md`. It is local-only: it does not
 invoke models, re-read live PR state, mutate Git provider state, or require
 provider credentials. `run` writes the same comparison artifacts automatically
 after the suite artifacts are written.
+
+`replay` is an offline pure assembly command. It does not read benchmark suites,
+configuration, profiles, credentials, catalogs, ledger state, or provider data;
+callers supply the input records and recorded pair decisions explicitly.
+
+### `cr benchmark run` with `task: report_identity`
+
+`benchmark run` accepts the historical review-suite format unchanged. A second, explicitly discriminated suite form runs one complete offline report-identity fixture through one configured provider and one model. The identity suite keeps its fixture path relative to the suite file:
+
+```yaml
+task: report_identity
+fixture: ./cohort.json
+providers:
+  typesafe:
+    kind: system_one
+    endpoint: https://api.typesafe.ai/v1/systemone
+    credential:
+      store: local-os
+      name: codereview/identity-typesafe
+    auth_scheme: bearer
+  baseten:
+    kind: system_one
+    endpoint: https://inference.baseten.co/v1/systemone
+    credential:
+      store: local-os
+      name: codereview/identity-baseten
+    auth_scheme: api-key
+    service_tier: batch
+  openai:
+    kind: openai_decisions
+    endpoint: https://api.openai.com/v1/decisions
+    credential:
+      store: local-os
+      name: codereview/identity-openai
+  cloudflare:
+    kind: cloudflare_clef
+    account_id: abc123
+    credential:
+      store: local-os
+      name: codereview/identity-cloudflare
+candidates:
+  jev:
+    provider: typesafe
+    model: jev-latest
+    expected_model: jev-1.14.0
+  decisions:
+    provider: openai
+    model: gpt-6-luna
+  flash:
+    provider: cloudflare
+    model: clef-flash
+```
+
+Select exactly one route for each run. Direct selection requires both `--provider` and `--model`; candidate selection supplies the complete provider/model choice. Neither a single configured provider nor a single candidate is selected automatically:
+
+```bash
+cr --profile work benchmark run identity.yml --provider typesafe --model jev-latest \
+  --expected-model jev-1.14.0 --max-calls 3 --results-dir ./jev-run
+cr --profile work benchmark run identity.yml --candidate jev --max-calls 3 --results-dir ./jev-candidate-run
+cr --profile work benchmark run identity.yml --provider openai --model gpt-6-luna --max-calls 3 --results-dir ./decisions-run
+cr --profile work benchmark run identity.yml --candidate decisions --max-calls 3 --results-dir ./decisions-candidate-run
+cr --profile work benchmark run identity.yml --provider cloudflare --model clef --allow-unverified-context --max-calls 3 --results-dir ./clef-run
+cr --profile work benchmark run identity.yml --candidate flash --allow-unverified-context --max-calls 3 --results-dir ./clef-flash-run
+```
+
+`provider` is a user-defined connection name. Its required `kind` selects the adapter; this stack head supports `system_one`, `openai_decisions` and `cloudflare_clef`. Every provider requires `credential: {store, name}`. `store` is `local-os` for the built-in OS credential store or the ID of a store in `cr` configuration; `name` is a `codereview/<profile>` credential reference. The key name is fixed by provider kind and cannot be selected in the suite. `api_key_env` is rejected, and the command has no runtime environment-variable override. Existing `set-credential --from-env` is an optional setup ingress; it does not make runtime identity inference read environment variables. A named store must already exist in `cr` configuration. System One and OpenAI Decisions providers explicitly name an HTTPS endpoint. System One also requires `auth_scheme` (`api-key` or `bearer`) and may set `service_tier`; OpenAI Decisions uses fixed Bearer authentication and rejects `auth_scheme` and `service_tier`. Cloudflare Clef requires `account_id`, rejects `endpoint`, `auth_scheme` and `service_tier`, and uses fixed Bearer authentication. It constructs the route with the existing Cloudflare endpoint helper from the account ID and selected `clef` or `clef-flash` model; every candidate using Clef must use one of those selectors. The suite stores no key value. Configured System One and OpenAI endpoints receive the key and complete projected report text; URLs with user information, queries or fragments are rejected, and redirects are not followed. For TypeSafe Jev, choose the model from the account's [`GET /v1/models` catalog](https://docs.typesafe.ai/api/list-models); see the [System One API reference](https://docs.typesafe.ai/api/system-one). OpenAI Decisions accepts its string-choice subset; see the [Decisions API reference](https://developers.openai.com/api/reference/resources/decisions/methods/create) and [guide](https://developers.openai.com/api/docs/guides/decisions). See the [Cloudflare Clef model reference](https://developers.cloudflare.com/workers-ai/models/clef/), [output schema](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json) and [REST API guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/). The optional `expected_model` in a candidate or `--expected-model` in direct mode checks the exact returned model locally and is not sent to the provider. Without it, the requested model must match the response.
+
+For the YAML example, store keys using the fixed key for each provider kind. `benchmark run` refuses a provider credential that only a profile other than the `--profile` one declares; one that no profile declares is accepted. Supply the secret to each command on stdin; no key value belongs in the suite:
+
+```bash
+cr --profile work set-credential --store local-os --name codereview/identity-typesafe --key system_one_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-baseten --key system_one_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-openai --key openai_api_key --stdin
+cr --profile work set-credential --store local-os --name codereview/identity-cloudflare --key cloudflare_api_key --stdin
+```
+
+Cloudflare can silently truncate text state to fit its remaining model context, and the response does not attest that it consumed the complete input. Clef runs therefore require `--allow-unverified-context` set to true, including for empty fixtures; supplying this flag for another adapter is a usage error. The resolved configuration and every Clef attempt are recorded with `context_status: "unverified"`, including valid answers. The acknowledgement does not relax local byte limits, model or answer validation, call budgets, retention or fail-stop behavior. Explicit truncation and context-overflow signals remain errors. A valid answer with unverified context is not evidence that all input was considered or that the model made a correct decision.
+
+The top-level identity schema is strict: it accepts only `task`, `fixture`, `providers` and optional `candidates`; duplicates, aliases, merge keys, nulls, unknown fields and trailing YAML documents are rejected. `run` validates this suite as part of dispatch. `benchmark validate`, `doctor`, `select` and `compare` remain review-suite commands and do not validate identity suites. Identity runs reject review-only `--case`, `--cr-bin`, `--in-process` and `--json` flags, while review runs reject explicitly supplied identity-only flags.
+
+The fixture is one v1 `cohort` or `prior_threads` input with an empty `decisions` array. A cohort sends every unordered finding pair; prior threads sends each finding against each eligible thread. Every original record is retained, including ineligible threads. Each pair receives one sequential request. `--max-calls` is required, accepts 0–10000 and must cover the complete pair set; it is never a partial budget or dollar ceiling. Empty pair sets need no key and make no requests. All pairs are prepared before credentials are read or a request is sent. The run does not shorten records, retry, resume or continue after the first failed request.
+
+`--max-state-bytes` and `--max-request-bytes` set local compact-JSON limits, defaulting to 6144 and 8192 bytes. These limits do not establish a provider's token context window. Explicit truncation or context-overflow signals stop the run. `--timeout` is per request, defaults to 30s and accepts 1s–120s.
+
+Prices have no defaults. Supply both `--input-price-per-million` and `--output-price-per-million` with caller-verified, finite, nonnegative USD rates for an estimate. Without both rates or valid token usage, an attempted call's cost remains unknown; explicit zero rates produce known zero. OpenAI Decisions cost also remains unknown when either cached-input or cache-write counts are missing or nonzero, even when both prices are supplied; base token totals remain available independently. The aggregate `estimated_cost_usd` is a known subtotal and is null when calls occurred but no estimate is available. `unknown_cost_calls` identifies incomplete accounting. A zero-call run has known zero cost. Estimates do not include cache discounts and are neither an invoice nor a monetary ceiling.
+
+`--results-dir` is required and must name a new directory. It is created with mode 0700 and contains `fixture.json`, `replay.json`, `receipts.json` and `manifest.json` with mode 0600; the manifest publishes last. Artifacts contain complete original report text and must stay out of source control. Receipts include the selected candidate/provider, adapter kind, absolute suite path and suite SHA-256, endpoint, requested and expected model, non-secret credential store/name/fixed-key metadata, auth settings, limits, timeout, call limit, optional prices, pair hashes, choices, usage and nullable cost estimates. Raw provider request/response bodies and credential values are not saved. `cr benchmark replay` reproduces composition without a provider call.
+
+The stdout summary repeats the resolved configuration and includes output paths, pair counts, usage and cost accounting. `complete` and `unresolved` exit 0; a failed request or output write exits 1. Invalid arguments/fixtures and valid-input preflight failures exit 2. Preflight failure publishes retained original data and error receipts when local output permits; invalid suites, selections or malformed fixtures create no output directory. The included smoke fixtures are synthetic controls rather than provider responses or a model-quality claim, and normal Go tests make no live provider calls.
 
 ## Artifacts
 

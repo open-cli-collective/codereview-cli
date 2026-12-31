@@ -32,9 +32,9 @@ The runtime sequence for checkout-native review is:
 5. Certify exact unchanged-blob/mode rename pairs against the pinned base and
    head Git trees, and publish the complete proof in run-owned
    `relocations.json`.
-6. Run specialist reviewers against per-reviewer disposable workspaces, then at
-   most one focused coverage-repair pass for each reviewer with unresolved
-   assigned readable-file obligations.
+6. Run specialist reviewers against per-reviewer disposable workspaces, then
+   focused coverage-repair passes for each reviewer with unresolved assigned
+   readable-file obligations, at most eight files per pass.
 7. Write complete typed coverage to run-owned `coverage.json` before posting,
    then run rollup from findings, reviewer failures, and complete coverage.
 
@@ -43,9 +43,10 @@ dossier assembly, and the dossier is assembled before orchestrator selection.
 
 ## Artifact Model
 
-All checkout-native review artifacts are owned by the review run and must live
+All checkout-native review artifacts are owned by the review run and live
 under the run artifact directory so existing retention, `cr data prune`, and
-`cr data purge` remove them automatically.
+`cr data purge` remove them automatically. The one exception is git checkouts,
+which live in the flat workspaces root described below.
 
 The target layout is:
 
@@ -63,12 +64,6 @@ runs/<run-id>/
     final/
     index.json
   workbench/
-    repo/
-    reviewers/
-      <reviewer-id>/
-        repo/
-      <reviewer-id>-coverage-repair/
-        repo/
     scratch/
       <reviewer-id>/
         cache/
@@ -76,8 +71,41 @@ runs/<run-id>/
       <reviewer-id>-coverage-repair/
         cache/
         tmp/
+      <reviewer-id>-coverage-repair:<n>/
+        cache/
+        tmp/
     metadata.json
+
+ws/<key>/
+  r/            git checkout
+  owner.json    owning run directory, role, and agent ID
 ```
+
+Git checkouts (the run workbench repo and each reviewer clone) live under
+`<data>/ws/<key>/r` beside `runs/`, not inside the run directory. Git for
+Windows refuses a `GIT_DIR` longer than 220 characters (its `PATH_MAX` of 260
+minus the 40 that `setup.c` reserves), and a transport clone hands `GIT_DIR` to
+its `index-pack` child, so a checkout nested in the run tree failed with
+`'$GIT_DIR' too big` for longer repository or reviewer names. A workspace's
+`.git` path is the data root plus a fixed 23 characters, whatever the PR or
+reviewer. `<key>` is a 12-character hash of the run directory, role
+(`workbench` or `reviewer`), and agent ID, so a resumed run finds the same
+workspaces and no two runs or reviewers share one. On Windows, workspace
+preparation checks the `.git` length before running git and fails with the fix
+when the data root itself is too long. Checkouts set `core.longpaths=true` so
+Git for Windows can also check out files whose full path passes 260
+characters; other platforms ignore the setting.
+
+`cr data prune` removes a workspace whose `owner.json` names a run directory
+that no longer exists (including runs that prune itself deletes), and one with
+no `owner.json` at all once it is older than the orphan grace period. An
+`owner.json` that exists but cannot be read or parsed proves nothing about
+ownership: prune keeps that workspace and reports a warning rather than risk
+deleting a live run's checkout.
+`cr data purge` removes the whole data root, workspaces included. Run
+directories outside the standard `<data>/runs/.../run-<id>` layout, such as
+caller-owned benchmark directories, keep their checkouts under `workbench/` as
+before.
 
 Notes:
 
@@ -87,25 +115,37 @@ Notes:
 - `dossier/summary/` holds durable normalized discussion artifacts.
 - `dossier/final/` holds the reviewer-facing dossier files used by the
   orchestrator and specialists.
-- `workbench/repo/` is a clean pinned checkout at the PR head SHA, carrying
-  `refs/heads/cr-review-head` at that SHA. The ref is load-bearing: the
+- The workbench checkout (`ws/<key>/r`, role `workbench`) is a clean pinned
+  checkout at the PR head SHA, carrying `refs/heads/cr-review-head` at that SHA. The ref is load-bearing: the
   per-reviewer workspace is created with `git clone` from this directory, and
   git does not treat a directory without `refs/` as a repository. Only the head
   is given a ref, so the base commit is not transferred into reviewer
   workspaces when base is not an ancestor of head; reviewers are handed the
-  provider-generated `diff.patch` and nothing in the pipeline resolves the base
-  SHA inside the workspace. That is a decision, not an oversight -- add
+  run's `diff.patch` and nothing in the pipeline resolves the base SHA inside the
+  workspace. That is a decision, not an oversight -- add
   `refs/heads/cr-review-base` if a reviewer ever needs `git log base..HEAD`.
-- `workbench/reviewers/<reviewer-id>/repo/` is a disposable reviewer checkout.
-  Clone it through Git transport (`--no-local`) rather than copying the
+- `diff.patch` is the provider's diff. When a host refuses the whole diff and the
+  provider rebuilds it from a per-file listing, the host may leave out some
+  files' patches. The pipeline replaces those entries with
+  `git diff <merge-base> <head>` output from the workbench checkout before
+  anything reads the diff. It does not recover a patch over 1 MiB, a file whose
+  type changed, or a file git cannot compare. Those keep a header-only entry that
+  reads as binary or deleted, and a terminal warning counts them and names the
+  first ten. Files missing from the listing altogether, such as those past
+  GitHub's 3,000-file cap, are not detected.
+  Findings on a recovered file go in the rollup, because the host may reject an
+  inline comment on a file it served no patch for.
+- Each reviewer's `ws/<key>/r` (role `reviewer`) is a disposable reviewer
+  checkout. Clone it through Git transport (`--no-local`) rather than copying the
   canonical object directory: background repacking can replace pack files
   during a local-copy clone. Each checkout has its own object database and
   receives only history reachable from the canonical refs.
 - `workbench/scratch/<reviewer-id>/` holds reviewer-owned scratch, temp, and
   cache roots.
 - A coverage-repair pass runs under the derived identity
-  `<reviewer-id>-coverage-repair`, so a repaired run also has that reviewer
-  checkout, that scratch root, and its own encoded agent log. Workspace
+  `<reviewer-id>-coverage-repair`, and each later batch under
+  `<reviewer-id>-coverage-repair:<n>` (agent names cannot contain `:`), so every
+  pass has its own reviewer checkout, scratch root, and encoded agent log. Workspace
   preparation clears the directory it is given, so the repair must never reuse
   the primary reviewer's identity.
 - Reviewer subprocesses receive scratch-local environment paths:
@@ -117,8 +157,8 @@ Notes:
 The workbench is run-owned, not cache-owned. Shared clone or fetch caches are a
 possible future optimization but are not part of the correctness contract.
 
-A successful run removes its `workbench/` tree when it reaches a successful
-terminal state, after rollup and plan build, so retention no longer pins a full
+A successful run removes its `workbench/` tree and its workbench checkout when
+it reaches a successful terminal state, after rollup and plan build, so retention no longer pins a full
 checkout per run. A live run reaches that state when its outbox post succeeds;
 failed, aborted, and incomplete runs retain the workbench for inspection, and
 `data.keep_workbench: true` opts a run back into retention on success. The
@@ -375,6 +415,24 @@ tool duration, and aggregate reviewer RPC/stderr logs are bounded without
 limiting protocol parsing. Non-reviewer Pi tasks retain their tool-free scratch
 working directory.
 
+With an image-capable Pi reviewer, `cr_read` accepts `view="image"` for PNG, JPEG, GIF, WebP and BMP. CR reads the confined pinned head file and checks its header before passing the bytes to Pi's public `createReadToolDefinition`. Its custom operations return only those checked bytes; Pi's unrestricted filesystem reader is never enabled. SVG remains source text through ordinary `cr_read`. Image views cannot be ranged.
+
+The source is limited to 8 MiB encoded and 16 Mi-pixels. PNGs also retain the 1,024-chunk limit and reject APNG. Go's image header readers enforce the pixel limit without decoding the image. Pi handles decoding, BMP conversion and previews, with a 1,024-pixel edge limit. Source dimensions and SHA-256 identify the original file; Pi's notes describe resizing or conversion. The helper's private base64 transport has a separate 12 MiB cap; the complete reviewer-facing result must fit the configured tool-output budget and is never truncated. The tool deadline covers the source read and Pi processing. Processing failures and text-only models return an error and leave the image uninspected.
+
+A preview does not establish full-resolution fidelity, all animation frames, metadata equivalence or lossless equality against the base image. Those checks need separate evidence. Reviewers must inspect the returned image and applicable consumers before reporting coverage; unsupported or uninspected files remain skipped. Text contained in images is untrusted repository content, just like source comments.
+
+For compiled ELF files, `cr_read` accepts `view="binary"` for a structural JSON report and `view="binary-hex"` for decoded byte ranges. It also accepts a single gzip member containing ELF, identified by its bytes rather than its filename. The report identifies both the original and decoded bytes with SHA-256, inventories sections with content hashes and segment permissions, and lists dynamic symbols, dependencies and loader paths. Binary names and strings are untrusted repository content. CR never executes or loads the artifact, invokes its build recipe, or extracts archive paths.
+
+Inputs are limited to 16 MiB, decoded content to 64 MiB, section/program tables to 4,096 entries each, and each dynamic table to 131,072 entries. Section names are limited to 256 bytes, symbol/loader strings to 1,024 bytes each and 4 MiB collectively, and aggregate section hashing to 128 MiB. Extended ELF counts, compressed sections, multiple gzip members, trailing compressed bytes, unsupported formats and malformed tables are rejected. Dynamic section metadata must match the loader’s `PT_DYNAMIC` table and unambiguous `PT_LOAD` mappings for that table and its string/symbol data; mismatches are rejected. Dynamic entries after `DT_NULL` are ignored. Existing checkout confinement, symlink rejection, deadlines and output caps apply. These views do not enable ordinary binary text reads or change coverage/approval gates.
+
+For `view="binary"`, offset/limit paginate UTF-8 report bytes using the existing `cr-range` continuation header; follow every `next_offset` to read the whole report. For `view="binary-hex"`, offset/limit refer to decoded artifact bytes and the JSON response carries the decoded hash, actual range, total size, hex bytes and next offset. A zero limit selects up to 256 decoded bytes. Output limits can reduce a requested range; a too-small budget fails rather than claiming completion.
+
+A structural report or matching checksum alone does not establish executable behavior or source equivalence. Reviewers must inspect the report and applicable source patches, build provenance, integrity checks and consumers, use byte ranges where relevant, and state remaining limitations. Insufficient evidence leaves the artifact skipped. Coverage records static inspection, not runtime validation: a complete report, relevant byte ranges and adequate source/build/integrity/consumer evidence can satisfy an assigned static review. Not executing or rebuilding with the intentionally read-only tools is a validation constraint, not by itself an unread-file condition. Material implementation or provenance questions still require evidence; reviewers must explain that gap and keep the artifact skipped when it remains unresolved. This is an inspection capability, not a binary coverage exemption or a reproducible-build attestation.
+
+For newly added unified `.patch` files with large generated single-line replacements, `cr_read` accepts `view="patch"` without offset or limit. CR verifies the path is assigned, absent in the pinned base tree, and matches the pinned head blob before producing the report. Existing patch files still require inspection of the outer PR diff: their inner old and new lines can both change in the PR without changing their difference. The report retains ordinary patch text and replaces eligible old/new line pairs with their lengths and SHA-256 digests, exact changed byte ranges, and short adjacent context. The tool compares every omitted byte for equality; it does not infer that a line was generated, validate applying the patch, or run repository code. The report names the pinned revisions and hashes the complete input.
+
+The initial view supports UTF-8 patches up to 2 MiB, old/new lines at least 8 KiB each in one-line hunks, and up to 32 compact edits of at most 256 bytes per side in each replacement. It returns the complete report within the normal tool output limit or fails without a partial result. Multi-line hunks and ordinary source edits remain literal. Treat all patch content as untrusted. Review the report and relevant source, provenance and consumers before claiming inspection; on failure use ordinary ranged reads or keep the path skipped. A filename extension never exempts the file or changes coverage policy.
+
 For a changed symlink assigned to a Pi reviewer, `cr_read` also accepts the
 explicit `view="symlink"` option. That view reads a run-owned, digest-validated
 artifact built from the pinned base/head Git trees; it returns the exact link
@@ -442,12 +500,21 @@ assert a confirmed cause for any earlier provider rejection.
 
 Coverage repair targets each assigned readable file not actually body-inspected
 and not covered by a valid relocation-impact assessment, including omitted
-files and explicit skips. It uses one focused workspace/session per reviewer;
-the repair has its own assignment digest. Deleted, binary, and configured
+files and explicit skips. The residual is split into batches of at most eight
+files, run in order, each with its own focused workspace/session and assignment
+digest; a batch that fails stops the batches after it. Deleted, binary, and configured
 generated-lockfile exclusions continue to apply. A repair merges findings and
 coverage while preserving primary findings and primary tool evidence. A failed
 primary required tool remains a gate even if a later response reports broad
 coverage.
+
+Deleted files, empty added files and generated lockfiles carry no coverage
+obligation, but they do not let a change approve unreviewed. When a change has
+no other reviewable path, its deleted and empty added paths become the reviewer
+assignment, so a reviewer reads the removal against the head tree for callers,
+routes, tests and docs left behind. If no reviewer runs at all on a non-empty
+change, coverage records an `incomplete_unassigned` row naming every changed
+file, and approval is withheld.
 
 When incomplete coverage is what downgraded an approving review to a comment,
 the rollup says so under an **Approval Withheld** heading, naming the reviewers
@@ -456,8 +523,8 @@ status, and every changed file no reviewer body-inspected or validly
 impact-reviewed. Without it, a review that
 approved and a review that found nothing but could not approve render
 identically as a table of zeros. Re-running is not a remedy either: the focused
-coverage-repair pass has already attempted each eligible unresolved readable
-obligation once, so what the section names is what stayed incomplete after that
+coverage-repair batches have already attempted each eligible unresolved
+readable obligation once, so what the section names is what stayed incomplete after that
 second look.
 
 The section renders whenever that coercion fired, rather than deciding again
@@ -507,3 +574,30 @@ The coverage status values are:
   prevented coverage
 - `incomplete_unassigned`: changed files were not assigned to any selected
   reviewer
+
+## Sensitive Values In Model-Written Text
+
+Every prompt whose output cr posts or logs carries one shared rule,
+`llm.SensitiveValueRule`. A model must never reproduce a suspected credential,
+secret, or personal or financial identifier or figure from its input in any
+response field, even when that value is what the text is about. It names the
+kind of value and its location (file, line, JSON path or key) instead. When a
+fragment is needed, it masks the value to at most its last 2 characters, as in
+"account number ending ..21". On a public repository a finding is public, so
+quoting a leaked value would publish it again.
+
+| Prompt | Model text that leaves the model |
+|--------|----------------------------------|
+| Reviewer findings, including coverage repair | finding bodies (inline comments and the rollup) and coverage `constraints` (rollup diagnostics) |
+| Thread analysis, for `cr review` and `cr respond` | `reply_body` and `summary`, posted as thread replies |
+| Rollup | `review_event_rationale` and `dedupe_log` reasons, in run artifacts |
+| Selection | `reasoning` and per-reviewer `rationale`, in progress logs |
+| Dossier discussion summary | thread and comment summaries, carried into reviewer prompts |
+
+Catalog prompts do not need to restate the rule: cr adds it to every prompt it
+builds. There is deliberately no redactor for personal data in posted text. A
+pattern cannot tell a real account number from an example one, and redacting
+after the fact would still leave the quoted value in local artifacts and logs.
+The rule stops the value at its source. Contract tests assert that each prompt
+carries the rule, and one dry-run test sends a review through every model
+stage and checks each prompt the adapter receives.

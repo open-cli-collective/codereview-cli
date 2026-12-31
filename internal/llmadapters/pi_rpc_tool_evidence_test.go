@@ -118,8 +118,8 @@ func TestPiRPCTraceDistinguishesSymlinkMetadataFromRegularBodyReads(t *testing.T
 	}
 }
 
-func TestPiRPCTraceDoesNotAssumeAnInvalidViewIsAFileRead(t *testing.T) {
-	for _, rawView := range []string{`null`, `false`, `1`, `"unknown"`, `"symlink "`, `"\ud800"`} {
+func TestPiRPCTraceDoesNotTreatUnrecognizedViewsAsFileReads(t *testing.T) {
+	for _, rawView := range []string{`null`, `false`, `1`, `"unknown"`, `"image"`, `"patch"`, `"binary"`, `"binary-hex"`, `"symlink "`, `"\ud800"`} {
 		var trace piRPCReviewerToolTrace
 		observePiTraceJSON(t, &trace,
 			`{"type":"tool_execution_start","toolCallId":"call","toolName":"cr_read","args":{"path":"file.go","view":`+rawView+`}}`,

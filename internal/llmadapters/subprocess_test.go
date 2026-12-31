@@ -2,6 +2,7 @@ package llmadapters
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,33 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 )
+
+// claudeBGFixtures holds job states and launch output captured from the
+// Claude job service, with paths and ids made generic.
+//
+//go:embed testdata/claude_bg_state_*.json testdata/claude_bg_launch_*.txt
+var claudeBGFixtures embed.FS
+
+func claudeBGStateFixture(name string) (map[string]any, error) {
+	data, err := claudeBGFixtures.ReadFile("testdata/" + name)
+	if err != nil {
+		return nil, err
+	}
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func mustClaudeBGStateFixture(t *testing.T, name string) map[string]any {
+	t.Helper()
+	state, err := claudeBGStateFixture(name)
+	if err != nil {
+		t.Fatalf("claudeBGStateFixture(%s): %v", name, err)
+	}
+	return state
+}
 
 type trackedAfterFuncContext struct {
 	done   chan struct{}
@@ -805,8 +834,8 @@ func TestSubprocessCodexSafetyModes(t *testing.T) {
 			}
 		}
 		assertFlagValue(t, record.AdapterArgs, "--sandbox", "read-only")
-		if got := strings.Join(flagValues(record.AdapterArgs, "-c"), ","); got != "model_reasoning_effort=high" {
-			t.Fatalf("Codex config overrides = %q, want standard-speed reasoning only", got)
+		if got := strings.Join(flagValues(record.AdapterArgs, "-c"), ","); got != "project_doc_max_bytes=0,model_reasoning_effort=high" {
+			t.Fatalf("Codex config overrides = %q, want project docs off and standard-speed reasoning only", got)
 		}
 		if cd := flagValue(record.AdapterArgs, "--cd"); !samePath(t, cd, record.Cwd) {
 			t.Fatalf("flagValue(--cd) = %q, helper cwd = %q, want same path", cd, record.Cwd)
@@ -871,9 +900,8 @@ func TestSubprocessCodexSafetyModes(t *testing.T) {
 			}
 		}
 		assertFlagValue(t, record.AdapterArgs, "--model", "gpt-5.5")
-		assertFlagValue(t, record.AdapterArgs, "-c", "model_reasoning_effort=high")
-		if got := strings.Join(flagValues(record.AdapterArgs, "-c"), ","); got != "model_reasoning_effort=high" {
-			t.Fatalf("Codex resume config overrides = %q, want standard-speed reasoning only", got)
+		if got := strings.Join(flagValues(record.AdapterArgs, "-c"), ","); got != "project_doc_max_bytes=0,model_reasoning_effort=high" {
+			t.Fatalf("Codex resume config overrides = %q, want project docs off and standard-speed reasoning only", got)
 		}
 		promptIndex := len(argsBeforePrompt(record.AdapterArgs))
 		if promptIndex+2 != len(record.AdapterArgs) || record.AdapterArgs[promptIndex] != "--" || record.AdapterArgs[promptIndex+1] != "resume prompt" {
@@ -881,6 +909,29 @@ func TestSubprocessCodexSafetyModes(t *testing.T) {
 		}
 		if got := record.AdapterArgs[promptIndex-1]; got != "prior-session" {
 			t.Fatalf("resume session arg = %q in %#v, want prior-session immediately before prompt separator", got, record.AdapterArgs)
+		}
+	})
+
+	t.Run("resume creates a missing log directory", func(t *testing.T) {
+		// Regression for #699: a resumed thread analysis failed before launch
+		// when its agent-logs/thread-analysis directory no longer existed.
+		tempDir := t.TempDir()
+		recordPath := filepath.Join(tempDir, "records.jsonl")
+		logPath := filepath.Join(tempDir, "agent-logs", "thread-analysis", "thread-1.jsonl")
+		adapter := newCodexHelperAdapter("success", recordPath, 5*time.Second)
+		stream, err := adapter.Resume(context.Background(), "prior-session", Request{
+			Model:   "gpt-5.5",
+			Prompt:  "resume prompt",
+			LogPath: logPath,
+		})
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if _, err := stream.Wait(context.Background()); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+		if _, err := os.Stat(logPath); err != nil {
+			t.Fatalf("Stat(log): %v", err)
 		}
 	})
 
@@ -908,7 +959,7 @@ func TestSubprocessCodexSafetyModes(t *testing.T) {
 			if _, err := stream.Wait(context.Background()); err != nil {
 				t.Fatalf("Wait: %v", err)
 			}
-			if got := strings.Join(flagValues(readHelperRecord(t, recordPath).AdapterArgs, "-c"), ","); got != `model_reasoning_effort=high,service_tier="fast"` {
+			if got := strings.Join(flagValues(readHelperRecord(t, recordPath).AdapterArgs, "-c"), ","); got != `project_doc_max_bytes=0,model_reasoning_effort=high,service_tier="fast"` {
 				t.Fatalf("Codex config overrides = %q, want fast service tier", got)
 			}
 		})
@@ -1608,6 +1659,16 @@ func newClaudeHelperAdapterWithGrace(mode string, recordPath string, configDir s
 	})
 }
 
+func newClaudeHelperAdapterWithStartGrace(mode string, recordPath string, configDir string, timeout time.Duration, startGrace time.Duration) *SubprocessAdapter {
+	return NewClaudeCLIAdapter(SubprocessOptions{
+		Command:           os.Args[0],
+		commandArgsPrefix: helperPrefix(),
+		Env:               helperClaudeEnv(mode, recordPath, configDir),
+		Timeout:           timeout,
+		startGrace:        startGrace,
+	})
+}
+
 func newClaudeHelperAdapterWithEnv(mode string, recordPath string, configDir string, timeout time.Duration, extraEnv ...string) *SubprocessAdapter {
 	return NewClaudeCLIAdapter(SubprocessOptions{
 		Command:           os.Args[0],
@@ -1678,6 +1739,8 @@ func runClaudeBGHelper(mode string, args []string) {
 	}
 	result := `{"ok":true}`
 	writeResult := true
+	launchOutput := fmt.Sprintf("backgrounded * %s\n  claude attach %s\n", jobID, jobID)
+	stateFixture := ""
 	switch mode {
 	case "slow-success":
 		time.Sleep(slowSuccessSleep)
@@ -1703,6 +1766,28 @@ func runClaudeBGHelper(mode string, args []string) {
 		result = `{"done":true}`
 	case "bg-nothing-left-behind":
 		state = map[string]any{"state": "done"}
+		writeResult = false
+	case "bg-never-starts", "bg-never-starts-retry-fails":
+		// The launch record a stuck job keeps: nothing has rewritten it.
+		stateFixture = "claude_bg_state_launch_record.json"
+		writeResult = false
+	case "bg-resume-no-worker", "bg-resume-no-worker-retry-fails":
+		// A resumed job the service moved to running, with no worker behind it.
+		stateFixture = "claude_bg_state_no_worker_running.json"
+		launchOutput = readClaudeBGHelperFixture("claude_bg_launch_resumed.txt")
+		writeResult = false
+	case "bg-added-folder-untrusted":
+		// The Claude CLI (2.1.326) refuses a --bg launch whose --add-dir is inside
+		// a git repository the user has not trusted, before any job exists.
+		fmt.Fprintf(os.Stderr, "Added folder not trusted: %s. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt.\n", resultDir)
+		os.Exit(1)
+	case "bg-resume-copy-no-worker":
+		jobID = "job-2"
+		stateFixture = "claude_bg_state_no_worker_running.json"
+		launchOutput = readClaudeBGHelperFixture("claude_bg_launch_copy.txt")
+		writeResult = false
+	case "bg-started-still-working":
+		stateFixture = "claude_bg_state_worker_running.json"
 		writeResult = false
 	case "bg-failed":
 		state = map[string]any{"state": "failed", "error": "model failed"}
@@ -1732,7 +1817,21 @@ func runClaudeBGHelper(mode string, args []string) {
 		}
 		writeResult = false
 	}
+	if stateFixture != "" {
+		fixture, err := claudeBGStateFixture(stateFixture)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read state fixture: %v\n", err)
+			os.Exit(43)
+		}
+		state = fixture
+	}
 	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if mode == "bg-no-state" {
+		// The job service accepted the job and printed its id, but no state
+		// file ever appears.
+		fmt.Printf("backgrounded * %s\n  claude attach %s\n", jobID, jobID)
+		return
+	}
 	if err := writeClaudeHelperStateFile(filepath.Join(configDir, "jobs", jobID, "state.json"), state); err != nil {
 		fmt.Fprintf(os.Stderr, "write state: %v\n", err)
 		os.Exit(43)
@@ -1741,7 +1840,16 @@ func runClaudeBGHelper(mode string, args []string) {
 		// #nosec G703 -- helper writes only inside the test scratch dir.
 		_ = os.WriteFile(filepath.Join(resultDir, claudeBGResultFilename), []byte(result), 0o600)
 	}
-	fmt.Printf("backgrounded * %s\n  claude attach %s\n", jobID, jobID)
+	fmt.Print(launchOutput)
+}
+
+func readClaudeBGHelperFixture(name string) string {
+	data, err := claudeBGFixtures.ReadFile("testdata/" + name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read launch fixture: %v\n", err)
+		os.Exit(43)
+	}
+	return string(data)
 }
 
 func writeClaudeHelperState(t *testing.T, path string, state map[string]any) {
@@ -2063,7 +2171,7 @@ func runClaudeForegroundHelper(mode string, args []string) {
 			_ = os.WriteFile(filepath.Join(scratch, claudeBGResultFilename), []byte(`{"ok":true}`), 0o600)
 		}
 		fmt.Println(`{"type":"result","subtype":"success","is_error":false,"result":"wrote the result file","session_id":"fg-session-1","total_cost_usd":0.1234,"usage":{"input_tokens":11,"output_tokens":22,"cache_read_input_tokens":33,"cache_creation_input_tokens":44,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":39},"speed":"standard"}}`)
-	case "bg-blocked-foreground-recovers":
+	case "bg-blocked-foreground-recovers", "bg-never-starts", "bg-resume-no-worker", "bg-resume-copy-no-worker", "bg-no-state", "bg-added-folder-untrusted":
 		if scratch != "" {
 			_ = os.WriteFile(filepath.Join(scratch, claudeBGResultFilename), []byte(`{"recovered":true}`), 0o600)
 		}
@@ -2133,7 +2241,10 @@ func TestSubprocessClaudeForegroundMode(t *testing.T) {
 		t.Fatalf("args = %#v, want -p --output-format json", record.AdapterArgs)
 	}
 	assertFlagValue(t, record.AdapterArgs, "--model", "claude-sonnet-5")
-	assertFlagValue(t, record.AdapterArgs, "--permission-mode", "acceptEdits")
+	assertFlagValue(t, record.AdapterArgs, "--permission-mode", "auto")
+	if !containsFlag(record.AdapterArgs, "--enable-auto-mode") {
+		t.Fatalf("args = %#v, want --enable-auto-mode", record.AdapterArgs)
+	}
 }
 
 // slowSuccessSleep is the helper delay that pins DurationMS to the wait window
@@ -2331,6 +2442,8 @@ func TestClaudeTransportXORValidation(t *testing.T) {
 	scratch := t.TempDir()
 	adapter := NewClaudeCLIAdapter(SubprocessOptions{})
 	base := []string{
+		"--safe-mode",
+		"--enable-auto-mode",
 		"--tools", "Read,Write",
 		"--add-dir", scratch,
 		"--", "positional prompt",
@@ -2342,11 +2455,11 @@ func TestClaudeTransportXORValidation(t *testing.T) {
 		wantErr        bool
 	}{
 		{"bg only", []string{"--bg"}, "auto", false},
-		{"foreground only", []string{"-p", "--output-format", "json"}, "acceptEdits", false},
+		{"foreground only", []string{"-p", "--output-format", "json"}, "auto", false},
 		{"acceptEdits with bg", []string{"--bg"}, "acceptEdits", true},
-		{"auto with foreground", []string{"-p", "--output-format", "json"}, "auto", true},
+		{"acceptEdits with foreground", []string{"-p", "--output-format", "json"}, "acceptEdits", true},
 		{"both transports", []string{"--bg", "-p", "--output-format", "json"}, "auto", true},
-		{"neither transport", nil, "acceptEdits", true},
+		{"neither transport", nil, "auto", true},
 	}
 	for _, tc := range cases {
 		args := append(append([]string(nil), tc.prefix...), "--permission-mode", tc.permissionMode)
@@ -2358,6 +2471,29 @@ func TestClaudeTransportXORValidation(t *testing.T) {
 		if !tc.wantErr && err != nil {
 			t.Fatalf("%s: err = %v, want nil", tc.name, err)
 		}
+	}
+}
+
+// A workspace reviewer must be able to run read-only git in foreground print
+// mode, where acceptEdits denies every Bash call.
+func TestClaudeForegroundWorkspaceReviewerRunsBashInAutoMode(t *testing.T) {
+	scratch := t.TempDir()
+	request := Request{ReviewerWorkspace: &ReviewerWorkspaceRequest{RepoDir: t.TempDir(), ScratchDir: scratch}}
+	args := buildClaudeForegroundArgs(request, scratch, "")
+	assertFlagValue(t, args, "--tools", "Read,Write,Bash")
+	assertFlagValue(t, args, "--permission-mode", "auto")
+	adapter := NewClaudeCLIAdapter(SubprocessOptions{})
+	if err := adapter.validateArgs(args, scratch, request); err != nil {
+		t.Fatalf("validateArgs: %v", err)
+	}
+	var withoutOptIn []string
+	for _, arg := range args {
+		if arg != "--enable-auto-mode" {
+			withoutOptIn = append(withoutOptIn, arg)
+		}
+	}
+	if err := adapter.validateArgs(withoutOptIn, scratch, request); !errors.Is(err, ErrUnsafeSubprocessConfig) {
+		t.Fatalf("validateArgs without --enable-auto-mode: err = %v, want ErrUnsafeSubprocessConfig", err)
 	}
 }
 
@@ -2376,6 +2512,32 @@ func TestSubprocessClaudeBackgroundFailureFallsBackToForeground(t *testing.T) {
 		Prompt:  "prompt",
 		LogPath: filepath.Join(tempDir, "events.log"),
 	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	response, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(response.StructuredOutput) != `{"recovered":true}` {
+		t.Fatalf("StructuredOutput = %s, want the foreground result", response.StructuredOutput)
+	}
+	if stream.SessionID() != "fg-recovered" {
+		t.Fatalf("SessionID = %q, want the foreground session", stream.SessionID())
+	}
+}
+
+// The Claude CLI refuses a --bg launch whose added folder sits in an untrusted git
+// repository, and cr makes a new reviewer checkout for every run, so trusting
+// one folder never helps. Print mode accepts the same folder, so the review
+// runs there instead of failing.
+func TestSubprocessClaudeBackgroundUntrustedAddedFolderFallsBackToForeground(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapter("bg-added-folder-untrusted", recordPath, configDir, 5*time.Second)
+
+	stream, err := adapter.Start(context.Background(), Request{Prompt: "prompt", LogPath: filepath.Join(tempDir, "events.log")})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2583,4 +2745,408 @@ func TestSubprocessClaudeBackgroundNothingLeftBehindIsRetried(t *testing.T) {
 	// too and the primary error is what surfaces — but it must have been
 	// attempted.
 	assertClaudeLaunchCount(t, readHelperRecords(t, recordPath), true)
+}
+
+// A job the service accepted and no worker picked up keeps its launch record
+// for good. Waiting on it spends the whole task budget, so after the start
+// grace it is a transport failure, and the foreground retry runs the task.
+func TestSubprocessClaudeBackgroundJobThatNeverStartsFallsBackToForeground(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-never-starts", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Start(context.Background(), Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	response, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(response.StructuredOutput) != `{"recovered":true}` {
+		t.Fatalf("StructuredOutput = %s, want the foreground result", response.StructuredOutput)
+	}
+	if stream.SessionID() != "fg-recovered" {
+		t.Fatalf("SessionID = %q, want the foreground session", stream.SessionID())
+	}
+	records := readHelperRecords(t, recordPath)
+	assertClaudeCleanup(t, records, "job-1", true, configDir)
+	assertClaudeLaunchCount(t, records, true)
+}
+
+// A job whose state file never appears gives the wait nothing to classify, so
+// without a bound it would spend the whole task budget. After the start grace
+// it is treated like a job stuck on its launch record.
+func TestSubprocessClaudeBackgroundJobWithoutStateFileFallsBackToForeground(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-no-state", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Start(context.Background(), Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	response, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(response.StructuredOutput) != `{"recovered":true}` {
+		t.Fatalf("StructuredOutput = %s, want the foreground result", response.StructuredOutput)
+	}
+	assertClaudeLaunchCount(t, readHelperRecords(t, recordPath), true)
+}
+
+// The stuck job's session never held a conversation. Reporting it when the
+// retry fails too would make the next review resume a session that does not
+// exist.
+func TestSubprocessClaudeBackgroundJobThatNeverStartsReportsNoSession(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-never-starts-retry-fails", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Start(context.Background(), Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	_, err = stream.Wait(context.Background())
+	if !errors.Is(err, ErrClaudeBGTransport) || !errors.Is(err, errClaudeBGNotStarted) {
+		t.Fatalf("Wait error = %v, want the never-started transport failure", err)
+	}
+	if stream.SessionID() != "" {
+		t.Fatalf("SessionID = %q, want empty for a job that never ran", stream.SessionID())
+	}
+	assertClaudeLaunchCount(t, readHelperRecords(t, recordPath), true)
+}
+
+// A job a worker has reported in on is left to run however long it takes.
+func TestSubprocessClaudeBackgroundStartedJobIsNotCutOff(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-started-still-working", recordPath, configDir, 300*time.Millisecond, 10*time.Millisecond)
+
+	stream, err := adapter.Start(context.Background(), Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	_, err = stream.Wait(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrClaudeBGTransport) {
+		t.Fatalf("Wait error = %v, want the task timeout and no transport failure", err)
+	}
+	assertClaudeLaunchCount(t, readHelperRecords(t, recordPath), false)
+}
+
+// A resumed job can sit in "running" with its updatedAt moved and no worker
+// behind it, so a job a worker never reported in on is not started however its
+// timestamps read. The foreground retry resumes the same session, not the job's.
+func TestSubprocessClaudeBackgroundResumeWithNoWorkerFallsBackToForeground(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-resume-no-worker", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Resume(context.Background(), "session-to-resume", Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	response, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(response.StructuredOutput) != `{"recovered":true}` {
+		t.Fatalf("StructuredOutput = %s, want the foreground result", response.StructuredOutput)
+	}
+	if stream.SessionID() != "fg-recovered" {
+		t.Fatalf("SessionID = %q, want the foreground session", stream.SessionID())
+	}
+	records := readHelperRecords(t, recordPath)
+	assertClaudeCleanup(t, records, "job-1", true, configDir)
+	assertClaudeLaunchCount(t, records, true)
+	assertClaudeLaunchesResume(t, records, "session-to-resume")
+}
+
+// When the CLI cannot tell whether the session is running it starts a copy
+// under a new id. cr waits on, stops and removes the copy, and the retry
+// still resumes the session it was asked to.
+func TestSubprocessClaudeBackgroundResumeCopyWithNoWorkerFallsBackToForeground(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-resume-copy-no-worker", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Resume(context.Background(), "session-to-resume", Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	response, err := stream.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(response.StructuredOutput) != `{"recovered":true}` {
+		t.Fatalf("StructuredOutput = %s, want the foreground result", response.StructuredOutput)
+	}
+	if stream.SessionID() != "fg-recovered" {
+		t.Fatalf("SessionID = %q, want the foreground session", stream.SessionID())
+	}
+	records := readHelperRecords(t, recordPath)
+	assertClaudeCleanup(t, records, "job-2", true, configDir)
+	assertClaudeLaunchCount(t, records, true)
+	assertClaudeLaunchesResume(t, records, "session-to-resume")
+}
+
+// The no-worker job's session holds nothing the task produced, so when the
+// retry fails too it is not reported for the next resume.
+func TestSubprocessClaudeBackgroundResumeWithNoWorkerReportsNoSession(t *testing.T) {
+	tempDir := t.TempDir()
+	recordPath := filepath.Join(tempDir, "records.jsonl")
+	configDir := filepath.Join(tempDir, "claude")
+	adapter := newClaudeHelperAdapterWithStartGrace("bg-resume-no-worker-retry-fails", recordPath, configDir, 5*time.Second, 50*time.Millisecond)
+
+	stream, err := adapter.Resume(context.Background(), "session-to-resume", Request{Prompt: "prompt"})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	_, err = stream.Wait(context.Background())
+	if !errors.Is(err, ErrClaudeBGTransport) || !errors.Is(err, errClaudeBGNotStarted) {
+		t.Fatalf("Wait error = %v, want the never-started transport failure", err)
+	}
+	if stream.SessionID() != "" {
+		t.Fatalf("SessionID = %q, want empty for a job no worker ran", stream.SessionID())
+	}
+	assertClaudeLaunchCount(t, readHelperRecords(t, recordPath), true)
+}
+
+func TestExtractClaudeBGJobIDFromLaunchOutput(t *testing.T) {
+	for _, tt := range []struct {
+		fixture string
+		want    string
+	}{
+		{fixture: "claude_bg_launch_resumed.txt", want: "job-1"},
+		// The copy is the job that runs, so it is the one cr waits on and cleans up.
+		{fixture: "claude_bg_launch_copy.txt", want: "job-2"},
+	} {
+		t.Run(tt.fixture, func(t *testing.T) {
+			data, err := claudeBGFixtures.ReadFile("testdata/" + tt.fixture)
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			if got := extractClaudeBGJobID(string(data)); got != tt.want {
+				t.Fatalf("extractClaudeBGJobID = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClaudeBGNoWorker(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		state map[string]any
+		want  bool
+	}{
+		{name: "launch record", state: mustClaudeBGStateFixture(t, "claude_bg_state_launch_record.json"), want: true},
+		{name: "running with no worker", state: mustClaudeBGStateFixture(t, "claude_bg_state_no_worker_running.json"), want: true},
+		{name: "worker reported in", state: mustClaudeBGStateFixture(t, "claude_bg_state_worker_running.json")},
+		{name: "running with inFlight", state: map[string]any{"state": "running", "detail": "", "inFlight": map[string]any{"tasks": 1}, "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:16.875Z"}},
+		{name: "running with cliVersion", state: map[string]any{"state": "running", "detail": "", "cliVersion": "2.1.312", "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:16.875Z"}},
+		{name: "unchanged timestamps with inFlight", state: map[string]any{"state": "working", "detail": "starting…", "inFlight": map[string]any{"tasks": 1}, "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:10.043Z"}},
+		{name: "unchanged timestamps with cliVersion", state: map[string]any{"state": "working", "detail": "starting…", "cliVersion": "2.1.312", "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:10.043Z"}},
+		{name: "working with detail and no worker fields", state: map[string]any{"state": "working", "detail": "Reading cr-prompt.txt", "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:16.875Z"}},
+		{name: "running with a detail", state: map[string]any{"state": "running", "detail": "Reading cr-prompt.txt", "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:16.875Z"}},
+		{name: "resuming", state: map[string]any{"state": "resuming", "detail": "", "createdAt": "2026-10-23T21:00:10.043Z", "updatedAt": "2026-10-23T21:00:24.000Z"}},
+		{name: "no createdAt", state: map[string]any{"state": "working", "updatedAt": "2026-10-23T21:00:10.043Z"}},
+		{name: "no timestamps", state: map[string]any{"state": "working"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := claudeBGNoWorker(tt.state); got != tt.want {
+				t.Fatalf("claudeBGNoWorker = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// assertClaudeLaunchesResume checks that every task launch, the background
+// job and the foreground retry, resumed the requested session.
+func assertClaudeLaunchesResume(t *testing.T, records []helperRecord, sessionID string) {
+	t.Helper()
+	launches := 0
+	for _, record := range records {
+		if !containsFlag(record.AdapterArgs, "--bg") && !containsFlag(record.AdapterArgs, "-p") {
+			continue
+		}
+		launches++
+		if got := flagValue(record.AdapterArgs, "--resume"); got != sessionID {
+			t.Fatalf("launch %v resumes %q, want %q", record.AdapterArgs, got, sessionID)
+		}
+	}
+	if launches == 0 {
+		t.Fatalf("no task launches in records %#v", records)
+	}
+}
+
+func offlineTestRequest(t *testing.T, noNetwork bool) (Request, string) {
+	t.Helper()
+	tempDir := t.TempDir()
+	scratch := filepath.Join(tempDir, "scratch")
+	repoRoot := filepath.Join(tempDir, "repo")
+	for _, dir := range []string{scratch, repoRoot} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", dir, err)
+		}
+	}
+	return Request{
+		Prompt: "prompt",
+		ReviewerWorkspace: &ReviewerWorkspaceRequest{
+			RepoDir:    repoRoot,
+			ScratchDir: scratch,
+			NoNetwork:  noNetwork,
+		},
+	}, scratch
+}
+
+func TestSubprocessClaudeDeniesNetworkToolsOnlyForOfflineReviewer(t *testing.T) {
+	adapter := NewClaudeCLIAdapter(SubprocessOptions{})
+	for _, noNetwork := range []bool{false, true} {
+		req, scratch := offlineTestRequest(t, noNetwork)
+		background, err := adapter.buildArgsForSession(req, scratch, "")
+		if err != nil {
+			t.Fatalf("buildArgsForSession: %v", err)
+		}
+		resumed, err := adapter.buildArgsForSession(req, scratch, "session-1")
+		if err != nil {
+			t.Fatalf("buildArgsForSession(resume): %v", err)
+		}
+		foreground := buildClaudeForegroundArgs(req, scratch, "")
+		for name, args := range map[string][]string{"background": background, "resumed": resumed, "foreground": foreground} {
+			got, ok := flagValueOK(argsBeforePrompt(args), "--disallowedTools")
+			if noNetwork {
+				if !ok {
+					t.Fatalf("%s offline args = %v, want --disallowedTools", name, args)
+				}
+				for _, rule := range []string{"WebFetch", "WebSearch", "Bash(gh *)", "Bash(curl *)", "Bash(wget *)", "Bash(git fetch *)", "Bash(git pull *)", "Bash(git ls-remote *)"} {
+					if !slices.Contains(strings.Split(got, ","), rule) {
+						t.Fatalf("%s disallowed tools = %q, missing %q", name, got, rule)
+					}
+				}
+			} else if ok {
+				t.Fatalf("%s args = %v, want no --disallowedTools without the offline flag", name, args)
+			}
+			if err := adapter.validateArgs(args, scratch, req); err != nil {
+				t.Fatalf("%s validateArgs(noNetwork=%v): %v", name, noNetwork, err)
+			}
+		}
+		if noNetwork {
+			if err := adapter.validateArgs(removeFlagPair(background, "--disallowedTools"), scratch, req); !errors.Is(err, ErrUnsafeSubprocessConfig) {
+				t.Fatalf("validateArgs without deny rules = %v, want unsafe config", err)
+			}
+		}
+	}
+}
+
+func TestSubprocessCodexDisablesNetworkOnlyForOfflineReviewer(t *testing.T) {
+	adapter := NewCodexCLIAdapter(SubprocessOptions{AllowBestEffortNoTools: true})
+	for _, noNetwork := range []bool{false, true} {
+		req, scratch := offlineTestRequest(t, noNetwork)
+		started, err := adapter.buildArgsForSession(req, scratch, "")
+		if err != nil {
+			t.Fatalf("buildArgsForSession: %v", err)
+		}
+		resumed, err := adapter.buildArgsForSession(req, scratch, "session-1")
+		if err != nil {
+			t.Fatalf("buildArgsForSession(resume): %v", err)
+		}
+		for name, args := range map[string][]string{"started": started, "resumed": resumed} {
+			configs := flagValues(argsBeforePrompt(args), "-c")
+			for _, want := range []string{`web_search="disabled"`, "sandbox_workspace_write.network_access=false"} {
+				if slices.Contains(configs, want) != noNetwork {
+					t.Fatalf("%s -c values = %v, want %q present=%v", name, configs, want, noNetwork)
+				}
+			}
+			if err := adapter.validateArgs(args, scratch, req); err != nil {
+				t.Fatalf("%s validateArgs(noNetwork=%v): %v", name, noNetwork, err)
+			}
+		}
+		if noNetwork {
+			withoutNetwork := started
+			for _, value := range codexNoNetworkConfig {
+				withoutNetwork = removeFlagValuePair(withoutNetwork, "-c", value)
+			}
+			if err := adapter.validateArgs(withoutNetwork, scratch, req); !errors.Is(err, ErrUnsafeSubprocessConfig) || !strings.Contains(err.Error(), "offline reviewer") {
+				t.Fatalf("validateArgs without network config = %v, want offline reviewer unsafe config", err)
+			}
+		}
+	}
+}
+
+func TestSubprocessClaudeIgnoresAmbientInstructionFiles(t *testing.T) {
+	adapter := NewClaudeCLIAdapter(SubprocessOptions{})
+	for _, workspace := range []bool{false, true} {
+		req, scratch := offlineTestRequest(t, true)
+		if !workspace {
+			req = Request{Prompt: "prompt"}
+		}
+		background, err := adapter.buildArgsForSession(req, scratch, "")
+		if err != nil {
+			t.Fatalf("buildArgsForSession: %v", err)
+		}
+		resumed, err := adapter.buildArgsForSession(req, scratch, "session-1")
+		if err != nil {
+			t.Fatalf("buildArgsForSession(resume): %v", err)
+		}
+		foreground := buildClaudeForegroundArgs(req, scratch, "")
+		for name, args := range map[string][]string{"background": background, "resumed": resumed, "foreground": foreground} {
+			if !containsFlag(argsBeforePrompt(args), "--safe-mode") {
+				t.Fatalf("%s args = %v, want --safe-mode", name, args)
+			}
+			if err := adapter.validateArgs(args, scratch, req); err != nil {
+				t.Fatalf("%s validateArgs(workspace=%v): %v", name, workspace, err)
+			}
+			if err := adapter.validateArgs(removeFlag(args, "--safe-mode"), scratch, req); !errors.Is(err, ErrUnsafeSubprocessConfig) || !strings.Contains(err.Error(), "--safe-mode") {
+				t.Fatalf("%s validateArgs without --safe-mode = %v, want unsafe config", name, err)
+			}
+		}
+	}
+}
+
+func TestSubprocessCodexIgnoresProjectInstructionFiles(t *testing.T) {
+	adapter := NewCodexCLIAdapter(SubprocessOptions{AllowBestEffortNoTools: true})
+	for _, workspace := range []bool{false, true} {
+		req, scratch := offlineTestRequest(t, false)
+		if !workspace {
+			req = Request{Prompt: "prompt"}
+		}
+		started, err := adapter.buildArgsForSession(req, scratch, "")
+		if err != nil {
+			t.Fatalf("buildArgsForSession: %v", err)
+		}
+		resumed, err := adapter.buildArgsForSession(req, scratch, "session-1")
+		if err != nil {
+			t.Fatalf("buildArgsForSession(resume): %v", err)
+		}
+		for name, args := range map[string][]string{"started": started, "resumed": resumed} {
+			if !slices.Contains(flagValues(argsBeforePrompt(args), "-c"), codexNoProjectDocsConfig) {
+				t.Fatalf("%s args = %v, want -c %s", name, args, codexNoProjectDocsConfig)
+			}
+			if err := adapter.validateArgs(args, scratch, req); err != nil {
+				t.Fatalf("%s validateArgs(workspace=%v): %v", name, workspace, err)
+			}
+			if err := adapter.validateArgs(removeFlagValuePair(args, "-c", codexNoProjectDocsConfig), scratch, req); !errors.Is(err, ErrUnsafeSubprocessConfig) || !strings.Contains(err.Error(), codexNoProjectDocsConfig) {
+				t.Fatalf("%s validateArgs without project doc config = %v, want unsafe config", name, err)
+			}
+		}
+	}
+}
+
+func removeFlagValuePair(args []string, flag string, value string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == flag && i+1 < len(args) && args[i+1] == value {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }

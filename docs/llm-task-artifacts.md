@@ -61,6 +61,7 @@ Load-bearing metadata fields are:
 
 - `task_id`: stable task identity. Current values are `orchestrator-selection`,
   `reviewer-<encoded-agent-id>`, `reviewer-<encoded-agent-id>-coverage-repair`,
+  `reviewer-<encoded-agent-id>-coverage-repair:<n>` (encoded),
   `orchestrator-rollup`,
   `dossier-discussion-summary`, `thread-analysis-<thread-id>`, and
   `approval-override`.
@@ -116,8 +117,9 @@ differ.
 reuse the output only when the metadata schema and input fingerprint still match
 the current task.
 
-`failed_isolated` is for reviewer-local LLM failures while the caller context is
-still valid. This includes structured validation failures and provider failures
+`failed_isolated` is for reviewer-local LLM failures and review-time thread
+analysis failures while the caller context is still valid. This includes
+structured validation failures and provider failures
 after a task provider session has started. Provider start failures with no
 session are treated as blocking because they can indicate auth, quota, or other
 systemic adapter problems. The failed reviewer is treated as
@@ -126,13 +128,52 @@ diagnostic. Sibling reviewers continue to run. A review with any isolated
 reviewer failure must not approve; the final event is clamped to at least
 `comment`.
 
+Review-time thread analysis uses the same isolation boundary. An isolated thread
+failure leaves that thread untouched, emits a warning, and appears under
+**Unanalyzed Threads** in the posted rollup. Public diagnostics report total
+counts and at most five deterministic examples, with each ID and diagnostic
+sampled to 500 Unicode runes. The complete `thread_analysis_failures` collection
+remains in the dry-run JSON summary, and every failure remains in the local
+per-thread task artifacts. Successful sibling analyses still produce replies and
+resolutions, and reviewer execution continues. Proposed selection actions for a
+failed thread are suppressed. Any unanalyzed thread withholds an otherwise
+approving review, even when the reviewers inspected every changed file.
+
+Matching isolated thread failures are reused when resuming an interrupted run;
+resume does not spend another provider call on them. Use `--rerun` to retry in a
+fresh run. Existing `failed_blocking` thread tasks still retry on resume, and
+matching successful analyses remain cached. Public diagnostics do not echo
+rejected model values or provider error text; detailed errors remain in the local
+task artifacts. Cancellation, provider failures without execution evidence,
+stale or corrupt artifacts, and persistence or checkpoint errors remain
+blocking. Response-only `cr respond` retains its blocking thread-analysis
+behavior.
+
+The synthesis prompt includes bounded failure counts and examples plus a digest
+of the complete typed thread failure evidence when present. Its fingerprint
+therefore changes even when an omitted failure changes. The existing coverage
+artifact, relocation manifest, context contract, and pinned symlink metadata
+inspection dependencies remain intact. Prompts without thread failures remain
+unchanged, preserving reuse of existing successful synthesis tasks. This change
+requires no additional task-metadata schema bump: existing blocking tasks retain
+their retry semantics, and new isolated thread tasks use the existing status
+contract.
+
 `failed_blocking` means the task prevents dependent phases from safely running.
-Selection and rollup failures are blocking. `reviewrun` is the sole owner of
-live planner-error outcomes: blocking LLM failures leave fresh and resumed runs
-`incomplete`; transient failures leave resumed runs `incomplete` but fail fresh
-runs; terminal failures fail either kind; cancellation leaves the current
-outcome untouched. The normal resume gate can therefore rerun only the failed
-task and downstream work after an interruption or durable blocking failure.
+Selection failures and rollup provider failures are blocking. `reviewrun` is the
+sole owner of live planner-error outcomes: blocking LLM failures leave fresh and
+resumed runs `incomplete`; transient failures leave resumed runs `incomplete` but
+fail fresh runs; terminal failures fail either kind; cancellation leaves the
+current outcome untouched. The normal resume gate can therefore rerun only the
+failed task and downstream work after an interruption or durable blocking
+failure.
+
+Rollup output that stays invalid after the correction retry does not stop the
+run, because reviewer findings must reach the pull request. The rollup task keeps
+`failed_blocking` status with both attempts recorded, and the plan uses a fallback
+rollup: every finding, most severe first, with no deduplication and a note in the
+posted review body. The event comes from finding severities and
+`review_policy.major_event`.
 
 Provider start/wait failures may have empty `attempts` because no structured
 output existed. When a provider session ID is known, retry should seed the next
@@ -210,8 +251,10 @@ omitted with a provenance issue rather than normalized into another file's
 evidence. This collection is independent of reviewer assignments: context
 reads can be recorded without receiving assignment coverage. `read_view` is
 `file` for an ordinary read or `symlink` for an explicit `view="symlink"`
-request. Unavailable arguments or an invalid explicit view leave `read_view`
-absent rather than assuming a file-body read. Symlink-view ranges cover pinned
+request. Missing arguments and views outside this trace schema (including
+`image`, `patch`, `binary` and `binary-hex`) leave `read_view` absent. The
+helper's image transport size cannot describe the resized preview delivered
+to the reviewer, so image reads omit output byte counts. Symlink-view ranges cover pinned
 metadata only: they do not read a destination body or a head regular-file body for a base-only
 symlink transition. The trace does not duplicate pinned link payloads, digests,
 target resolution, or payload-omission evidence from the symlink artifact.
@@ -232,7 +275,7 @@ strings are omitted instead of shortened into misleading identities.
 `truncated` records collection limits, and `dropped_events` counts events
 discarded at the record/identity budget. End events for already retained calls
 can still complete those calls after the cap. `stream_complete` requires a
-clean `agent_end`, parse, and process exit; a complete stream can still contain
+clean `agent_settled`, parse, and process exit without cancellation. A complete stream can still contain
 incomplete calls. The trace has its own bound and survives RPC/stderr log caps.
 
 Lifecycle metadata preserves the terminal invocation's trace for success,
@@ -278,8 +321,8 @@ rendering uses bounded samples while retaining full local evidence.
 
 ## Reviewer Coverage Repair Tasks
 
-After a successful primary reviewer task, the pipeline may run one focused
-coverage-repair task for assigned readable files that remain unresolved: files
+After a successful primary reviewer task, the pipeline may run focused
+coverage-repair tasks for assigned readable files that remain unresolved: files
 explicitly skipped, omitted from both inspected and skipped lists, or certified
 relocations without a valid path-impact assessment. A valid assessment covers
 only its exact assigned certified moves, with matching manifest/assignment
@@ -287,19 +330,26 @@ digests and nonempty evidence read from the pinned head tree. Explicit skips
 override that assessment. Context paths are preserved separately and do not
 count as assignment coverage.
 Deleted and binary files are outside the repair set, as are files whose basename
-is in the `generatedLockfiles` set (`Cargo.lock`, `bun.lockb`, `go.sum`, and the
-rest of that map); a lockfile spelled outside it, such as `bun.lock`, is repaired
+is in the `generatedLockfiles` set (`Cargo.lock`, `bun.lock`, `packages.lock.json`,
+`go.sum`, and the rest of that map); a lockfile spelled outside it is repaired
 like any other readable file. Files outside the repair set remain covered by the
 normal exemption or fail-closed rules. The repair is also skipped when the
 primary session reports `reviewer_tool_evidence` whose `diff_status` is anything
 other than `succeeded`: that session's own evidence already makes coverage
 `incomplete_tool`, so the entry would stand regardless of what the repair
-inspected. A repair task uses the same pinned PR revision and reviewer agent as
-its primary task, but has its own workspace, durable task artifacts, and ledger
-session.
+inspected. The repair set is split into batches of at most eight files, run in
+order, one task per batch: a reviewer handed a large residual in a single pass
+reads a few files and skips the rest again. Each batch merges into the coverage
+before the next runs, and an isolated failure in one batch stops the rest. A
+repair task uses the same pinned PR revision and reviewer agent as its primary
+task, but has its own workspace, durable task artifacts, and ledger session.
 
-- `task_id`: `reviewer-<encoded-agent-id>-coverage-repair`, derived from the
-  primary reviewer task ID.
+- `task_id`: `reviewer-<encoded-agent-id>-coverage-repair` for the first batch
+  and the encoded `reviewer-<encoded-agent-id>-coverage-repair:<n>` for batch
+  `n` from 2 on. A run from before batching whose repair set had at most eight
+  files resumes its repair unchanged; a larger one changes the first batch's
+  file list and fingerprint, so it fails closed with rerun guidance like any
+  changed input.
 - `phase`: `reviewer-coverage-repair`.
 - `dependency_task_ids`: exactly the primary `reviewer-<encoded-agent-id>` task
   ID. The repair input fingerprint also includes its focused readable-file list
@@ -327,14 +377,14 @@ inspected files, so the skip stands. As with the primary session, absence does
 not trigger the tool-evidence check, so a repair reporting no evidence keeps its
 inspected files. The primary required-tool evidence remains authoritative for
 the final gate: a valid repair cannot erase a primary failed-tool status.
-Unresolved skips or omissions after the single repair continue to make coverage
-incomplete. Complete local coverage collections are written to run-owned
+Unresolved skips or omissions after the last repair batch that ran continue to
+make coverage incomplete. Complete local coverage collections are written to run-owned
 `coverage.json` before posting; public summaries expose bounded samples while
 retaining the full artifact.
-The reviewer task dependency list passed to rollup includes both the primary
-and repair task IDs, so their outputs, sessions, and coverage status are
-merged before approval is decided. Tool evidence is not merged across the two
-passes: coverage reads only the primary session's evidence, so a repair can
+The reviewer task dependency list passed to rollup includes the primary task ID
+and every repair batch task ID that ran, so their outputs, sessions, and
+coverage status are merged before approval is decided. Tool evidence is not
+merged across the primary and repair passes: coverage reads only the primary session's evidence, so a repair can
 neither improve nor worsen it.
 
 ## Resume Rules

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -195,7 +196,7 @@ func TestRunProgressWritesToStderr(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -491,7 +492,7 @@ func TestRunExecutesSelectedMatrixAndWritesArtifacts(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--results-dir", resultsDir,
 		"--cr-bin", crBin,
 		"--json",
@@ -591,6 +592,7 @@ func TestRunExecutesSelectedMatrixAndWritesArtifacts(t *testing.T) {
 		"--dry-run", "--json",
 		"--review-base-sha", "1111111",
 		"--review-head-sha", "2222222",
+		"--without-discussion",
 		"--selection-model", "claude-sonnet-4-6",
 		"--selection-effort", "high",
 		"--selection-prompt", got.SelectedCandidates[0].Stages.Selection.Prompt.Resolved,
@@ -603,7 +605,7 @@ func TestRunExecutesSelectedMatrixAndWritesArtifacts(t *testing.T) {
 	if strings.Join(invocations[1].args, "\x00") != strings.Join(wantSecondArgs, "\x00") {
 		t.Fatalf("second args = %#v, want %#v", invocations[1].args, wantSecondArgs)
 	}
-	if len(got.SelectedCases) != 2 || got.SelectedCases[1].ReviewBaseSHA != "1111111" || got.SelectedCases[1].ReviewHeadSHA != "2222222" {
+	if len(got.SelectedCases) != 2 || got.SelectedCases[0].WithoutDiscussion || !got.SelectedCases[1].WithoutDiscussion || got.SelectedCases[1].ReviewBaseSHA != "1111111" || got.SelectedCases[1].ReviewHeadSHA != "2222222" {
 		t.Fatalf("selected cases = %#v, want review SHAs on case_two", got.SelectedCases)
 	}
 	wantThirdArgs := []string{
@@ -628,6 +630,7 @@ func TestRunExecutesSelectedMatrixAndWritesArtifacts(t *testing.T) {
 		"--dry-run", "--json",
 		"--review-base-sha", "1111111",
 		"--review-head-sha", "2222222",
+		"--without-discussion",
 		"--selection-model", "kimi",
 		"--selection-effort", "low",
 		"--reviewer-model", "kimi",
@@ -685,7 +688,7 @@ func TestRunPassesReviewerModelTierThroughChildInvocationsAndSummaries(t *testin
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "second",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -737,7 +740,7 @@ func TestRunSummaryAndComparePreserveOptionalSynthesisStage(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -810,7 +813,7 @@ func TestRunExtractsUsageMetricsFromReviewArtifacts(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
@@ -903,7 +906,7 @@ func TestRunInvalidChildJSONWarnsAndContinues(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--results-dir", filepath.Join(t.TempDir(), "results"),
 		"--cr-bin", crBin,
@@ -960,7 +963,7 @@ func TestRunRejectsMissingCRBinBeforeArtifacts(t *testing.T) {
 	})
 
 	err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--results-dir", resultsDir,
 		"--cr-bin", filepath.Join(t.TempDir(), "missing-cr"),
 	})
@@ -998,7 +1001,7 @@ func TestRunRejectsInvalidSelectionAndSuite(t *testing.T) {
 				return reviewCommandResult{}
 			})
 
-			args := append([]string{"benchmark", "run", suitePath}, tt.args...)
+			args := append([]string{"--profile", "home", "benchmark", "run", suitePath}, tt.args...)
 			err := root.Execute(cmd, args)
 			if err == nil {
 				t.Fatal("Execute error = nil, want usage error")
@@ -1060,21 +1063,21 @@ func TestRunReusesExplicitResultsDirAndOverwritesOwnedArtifacts(t *testing.T) {
 	})
 
 	if err := root.Execute(cmd, []string{
-		"benchmark", "run", suitePath,
+		"--profile", "home", "benchmark", "run", suitePath,
 		"--candidate", "first",
 		"--case", "case_one",
 		"--results-dir", resultsDir,
 		"--cr-bin", crBin,
-		"--json",
+		"--json=false",
 	}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	var got benchmarkSuiteSummary
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("Unmarshal JSON: %v\n%s", err, out.String())
+	if !strings.Contains(out.String(), "Benchmark suite: suite1") {
+		t.Fatalf("text output = %q, want explicitly disabled JSON output", out.String())
 	}
-	assertFileContains(t, got.Artifacts.SummaryJSONL, `"run_id":"0001-c01-k01-first-case_one"`)
-	if strings.Contains(readFile(t, got.Artifacts.SummaryJSONL), "old summary") {
+	summaryJSONL := filepath.Join(resultsDir, "summary.jsonl")
+	assertFileContains(t, summaryJSONL, `"run_id":"0001-c01-k01-first-case_one"`)
+	if strings.Contains(readFile(t, summaryJSONL), "old summary") {
 		t.Fatalf("summary.jsonl still contains old content")
 	}
 	assertFileContains(t, unknownPath, "keep me")
@@ -1092,15 +1095,20 @@ func newTestCommand(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 
 func newTestCommandWithStderr(t *testing.T, quiet bool) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
+	cmd, out, errOut := cmdtest.New(&root.Options{
+		ConfigPath: savedTestConfig(t),
+		Quiet:      quiet,
+	}, Register)
+	return cmd, out, errOut
+}
+
+func savedTestConfig(t *testing.T) string {
+	t.Helper()
 	cfgPath := filepath.Join(t.TempDir(), "config.yml")
 	if err := config.Save(cfgPath, testConfig()); err != nil {
 		t.Fatalf("config Save: %v", err)
 	}
-	cmd, out, errOut := cmdtest.New(&root.Options{
-		ConfigPath: cfgPath,
-		Quiet:      quiet,
-	}, Register)
-	return cmd, out, errOut
+	return cfgPath
 }
 
 func writeBenchmarkSuite(t *testing.T, body string) string {
@@ -1234,14 +1242,15 @@ func reviewDryRunJSONWithArtifact(t *testing.T, runID, artifactPath string, seve
 	}
 	data, err := json.Marshal(view.ReviewDryRun{
 		Run: view.ReviewRun{
-			RunID:        runID,
-			PRURL:        "https://github.com/open-cli-collective/codereview-cli/pull/1",
-			PRKey:        "github.com_open-cli-collective_codereview-cli_1",
-			PostMode:     "dry_run",
-			Outcome:      "dry_run",
-			ArtifactPath: artifactPath,
-			BaseSHA:      "review-base",
-			HeadSHA:      "review-head",
+			RunID:             runID,
+			PRURL:             "https://github.com/open-cli-collective/codereview-cli/pull/1",
+			PRKey:             "github.com_open-cli-collective_codereview-cli_1",
+			PostMode:          "dry_run",
+			Outcome:           "dry_run",
+			ArtifactPath:      artifactPath,
+			WithoutDiscussion: true,
+			BaseSHA:           "review-base",
+			HeadSHA:           "review-head",
 		},
 		Findings: findings,
 		Artifacts: view.ReviewArtifacts{
@@ -1484,4 +1493,31 @@ func assertFileMode(t *testing.T, path string, want os.FileMode) {
 
 func intPtrForBenchmark(value int) *int {
 	return &value
+}
+
+func TestCandidateOnAnotherAccountIsRefusedBeforeAnythingRuns(t *testing.T) {
+	cfg := testConfig()
+	other := cfg.Profiles["home"]
+	other.Git.Credential.Name = "codereview/other"
+	cfg.Profiles["other"] = other
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatalf("config Save: %v", err)
+	}
+	withBenchmarkRunSeams(t, fixedBenchmarkTime(), func(context.Context, string, []string) reviewCommandResult {
+		t.Fatal("a review ran")
+		return reviewCommandResult{}
+	})
+	suite := strings.ReplaceAll(validBenchmarkSuite(t), "profile: home", "profile: other")
+	for _, command := range []string{"run", "select"} {
+		resultsDir := filepath.Join(t.TempDir(), "results")
+		cmd, _, _ := cmdtest.New(&root.Options{ConfigPath: path, Quiet: true}, Register)
+		err := root.Execute(cmd, []string{"--profile", "home", "benchmark", command, writeBenchmarkSuite(t, suite), "--results-dir", resultsDir})
+		if got := exitcode.FromError(err); got != exitcode.UsageError || !strings.Contains(err.Error(), `profile "other" uses credential "codereview/other"`) {
+			t.Errorf("benchmark %s = %v (exit %d), want a refused candidate", command, err, got)
+		}
+		if _, err := os.Stat(resultsDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("benchmark %s created results before refusing: %v", command, err)
+		}
+	}
 }

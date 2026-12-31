@@ -1,4 +1,4 @@
-// Package reviewcmd wires the `cr review` command surface.
+// Package reviewcmd wires the review and preflight commands.
 package reviewcmd
 
 import (
@@ -20,11 +20,13 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/modelprefs"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/review"
+	"github.com/open-cli-collective/codereview-cli/internal/reviewfeed"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
 	"github.com/open-cli-collective/codereview-cli/internal/version"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -57,37 +59,56 @@ comments ask for override approval.
 
 --retry-posts is recovery-only: it retries missing or failed required posts for
 an existing run and does not check existing approvals, approval overrides, or
-run LLM planning.`
+run LLM planning.
+
+--identity-shadow optionally runs a private report identity diagnostic after a
+successful review. With --dry-run, it makes no Git-provider writes; opt-in still
+sends the explicitly configured report values to the selected System One
+provider and writes private diagnostic artifacts beneath the completed run's
+artifact directory. Its standalone configuration is read only when the opt-in
+flag is set; the diagnostic never changes the review, posting outcome, or
+normal output.
+
+--judge-config optionally suggests matches to prior threads after a successful
+review, writing local suggestions and receipts. It sends selected report pairs
+to the configured provider and leaves verdicts, posts, and normal output
+unchanged.`
 
 // RuntimeFactory builds the concrete runtime used by review lifecycle commands.
 type RuntimeFactory func(context.Context, app.OpenRequest) (app.Runtime, error)
 
 type commandFlags struct {
-	dryRun            bool
-	noPost            bool
-	rerun             bool
-	retryPosts        bool
-	freshSession      bool
-	fast              bool
-	noFast            bool
-	agentsDirs        []string
-	failOn            string
-	sessionName       string
-	jsonOutput        bool
-	selectionModel    string
-	selectionEffort   string
-	selectionPrompt   string
-	reviewerModel     string
-	reviewerModelTier string
-	reviewerEffort    string
-	reviewBaseSHA     string
-	reviewHeadSHA     string
-	maxAgents         int
-	maxConcurrency    int
-	allowSelfReview   bool
-	allowSelfApprove  bool
-	noResolveThreads  bool
-	keepWorkbench     bool
+	preflight                bool
+	dryRun                   bool
+	noPost                   bool
+	rerun                    bool
+	retryPosts               bool
+	freshSession             bool
+	fast                     bool
+	noFast                   bool
+	agentsDirs               []string
+	failOn                   string
+	sessionName              string
+	jsonOutput               bool
+	selectionModel           string
+	selectionEffort          string
+	selectionPrompt          string
+	reviewerModel            string
+	reviewerModelTier        string
+	reviewerEffort           string
+	reviewBaseSHA            string
+	reviewHeadSHA            string
+	withoutDiscussion        bool
+	maxAgents                int
+	maxConcurrency           int
+	allowSelfReview          bool
+	allowSelfApprove         bool
+	noResolveThreads         bool
+	keepWorkbench            bool
+	identityShadow           bool
+	identityShadowConfigPath string
+	judgeConfigPath          string
+	noJudge                  bool
 }
 
 // Register attaches the review command to rootCmd.
@@ -126,16 +147,53 @@ func RegisterWithFactory(rootCmd *cobra.Command, opts *root.Options, factory Run
 	cmd.Flags().StringVar(&flags.reviewerEffort, "reviewer-effort", "", "Override reviewer effort for this review")
 	cmd.Flags().StringVar(&flags.reviewBaseSHA, "review-base-sha", "", "Review this base commit SHA instead of the PR's current base SHA; requires --dry-run and --review-head-sha")
 	cmd.Flags().StringVar(&flags.reviewHeadSHA, "review-head-sha", "", "Review this head commit SHA instead of the PR's current head SHA; requires --dry-run and --review-base-sha")
+	cmd.Flags().BoolVar(&flags.withoutDiscussion, "without-discussion", false, "Replay the pinned review as a first pass, without the PR's existing discussion or review sessions, and deny reviewers common network tools; requires --dry-run, --review-base-sha, and --review-head-sha")
 	cmd.Flags().IntVar(&flags.maxAgents, "max-agents", 0, "Maximum selected reviewer agents")
 	cmd.Flags().IntVar(&flags.maxConcurrency, "max-concurrency", 0, "Maximum concurrent reviewer agents")
 	cmd.Flags().BoolVar(&flags.allowSelfReview, "allow-self-review", false, "Allow reviewer credentials matching the PR author")
 	cmd.Flags().BoolVar(&flags.allowSelfApprove, "allow-self-approve", false, "Allow approval when posting identity is the PR author")
 	cmd.Flags().BoolVar(&flags.noResolveThreads, "no-resolve-threads", false, "Do not plan thread-resolution actions")
 	cmd.Flags().BoolVar(&flags.keepWorkbench, "keep-workbench", false, "Keep the run workbench checkout instead of deleting it after a successful review")
+	cmd.Flags().BoolVar(&flags.identityShadow, "identity-shadow", false, "Run a private report identity diagnostic after review completion (default false)")
+	cmd.Flags().StringVar(&flags.identityShadowConfigPath, "identity-shadow-config", "", "Standalone shadow YAML path; read only with --identity-shadow")
+	cmd.Flags().StringVar(&flags.judgeConfigPath, "judge-config", "", "Run advisory prior-thread matching after review with the specified judge YAML")
 	rootCmd.AddCommand(cmd)
 }
 
-func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) error {
+// RegisterPreflight attaches the author's private review command.
+func RegisterPreflight(rootCmd *cobra.Command, opts *root.Options) {
+	registerPreflightWithFactory(rootCmd, opts, app.Open)
+}
+
+func registerPreflightWithFactory(rootCmd *cobra.Command, opts *root.Options, factory RuntimeFactory) {
+	flags := commandFlags{preflight: true, dryRun: true, allowSelfReview: true}
+	cmd := &cobra.Command{
+		Use:   "preflight <PR>",
+		Short: "Check a pull request privately before formal review",
+		Long: "Run the configured reviewers on the current pull request, including drafts. " +
+			"Preflight makes no review posts, skips lifecycle hooks, and starts fresh reviewer conversations. " +
+			"A judge configured on the profile can suggest matches to earlier review threads. " +
+			"Use --judge-config to override it or --no-judge to skip it.",
+		Args: exitcode.ExactArgs(1, "preflight requires one PR URL"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runReview(cmd.Context(), cmd, opts, factory, flags, args[0])
+		},
+	}
+	root.AddJSONFlag(cmd, &flags.jsonOutput)
+	cmd.Flags().StringVar(&flags.judgeConfigPath, "judge-config", "", "Use this judge YAML instead of the profile's saved judge")
+	cmd.Flags().BoolVar(&flags.noJudge, "no-judge", false, "Run the preflight without the saved judge")
+	rootCmd.AddCommand(cmd)
+}
+
+func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) (err error) {
+	if cmd.Flags().Changed("judge-config") {
+		if cmd.Flags().Changed("no-judge") {
+			return exitcode.Usage(fmt.Errorf("--judge-config and --no-judge are mutually exclusive"))
+		}
+		if strings.TrimSpace(flags.judgeConfigPath) == "" || flags.identityShadow || flags.retryPosts {
+			return exitcode.Usage(fmt.Errorf("--judge-config requires a path and cannot be combined with --identity-shadow or --retry-posts"))
+		}
+	}
 	if cmd.Flags().Changed("fast") && cmd.Flags().Changed("no-fast") {
 		return exitcode.Usage(fmt.Errorf("--fast and --no-fast are mutually exclusive"))
 	}
@@ -204,6 +262,14 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 			return exitcode.Usage(fmt.Errorf("--review-base-sha and --review-head-sha require --dry-run or --no-post"))
 		}
 	}
+	if flags.withoutDiscussion {
+		if !flags.dryRun {
+			return exitcode.Usage(fmt.Errorf("--without-discussion requires --dry-run or --no-post"))
+		}
+		if !reviewBaseChanged {
+			return exitcode.Usage(fmt.Errorf("--without-discussion requires --review-base-sha and --review-head-sha"))
+		}
+	}
 	if flags.rerun && flags.retryPosts {
 		return exitcode.Usage(fmt.Errorf("--rerun and --retry-posts are mutually exclusive"))
 	}
@@ -213,6 +279,9 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 	}
 	if sessionName != "" && flags.retryPosts {
 		return exitcode.Usage(fmt.Errorf("--session cannot be used with --retry-posts"))
+	}
+	if flags.freshSession && flags.withoutDiscussion {
+		return exitcode.Usage(fmt.Errorf("--fresh-session cannot be used with --without-discussion, which never reuses or resets PR sessions"))
 	}
 	if flags.freshSession && flags.retryPosts {
 		return exitcode.Usage(fmt.Errorf("--fresh-session cannot be used with --retry-posts"))
@@ -241,7 +310,18 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 	}
 
 	logger := root.NewProgressLogger(opts)
-	configSpan := logger.Start("review", "load_config", "config")
+	command := commandName(cmd)
+	lockSpan := logger.Start(command, "hold_profile", "profile")
+	releaseProfile, err := datalifecycle.HoldProfile(ctx, opts.Profile, opts.Stderr)
+	if err != nil {
+		return lockSpan.End(err)
+	}
+	defer releaseProfile()
+	if err := root.RecheckProfile(opts); err != nil {
+		return lockSpan.End(err)
+	}
+	_ = lockSpan.End(nil)
+	configSpan := logger.Start(command, "load_config", "config")
 	path, err := cmdruntime.ConfigPath(opts)
 	if err != nil {
 		return exitcode.AuthConfig(configSpan.End(err))
@@ -251,21 +331,22 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return cmderr.Config(configSpan.End(err))
 	}
 	_ = configSpan.End(nil)
-	parseSpan := logger.Start("review", "parse_pr", "pr")
+	parseSpan := logger.Start(command, "parse_pr", "pr")
 	ref, urlProvider, err := prref.ParsePullURL(prArg)
 	if err != nil {
 		return exitcode.Usage(parseSpan.End(err))
 	}
 	_ = parseSpan.End(nil)
-	profileSpan := logger.Start("review", "resolve_profile", "profile")
-	profileName, profile, err := config.ResolveProfileForRepository(cfg, opts.Profile, root.ProfileFlagChanged(cmd), config.RepositoryTarget{
-		Host:      ref.Host,
-		Namespace: ref.Owner,
-		Repo:      ref.Repo,
-	})
+	feed := reviewfeed.Start(nil, reviewfeed.Terminal(opts.Stderr, flags.jsonOutput), command, fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number), prArg)
+	defer onInterrupt(feed.Interrupt)()
+	logger.Observe(feed.Observe)
+	defer func() { feed.Finish(exitcode.FromError(err), err) }()
+	profileSpan := logger.Start(command, "resolve_profile", "profile")
+	profileName, profile, err := config.ResolveProfile(cfg, opts.Profile)
 	if err != nil {
 		return cmderr.Config(profileSpan.End(err))
 	}
+	root.NoteMappedProfile(opts, cfg, profileName, config.RepositoryTarget{Host: ref.Host, Namespace: ref.Owner, Repo: ref.Repo})
 	if !prref.SameHost(ref.Host, profile.Git.Host) {
 		return exitcode.Usage(profileSpan.End(fmt.Errorf("PR host %q must match configured git host %q", ref.Host, profile.Git.Host)))
 	}
@@ -283,6 +364,9 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		}
 	}
 	_ = profileSpan.End(nil)
+	if flags.preflight && !flags.noJudge && !cmd.Flags().Changed("judge-config") {
+		flags.judgeConfigPath = profile.Preflight.JudgeConfigPath
+	}
 	reviewerFast := profile.Fast
 	if cmd.Flags().Changed("fast") {
 		reviewerFast = flags.fast
@@ -301,11 +385,15 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 			}
 			profile.LLM = cfg.LLMRuntimes[profile.LLMRuntime]
 			if changed {
-				if _, err := fmt.Fprintf(opts.Stderr, "Updated Codex review settings: small=gpt-6-luna/max, medium=gpt-6.1-sol/low, large=gpt-6.1-sol/medium; removed old effort ceilings. Customize with cr --profile %q config llm models set <tier> <model> or cr --profile %q config llm efforts set <tier> <effort>.\n", profileName, profileName); err != nil {
+				if _, err := fmt.Fprintf(opts.Stderr, "Updated Codex review settings: small=gpt-6-luna/max, medium=gpt-6.2-sol/low, large=gpt-6.2-sol/medium; removed old effort ceilings. Customize with cr --profile %q config llm models set <tier> <model> or cr --profile %q config llm efforts set <tier> <effort>.\n", profileName, profileName); err != nil {
 					return err
 				}
 			}
 		}
+	}
+	retention, err := appruntime.RetentionPolicyFromConfig(cfg.Data.Retention)
+	if err != nil {
+		return cmderr.Config(err)
 	}
 	keepWorkbench := cfg.Data.KeepWorkbench
 	if cmd.Flags().Changed("keep-workbench") {
@@ -318,7 +406,8 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		ProfileName:                       profileName,
 		Backend:                           opts.Backend,
 		BackendFlagChanged:                cmderr.BackendFlagChanged(cmd),
-		Command:                           commandName(cmd),
+		Command:                           command,
+		Preflight:                         flags.preflight,
 		Progress:                          logger,
 		Warnings:                          opts.Stderr,
 		MaxAgents:                         flags.maxAgents,
@@ -326,14 +415,22 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		PRRef:                             ref,
 		PRURL:                             prArg,
 		RequireOpinionatedReviewAuthority: !flags.dryRun,
-		Retention:                         appruntime.RetentionPolicyFromConfig(cfg.Data.Retention),
-		RetentionManualOnly:               cfg.Data.Retention.Enforcement == config.RetentionManualOnly,
+		IdentityShadow:                    flags.identityShadow,
+		IdentityShadowConfigPath:          flags.identityShadowConfigPath,
+		JudgeConfigPath:                   flags.judgeConfigPath,
+		CheckAgentSourceFreshness:         true,
+		Retention:                         retention,
+		RetentionManualOnly:               cfg.Data.Retention.EnforcementValue() == config.RetentionManualOnly,
 		KeepWorkbench:                     keepWorkbench,
 	}
-	runtimeSpan := logger.Start("review", "build_runtime", "runtime")
+	runtimeSpan := logger.Start(command, "build_runtime", "runtime")
 	runtime, err := factory(ctx, runtimeReq)
 	if err != nil {
-		return runtimeSpan.End(cmdruntime.MapRunError(err))
+		mapped := runtimeSpan.End(cmdruntime.MapRunError(err))
+		if !flags.dryRun {
+			renderLiveFailure(opts, flags, reviewrun.Result{}, mapped)
+		}
+		return mapped
 	}
 	_ = runtimeSpan.End(nil)
 	if runtime.Cleanup != nil {
@@ -347,6 +444,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		PRRef:                       ref,
 		PRURL:                       prArg,
 		ProfileName:                 profileName,
+		Preflight:                   flags.preflight,
 		SessionName:                 sessionName,
 		Profile:                     profile,
 		PostingIdentity:             runtime.PostingIdentity,
@@ -365,32 +463,39 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		ReviewerFast:                reviewerFast,
 		ReviewBaseSHA:               reviewBaseSHA,
 		ReviewHeadSHA:               reviewHeadSHA,
+		WithoutDiscussion:           flags.withoutDiscussion,
 		Rerun:                       flags.rerun,
 		FreshSession:                flags.freshSession,
 		ToolVersion:                 version.Version,
 	}
 	if !flags.dryRun {
-		return runLive(ctx, logger, opts, flags, runtime.Runner, pipelineReq, failOn)
+		return runLive(ctx, logger, feed, opts, flags, runtime.Runner, pipelineReq, failOn)
 	}
 
-	execSpan := logger.Start("review", "execute_dry_run", "pr")
+	execSpan := logger.Start(command, "execute_dry_run", "pr")
 	result, err := runtime.Runner.DryRun(ctx, pipelineReq)
 	if err != nil {
 		return execSpan.End(cmdruntime.MapRunError(err))
 	}
 	_ = execSpan.End(nil)
-	renderSpan := logger.Start("review", "render_result", "stdout")
+	renderSpan := logger.Start(command, "render_result", "stdout")
 	rendered, err := view.NewReviewDryRun(result)
 	if err != nil {
 		return renderSpan.End(err)
 	}
 	err = view.Render(opts.Stdout, flags.jsonOutput, rendered, func(w io.Writer) error {
+		if flags.preflight {
+			return view.RenderPreflightText(w, rendered)
+		}
 		return view.RenderReviewDryRunText(w, rendered)
 	})
 	if err != nil {
 		return renderSpan.End(err)
 	}
 	_ = renderSpan.End(nil)
+	if flags.preflight && result.Plan.Incomplete {
+		return exitcode.With(exitcode.Failure, errors.New("preflight incomplete. Inspect the report for coverage and errors"))
+	}
 	if result.FailOnTriggered && failOn != nil {
 		return exitcode.With(exitcode.Failure, fmt.Errorf("findings at or above --fail-on %s", failOn.String()))
 	}
@@ -456,15 +561,21 @@ func commandName(cmd *cobra.Command) string {
 	return name
 }
 
-func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
+func runLive(ctx context.Context, logger *progress.Logger, feed *reviewfeed.Feed, opts *root.Options, flags commandFlags, runner app.Runner, req pipeline.Request, failOn *review.Severity) error {
 	execSpan := logger.Start("review", "execute_live", "pr")
 	result, err := runner.Live(ctx, req, reviewrun.Flags{Rerun: flags.rerun, RetryPosts: flags.retryPosts})
 	if err != nil {
-		return execSpan.End(cmdruntime.MapRunError(err))
+		mapped := execSpan.End(cmdruntime.MapRunError(err))
+		renderLiveFailure(opts, flags, result, mapped)
+		return mapped
 	}
 	_ = execSpan.End(nil)
 	renderSpan := logger.Start("review", "render_result", "stdout")
 	rendered := newReviewLive(result)
+	feed.Outcome(rendered.Run.Outcome, rendered.Message)
+	if result.ExitCode != exitcode.Success && rendered.Message == "" {
+		rendered.Message = liveResultError(result).Error()
+	}
 	err = view.Render(opts.Stdout, flags.jsonOutput, rendered, func(w io.Writer) error {
 		return view.RenderReviewLiveText(w, rendered)
 	})
@@ -479,6 +590,23 @@ func runLive(ctx context.Context, logger *progress.Logger, opts *root.Options, f
 		return exitcode.With(exitcode.Failure, fmt.Errorf("findings at or above --fail-on %s", failOn.String()))
 	}
 	return nil
+}
+
+// liveFailureStatus matches the status a gate error already renders with.
+const liveFailureStatus = "error"
+
+// renderLiveFailure gives a failed run the same stdout record as a finished one.
+// Without it a consumer reading stdout, for `Status:` or for JSON, sees nothing at
+// all when the run fails before producing a result. The error also reaches stderr
+// and the exit code through the normal return path.
+func renderLiveFailure(opts *root.Options, flags commandFlags, result reviewrun.Result, err error) {
+	rendered := newReviewLive(result)
+	rendered.Status = liveFailureStatus
+	rendered.Message = err.Error()
+	rendered.Outbox.ExitCode = exitcode.FromError(err)
+	_ = view.Render(opts.Stdout, flags.jsonOutput, rendered, func(w io.Writer) error {
+		return view.RenderReviewLiveText(w, rendered)
+	})
 }
 
 func newReviewLive(result reviewrun.Result) view.ReviewLive {
@@ -536,6 +664,9 @@ func newReviewLive(result reviewrun.Result) view.ReviewLive {
 func liveResultError(result reviewrun.Result) error {
 	if strings.TrimSpace(result.Message) != "" {
 		return errors.New(result.Message)
+	}
+	if result.Outbox.Pending > 0 && result.Outbox.PendingError != "" {
+		return fmt.Errorf("live review incomplete: %d post(s) still pending: %s; run cr review again with the same --profile to reconcile and post them", result.Outbox.Pending, result.Outbox.PendingError)
 	}
 	if result.Outbox.Outcome != "" {
 		return fmt.Errorf("live review completed with outcome %s", result.Outbox.Outcome)

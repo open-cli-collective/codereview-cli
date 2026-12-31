@@ -44,7 +44,7 @@ func TestEffortCommandCannotUndoConcurrentMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	llm := latest.LLMRuntimes[runtimeName]
-	if llm.DefaultsVersion != 1 || llm.ModelMap["medium"] != "gpt-6.1-sol" || llm.EffortMap["small"] != "high" {
+	if llm.DefaultsVersion != 1 || llm.ModelMap["medium"] != "gpt-6.2-sol" || llm.EffortMap["small"] != "high" {
 		t.Fatalf("retry must preserve migration and customization: %#v", llm)
 	}
 }
