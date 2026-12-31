@@ -438,6 +438,9 @@ func TestGetDiffFallsBackToFilesWhenDiffTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDiff fallback: %v", err)
 	}
+	if !diff.Reconstructed {
+		t.Fatal("fallback diff is not marked reconstructed, so omitted patches would never be recovered")
+	}
 	// The fallback walks both pages and rebuilds standard git-format text for
 	// added, renamed, removed, and patch-less (binary) files.
 	wantBlocks := []string{

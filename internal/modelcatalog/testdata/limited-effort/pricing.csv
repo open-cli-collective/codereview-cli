@@ -1,0 +1,1 @@
+model_id,speed,context_band,input_usd_per_million,output_usd_per_million,cache_read_usd_per_million,cache_write_usd_per_million,cache_write_5m_usd_per_million,cache_write_1h_usd_per_million,source_url,verified_date

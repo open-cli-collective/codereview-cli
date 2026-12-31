@@ -64,7 +64,7 @@ func TestWorkstreamUsageUsesInjectedCatalogPricingBasis(t *testing.T) {
 	in := 1_000_000
 	out := 1_000_000
 	workstream := workstreamUsageFromTotalsForCatalog("reviewer", workstreamTotals{
-		model: "claude-sonnet-5",
+		model: "claude-sonnet-5-6",
 		usage: llm.Usage{TokensIn: &in, TokensOut: &out, Speed: "standard"},
 	}, catalog)
 	if workstream.CostUSD == nil {
@@ -436,16 +436,16 @@ func TestReviewPipelineAcceptanceHarnessPiRPCPermissionBoundedDryRunAllowsDossie
 	}
 	assertPromptContains(t, requests[3].Prompt, "finding-1", "harness:reviewer", "main.go")
 	for _, request := range requests {
-		if request.Model != "claude-sonnet-5-5" || request.Effort != "medium" {
-			t.Fatalf("request = model:%q effort:%q, want claude-sonnet-5-5/medium from agent config", request.Model, request.Effort)
+		if request.Model != "claude-sonnet-5-6" || request.Effort != "medium" {
+			t.Fatalf("request = model:%q effort:%q, want claude-sonnet-5-6/medium from agent config", request.Model, request.Effort)
 		}
 		if request.Fast {
 			t.Fatalf("request = %#v, want fast omitted by default", request)
 		}
 	}
 	for _, session := range result.Sessions {
-		if session.Model != "claude-sonnet-5-5" || session.Effort == nil || *session.Effort != "medium" {
-			t.Fatalf("session = model:%q effort:%v, want claude-sonnet-5-5/medium from agent config", session.Model, session.Effort)
+		if session.Model != "claude-sonnet-5-6" || session.Effort == nil || *session.Effort != "medium" {
+			t.Fatalf("session = model:%q effort:%v, want claude-sonnet-5-6/medium from agent config", session.Model, session.Effort)
 		}
 	}
 	reviewerSession, ok := sessionWithProviderID(result.Sessions, "reviewer-session")
@@ -697,8 +697,7 @@ func TestReviewPipelineAcceptanceHarnessResumesFailedDurableTask(t *testing.T) {
 	reviewer := fakeLLMResult("reviewer-session", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4)
 	reviewer.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusIncomplete}
 	firstAdapter.Queue(reviewer)
-	firstAdapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
-	firstAdapter.Queue(fakeLLMResult("rollup-retry-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
+	firstAdapter.Queue(llm.FakeResult{SessionID: "rollup-retry-session", WaitErr: errors.New("rollup provider failed")})
 	_, err := dryRunForTest(ctx, Options{
 		Provider:        provider,
 		Adapter:         firstAdapter,
@@ -711,8 +710,8 @@ func TestReviewPipelineAcceptanceHarnessResumesFailedDurableTask(t *testing.T) {
 		NewActionID:     actionSequence(),
 		MaxConcurrency:  1,
 	}, req)
-	if err == nil || !errors.Is(err, ErrStructuredOutputInvalidAfterRetry) {
-		t.Fatalf("first DryRun error = %v, want invalid rollup after retry", err)
+	if err == nil || !errors.Is(err, errLLMTaskFailedBlocking) {
+		t.Fatalf("first DryRun error = %v, want blocking rollup failure", err)
 	}
 	stored, err := store.GetRun(ctx, run.RunID)
 	if err != nil {
@@ -766,8 +765,8 @@ func TestReviewPipelineAcceptanceHarnessResumesFailedDurableTask(t *testing.T) {
 		t.Fatalf("second adapter resumes = %#v, want only failed rollup retry session", resumes)
 	}
 	resumeReq := resumes[0].Request
-	if resumeReq.Model != "claude-sonnet-5-5" || resumeReq.Effort != "medium" {
-		t.Fatalf("resume request = model:%q effort:%q, want claude-sonnet-5-5/medium", resumeReq.Model, resumeReq.Effort)
+	if resumeReq.Model != "claude-sonnet-5-6" || resumeReq.Effort != "medium" {
+		t.Fatalf("resume request = model:%q effort:%q, want claude-sonnet-5-6/medium", resumeReq.Model, resumeReq.Effort)
 	}
 	if resumeReq.Fast {
 		t.Fatalf("resume request = %#v, want normal-speed fallback after saved unsupported fast mode", resumeReq)
@@ -1113,23 +1112,23 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
-	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "bun.lock"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
-		t.Fatalf("write bun.lock: %v", err)
+	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "settings.toml"), []byte("lockfileVersion = 1\n"), 0o600); err != nil {
+		t.Fatalf("write settings.toml: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(provider.fixtureRepoDir, "Cargo.lock"), []byte("version = 3\n"), 0o600); err != nil {
 		t.Fatalf("write Cargo.lock: %v", err)
 	}
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "bun.lock", "Cargo.lock")
-	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add bun lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "add", "settings.toml", "Cargo.lock")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "add settings")
 	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
-	provider.diff.Raw = smallDiff("main.go") + addedDiff("bun.lock", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
+	provider.diff.Raw = smallDiff("main.go") + addedDiff("settings.toml", "lockfileVersion = 1") + addedDiff("Cargo.lock", "version = 3")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "bun.lock", "Cargo.lock"), 1, 1))
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", "main.go", "settings.toml", "Cargo.lock"), 1, 1))
 	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON(
 		"harness:reviewer",
 		[]string{"main.go"},
-		[]string{"bun.lock", "Cargo.lock"},
+		[]string{"settings.toml", "Cargo.lock"},
 		[]string{"primary constraint"},
 		[]findingJSONInput{{File: "main.go", Severity: "major", Line: 2, Body: "Keep this primary finding"}},
 	), 2, 2)
@@ -1137,10 +1136,10 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	adapter.Queue(primary)
 	repair := fakeLLMResult("coverage-repair-session", findingsWithCoverageJSON(
 		"harness:reviewer",
-		[]string{"bun.lock"},
+		[]string{"settings.toml"},
 		nil,
 		[]string{"inspected relevant workspace declarations"},
-		[]findingJSONInput{{File: "bun.lock", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
+		[]findingJSONInput{{File: "settings.toml", Severity: "minor", Line: 1, Body: "Keep this repair finding"}},
 	), 3, 3)
 	repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
 	adapter.Queue(repair)
@@ -1169,8 +1168,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	}
 	coverage := result.Plan.Summary.Run.ReviewerCoverage
 	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad ||
-		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"bun.lock", "main.go"}) || len(coverage[0].SkippedFiles) != 0 {
-		t.Fatalf("coverage = %#v, want complete explicit inspection of bun.lock and main.go", coverage)
+		!reflect.DeepEqual(coverage[0].InspectedFiles, []string{"main.go", "settings.toml"}) || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete explicit inspection of settings.toml and main.go", coverage)
 	}
 	requests := adapter.Requests()
 	if len(requests) != 4 {
@@ -1186,8 +1185,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 	if err := json.Unmarshal([]byte(requests[2].Prompt), &repairPrompt); err != nil {
 		t.Fatalf("decode coverage repair prompt: %v", err)
 	}
-	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"bun.lock"}) {
-		t.Fatalf("coverage repair files = %#v, want bun.lock only", got)
+	if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, []string{"settings.toml"}) {
+		t.Fatalf("coverage repair files = %#v, want settings.toml only", got)
 	}
 	if len(repairPrompt.Assignment.ExtraCitationRefs) != 0 {
 		t.Fatalf("coverage repair citation refs = %#v, want no out-of-scope extras", repairPrompt.Assignment.ExtraCitationRefs)
@@ -1214,8 +1213,8 @@ func TestDryRunRepairsReadableSkippedFileAndPreservesPrimaryFinding(t *testing.T
 		sessionByProviderID[session.ProviderSessionID] = session
 	}
 	wantSessionByFile := map[string]string{
-		"main.go":  sessionByProviderID["reviewer-session"].SessionRowID,
-		"bun.lock": sessionByProviderID["coverage-repair-session"].SessionRowID,
+		"main.go":       sessionByProviderID["reviewer-session"].SessionRowID,
+		"settings.toml": sessionByProviderID["coverage-repair-session"].SessionRowID,
 	}
 	for _, finding := range storedFindings {
 		if got, want := finding.SessionRowID, wantSessionByFile[finding.FilePath]; got != want {
@@ -1379,7 +1378,7 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
 	provider.diff.Raw = smallDiff("main.go") + smallDiff("other.go")
-	req.ReviewerModelOverride = "claude-opus-4-8"
+	req.ReviewerModelOverride = "claude-fable-5-2"
 	req.ReviewerFast = true
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
@@ -1418,12 +1417,215 @@ func TestDryRunCoverageRepairFailureKeepsPrimaryFastDelivery(t *testing.T) {
 	}
 	assertReviewerRuntimeArtifact(t, result.Artifacts.AgentSourcesJSON, "harness:reviewer", reviewerRuntimeResolution{
 		Mode:           "override",
-		ResolvedModel:  "claude-opus-4-8",
+		ResolvedModel:  "claude-fable-5-2",
 		ResolvedEffort: "medium",
 		Fast:           true,
 		FastIgnored:    false,
 		FastDelivered:  "fast",
 	})
+}
+
+func TestReviewerCoverageRepairBatchesSplitsIntoBoundedPasses(t *testing.T) {
+	files := make([]string, 17)
+	for i := range files {
+		files[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	batches := reviewerCoverageRepairBatches(files)
+	if len(batches) != 3 || len(batches[0]) != 8 || len(batches[1]) != 8 || len(batches[2]) != 1 {
+		t.Fatalf("batches = %#v, want 8, 8 and 1 files", batches)
+	}
+	if batches[2][0] != "f17.go" {
+		t.Fatalf("last batch = %#v, want the remaining file in order", batches[2])
+	}
+	if got := reviewerCoverageRepairBatches(nil); len(got) != 0 {
+		t.Fatalf("batches of no files = %#v, want none", got)
+	}
+}
+
+func TestReviewerCoverageRepairBatchIdentityKeepsFirstPassIdentity(t *testing.T) {
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 0), reviewerCoverageRepairIdentity("ns:agent"); got != want {
+		t.Fatalf("first batch identity = %q, want single-pass identity %q", got, want)
+	}
+	if got, want := reviewerCoverageRepairBatchIdentity("ns:agent", 1), "ns:agent-coverage-repair:2"; got != want {
+		t.Fatalf("second batch identity = %q, want %q", got, want)
+	}
+}
+
+func coverageRepairBatchHarness(t *testing.T, files []string) (*readOnlyProvider, Request) {
+	t.Helper()
+	provider, req := dryRunHarness(t)
+	provider.diff.Raw = smallDiff("main.go")
+	for _, file := range files {
+		provider.diff.Raw += smallDiff(file)
+	}
+	return provider, req
+}
+
+func TestDryRunCoverageRepairRunsOnePassPerBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	for i, batch := range [][]string{skipped[:8], skipped[8:]} {
+		repair := fakeLLMResult(fmt.Sprintf("coverage-repair-session-%d", i+1), findingsWithCoverageJSON("harness:reviewer", batch, nil, nil, nil), 3, 3)
+		repair.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+		adapter.Queue(repair)
+	}
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batches" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageCompleteBroad || len(coverage[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want complete coverage after two repair batches", coverage)
+	}
+	requests := adapter.Requests()
+	if len(requests) != 5 {
+		t.Fatalf("adapter requests = %d, want selection/primary/two repairs/rollup", len(requests))
+	}
+	for i, want := range [][]string{skipped[:8], skipped[8:]} {
+		var repairPrompt struct {
+			FileManifest   promptFileManifest `json:"file_manifest"`
+			CoverageRepair struct {
+				FileIndices []int `json:"file_indices"`
+			} `json:"coverage_repair"`
+		}
+		if err := json.Unmarshal([]byte(requests[2+i].Prompt), &repairPrompt); err != nil {
+			t.Fatalf("decode coverage repair prompt %d: %v", i+1, err)
+		}
+		if got := promptManifestPathsAtIndices(t, repairPrompt.FileManifest, repairPrompt.CoverageRepair.FileIndices); !reflect.DeepEqual(got, want) {
+			t.Fatalf("coverage repair batch %d files = %#v, want %#v", i+1, got, want)
+		}
+	}
+	for i := range 2 {
+		taskID := reviewerTaskID(reviewerCoverageRepairBatchIdentity("harness:reviewer", i))
+		meta, ok, err := llmlifecycle.ReadMetadata(lifecyclePaths(result.Artifacts), taskID)
+		if err != nil || !ok || meta.Status != llmTaskStatusSucceeded {
+			t.Fatalf("coverage repair batch %d metadata = %#v ok=%t err=%v", i+1, meta, ok, err)
+		}
+	}
+}
+
+func TestDryRunCoverageRepairBatchFailureStopsLaterBatches(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 10)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	adapter.Queue(llm.FakeResult{SessionID: "coverage-repair-session-1", WaitErr: errors.New("coverage repair provider failed")})
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-batch-failure" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.ReviewerFailures) != 1 || result.ReviewerFailures[0].TaskID != reviewerCoverageRepairTaskID("harness:reviewer") {
+		t.Fatalf("reviewer failures = %#v, want the first repair batch's isolated failure", result.ReviewerFailures)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageIncompleteFailed {
+		t.Fatalf("coverage = %#v, want incomplete_failed", coverage)
+	}
+	if requests := adapter.Requests(); len(requests) != 4 {
+		t.Fatalf("adapter requests = %d, want no second repair batch after the first failed", len(requests))
+	}
+}
+
+func TestDryRunCoverageRepairLaterBatchFailureKeepsEarlierBatches(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	skipped := make([]string, 17)
+	for i := range skipped {
+		skipped[i] = fmt.Sprintf("f%02d.go", i+1)
+	}
+	provider, req := coverageRepairBatchHarness(t, skipped)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSONForFiles("harness:reviewer", append([]string{"main.go"}, skipped...)...), 1, 1))
+	primary := fakeLLMResult("reviewer-session", findingsWithCoverageJSON("harness:reviewer", []string{"main.go"}, skipped, nil, nil), 2, 2)
+	primary.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(primary)
+	firstBatch := fakeLLMResult("coverage-repair-session-1", findingsWithCoverageJSON("harness:reviewer", skipped[:8], nil, nil, nil), 3, 3)
+	firstBatch.Response.ReviewerToolEvidence = &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}
+	adapter.Queue(firstBatch)
+	adapter.Queue(llm.FakeResult{SessionID: "coverage-repair-session-2", WaitErr: errors.New("coverage repair provider failed")})
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", nil), 4, 4))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-coverage-repair-later-batch-failure" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	wantTaskID := reviewerTaskID(reviewerCoverageRepairBatchIdentity("harness:reviewer", 1))
+	if len(result.ReviewerFailures) != 1 || result.ReviewerFailures[0].TaskID != wantTaskID {
+		t.Fatalf("reviewer failures = %#v, want the second batch's isolated failure %q", result.ReviewerFailures, wantTaskID)
+	}
+	coverage := result.Plan.Summary.Run.ReviewerCoverage
+	if len(coverage) != 1 || coverage[0].Status != reviewerCoverageIncompleteFailed {
+		t.Fatalf("coverage = %#v, want incomplete_failed", coverage)
+	}
+	wantInspected := append([]string(nil), skipped[:8]...)
+	wantInspected = append(wantInspected, "main.go")
+	if !reflect.DeepEqual(coverage[0].InspectedFiles, wantInspected) {
+		t.Fatalf("inspected = %#v, want main.go and the first batch kept after the second failed", coverage[0].InspectedFiles)
+	}
+	if requests := adapter.Requests(); len(requests) != 5 {
+		t.Fatalf("adapter requests = %d, want no third batch after the second failed", len(requests))
+	}
 }
 
 func TestDryRunCoverageRepairInspectsOneOfTwoReadableSkippedFiles(t *testing.T) {
@@ -1536,10 +1738,8 @@ func TestDryRunCoverageRepairWorkspaceFailurePreservesPrimaryReview(t *testing.T
 		ResolveRepoRoot: func(context.Context) (string, error) { return repoDir, nil },
 		GitCommand: func(gitCtx context.Context, dir string, args ...string) ([]byte, error) {
 			// Fail only the repair pass's clone, as a transient git or disk error would.
-			for _, arg := range args {
-				if strings.Contains(arg, workbench.ReviewerWorkspaceSegment(reviewerCoverageRepairIdentity("harness:reviewer"))) {
-					return nil, errors.New("disk full")
-				}
+			if isReviewerCloneForTest(args, reviewerCoverageRepairIdentity("harness:reviewer")) {
+				return nil, errors.New("disk full")
 			}
 			return gitCommand(gitCtx, dir, args...)
 		},
@@ -1767,10 +1967,8 @@ func TestRunReviewerRecordsPrimarySessionOnEveryCoverageRepairPath(t *testing.T)
 			if tc.failRepairClone {
 				gitCommand := opts.GitCommand
 				opts.GitCommand = func(gitCtx context.Context, dir string, args ...string) ([]byte, error) {
-					for _, arg := range args {
-						if strings.Contains(arg, workbench.ReviewerWorkspaceSegment(reviewerCoverageRepairIdentity("harness:reviewer"))) {
-							return nil, errors.New("disk full")
-						}
+					if isReviewerCloneForTest(args, reviewerCoverageRepairIdentity("harness:reviewer")) {
+						return nil, errors.New("disk full")
 					}
 					return gitCommand(gitCtx, dir, args...)
 				}
@@ -1872,16 +2070,16 @@ func TestReviewerToolEvidenceByAgentKeepsWorstStatusPerAgent(t *testing.T) {
 
 func TestReviewerCoverageRepairFilesPreservesGeneratedLockfileExemptions(t *testing.T) {
 	got := reviewerCoverageRepairFiles(
-		[]string{"removed.go", "image.png", "Cargo.lock", "bun.lock", "main.go"},
+		[]string{"removed.go", "image.png", "Cargo.lock", "settings.toml", "main.go"},
 		[]FilePatch{
 			{Path: "removed.go", Deleted: true},
 			{Path: "image.png", Binary: true},
 			{Path: "Cargo.lock"},
-			{Path: "bun.lock"},
+			{Path: "settings.toml"},
 			{Path: "main.go"},
 		},
 	)
-	want := []string{"bun.lock", "main.go"}
+	want := []string{"main.go", "settings.toml"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("repair files = %#v, want non-exempt readable assigned files %#v", got, want)
 	}
@@ -2053,7 +2251,7 @@ func TestDryRunWithPinnedReviewSHAsUsesCompareDiffAndPinnedFileRefs(t *testing.T
 		t.Fatalf("reviewer request = %#v, want reviewer workspace", requests[1])
 	}
 	workspace := requests[1].ReviewerWorkspace
-	if !strings.Contains(workspace.RepoDir, filepath.Join("workbench", "reviewers")) ||
+	if !strings.HasPrefix(workspace.RepoDir, result.Artifacts.WorkspacesRoot+string(filepath.Separator)) ||
 		!strings.HasPrefix(workspace.ScratchDir, result.Artifacts.WorkbenchScratch+string(filepath.Separator)) ||
 		workspace.DiffPath != result.Artifacts.DiffPatch ||
 		workspace.MaxToolOutputBytes != 32*1024 {
@@ -2177,8 +2375,8 @@ func TestSelectionOnlyRunsSingleSelectionPhaseWithoutReviewArtifacts(t *testing.
 		result.ReviewBaseSHA != provider.pr.Base.SHA || result.ReviewHeadSHA != provider.pr.Head.SHA {
 		t.Fatalf("result SHAs = current %s/%s review %s/%s, want provider PR SHAs", result.CurrentBaseSHA, result.CurrentHeadSHA, result.ReviewBaseSHA, result.ReviewHeadSHA)
 	}
-	if result.SelectionSession.ProviderSessionID != "selection-session" || result.SelectionSession.Model != "claude-sonnet-5-5" || result.SelectionSession.Effort != "medium" {
-		t.Fatalf("selection session = %#v, want selection-session claude-sonnet-5-5/medium", result.SelectionSession)
+	if result.SelectionSession.ProviderSessionID != "selection-session" || result.SelectionSession.Model != "claude-sonnet-5-6" || result.SelectionSession.Effort != "medium" {
+		t.Fatalf("selection session = %#v, want selection-session claude-sonnet-5-6/medium", result.SelectionSession)
 	}
 	assertDossierIndexArtifact(t, result.Artifacts.DossierDir, "final/change-map.md")
 	expectedLog, err := expectedArtifacts.AgentLog("orchestrator-selection")
@@ -2840,7 +3038,7 @@ func TestDryRunReviewerBaselineTierRaisesReviewerModelFloor(t *testing.T) {
 		t.Fatalf("DryRun: %v", err)
 	}
 
-	wantModels := []string{"claude-sonnet-5-5", "profile-large-model", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "profile-large-model", "claude-sonnet-5-6"}
 	for i, request := range adapter.Requests() {
 		if request.Model != wantModels[i] {
 			t.Fatalf("request[%d].Model = %q, want %q", i, request.Model, wantModels[i])
@@ -3047,19 +3245,19 @@ func TestDryRunSelectionOverridesApplyOnlyToSelection(t *testing.T) {
 			name:           "model and effort",
 			modelOverride:  "bench-model",
 			effortOverride: "high",
-			wantModels:     []string{"bench-model", "claude-sonnet-5-5", "claude-sonnet-5-5"},
+			wantModels:     []string{"bench-model", "claude-sonnet-5-6", "claude-sonnet-5-6"},
 			wantEfforts:    []string{"high", "low", "low"},
 		},
 		{
 			name:          "model only",
 			modelOverride: "bench-model",
-			wantModels:    []string{"bench-model", "claude-sonnet-5-5", "claude-sonnet-5-5"},
+			wantModels:    []string{"bench-model", "claude-sonnet-5-6", "claude-sonnet-5-6"},
 			wantEfforts:   []string{"medium", "low", "low"},
 		},
 		{
 			name:           "effort only",
 			effortOverride: "high",
-			wantModels:     []string{"claude-sonnet-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"},
+			wantModels:     []string{"claude-sonnet-5-6", "claude-sonnet-5-6", "claude-sonnet-5-6"},
 			wantEfforts:    []string{"high", "low", "low"},
 		},
 	}
@@ -3154,7 +3352,7 @@ func TestDryRunReviewerOverridesApplyOnlyToReviewers(t *testing.T) {
 		t.Fatalf("DryRun: %v", err)
 	}
 
-	wantModels := []string{"claude-sonnet-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "claude-sonnet-5-6", "claude-sonnet-5-6"}
 	wantEfforts := []string{"low", "high", "low"}
 	requests := adapter.Requests()
 	for i, request := range requests {
@@ -3176,7 +3374,7 @@ func TestDryRunReviewerOverridesApplyOnlyToReviewers(t *testing.T) {
 		FloorTier:      "medium",
 		BaselineTier:   "small",
 		EffectiveTier:  "medium",
-		ResolvedModel:  "claude-sonnet-5-5",
+		ResolvedModel:  "claude-sonnet-5-6",
 		ResolvedEffort: "high",
 		ModelMapSource: config.ModelMapSourceBuiltIn,
 	})
@@ -3248,7 +3446,8 @@ func TestDryRunReviewerFailureIsolation(t *testing.T) {
 	}
 	for _, agentID := range []string{"harness:alpha", "harness:beta", "harness:gamma"} {
 		encoded := workbench.ReviewerWorkspaceSegment(agentID)
-		if _, err := os.Stat(filepath.Join(result.Artifacts.WorkbenchDir, "reviewers", encoded)); !errors.Is(err, os.ErrNotExist) {
+		workspaceRoot, _ := result.Artifacts.ReviewerWorkspace(agentID, encoded)
+		if _, err := os.Stat(workspaceRoot); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("reviewer workspace %s stat err = %v, want cleaned", agentID, err)
 		}
 		if _, err := os.Stat(filepath.Join(result.Artifacts.WorkbenchScratch, encoded)); !errors.Is(err, os.ErrNotExist) {
@@ -3352,8 +3551,7 @@ func TestLiveResumeCompletedSelectionAndReviewersRerunsOnlyRollup(t *testing.T) 
 	firstAdapter := &llm.FakeAdapter{NameValue: "fake-llm", SupportsResumeValue: true}
 	firstAdapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
 	firstAdapter.Queue(fakeLLMResult("reviewer-session", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4))
-	firstAdapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
-	firstAdapter.Queue(fakeLLMResult("rollup-retry-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
+	firstAdapter.Queue(llm.FakeResult{SessionID: "rollup-retry-session", WaitErr: errors.New("rollup provider failed")})
 	findingID := func() (review.FindingID, error) { return review.FindingID("finding-1"), nil }
 
 	_, err := liveForTest(ctx, Options{
@@ -3368,8 +3566,8 @@ func TestLiveResumeCompletedSelectionAndReviewersRerunsOnlyRollup(t *testing.T) 
 		NewActionID:     actionSequence(),
 		MaxConcurrency:  1,
 	}, req, run)
-	if err == nil || !errors.Is(err, ErrStructuredOutputInvalidAfterRetry) {
-		t.Fatalf("first Live error = %v, want invalid rollup after retry", err)
+	if err == nil || !errors.Is(err, errLLMTaskFailedBlocking) {
+		t.Fatalf("first Live error = %v, want blocking rollup failure", err)
 	}
 	stored, err := store.GetRun(ctx, run.RunID)
 	if err != nil {
@@ -3423,6 +3621,140 @@ func TestLiveResumeCompletedSelectionAndReviewersRerunsOnlyRollup(t *testing.T) 
 	}
 	if len(result.PlannedActions) == 0 {
 		t.Fatal("planned actions len = 0, want resumed pipeline to synthesize actions")
+	}
+}
+
+// A rollup that omits schema_version and proposes request_changes for a major
+// finding under major_event: comment failed the whole run before this test
+// existed: the first attempt reported only the missing version, and the retry,
+// the last attempt, then hit the event conflict. Nothing was posted.
+func TestLiveMajorFindingUnderCommentPolicyPostsCommentForConflictingRollup(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+	req.MajorRequestChanges = false
+	run := allocateLiveRun(t, store, provider, req, "run-major-comment-policy")
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm", SupportsResumeValue: true}
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+	adapter.Queue(fakeLLMResult("reviewer-session", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4))
+	adapter.Queue(fakeLLMResult("rollup-session", `{"review_event":"request_changes","review_event_rationale":"major finding","dedupe_log":[],"ordered_findings":["finding-1"]}`, 30, 6))
+
+	result, err := liveForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		NamedSessions:   store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    func() (review.FindingID, error) { return review.FindingID("finding-1"), nil },
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req, run)
+	if err != nil {
+		t.Fatalf("Live: %v", err)
+	}
+	if calls := len(adapter.Requests()) + len(adapter.Resumes()); calls != 3 {
+		t.Fatalf("adapter calls = %d, want selection, reviewer and one rollup attempt", calls)
+	}
+	assertSubmittedReview(t, result, review.ReviewEventComment, "Fix this")
+	if strings.Contains(result.Plan.RollupMarkdown, rollupFallbackNoteMarker) {
+		t.Fatalf("valid rollup rendered the fallback note:\n%s", result.Plan.RollupMarkdown)
+	}
+}
+
+// Rollup output that stays invalid after the retry must not cost the run its
+// findings, and it must never turn a blocking or major finding into an approval.
+func TestLiveInvalidRollupAfterRetryStillPostsEveryFinding(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		severity       string
+		requestChanges bool
+		want           review.ReviewEvent
+	}{
+		{"major under comment policy", "major", false, review.ReviewEventComment},
+		{"major under request_changes policy", "major", true, review.ReviewEventRequestChanges},
+		{"blocking", "blocking", false, review.ReviewEventRequestChanges},
+		{"minor", "minor", false, review.ReviewEventApprove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openPipelineStore(t)
+			defer closeStore(t, store)
+			provider, req := dryRunHarness(t)
+			req.MajorRequestChanges = tc.requestChanges
+			run := allocateLiveRun(t, store, provider, req, "run-invalid-rollup")
+			adapter := &llm.FakeAdapter{NameValue: "fake-llm", SupportsResumeValue: true}
+			adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+			adapter.Queue(fakeLLMResult("reviewer-session", findingsJSON("harness:reviewer", "main.go", tc.severity, 2, "Fix this"), 20, 4))
+			adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
+			adapter.Queue(fakeLLMResult("rollup-retry-session", rollupJSON("comment", []string{"missing-finding"}), 30, 6))
+			var warnings bytes.Buffer
+
+			result, err := liveForTest(ctx, Options{
+				Provider:        provider,
+				Adapter:         adapter,
+				Store:           store,
+				NamedSessions:   store,
+				Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+				Now:             fixedNow,
+				NewSessionRowID: sequence("session"),
+				NewFindingID:    func() (review.FindingID, error) { return review.FindingID("finding-1"), nil },
+				NewActionID:     actionSequence(),
+				MaxConcurrency:  1,
+				Warnings:        &warnings,
+			}, req, run)
+			if err != nil {
+				t.Fatalf("Live: %v", err)
+			}
+			assertSubmittedReview(t, result, tc.want, "Fix this")
+			if !result.Rollup.Fallback || !strings.Contains(result.Plan.RollupMarkdown, rollupFallbackNoteMarker) {
+				t.Fatalf("rollup = %#v, body:\n%s\nwant the fallback rollup and its note", result.Rollup, result.Plan.RollupMarkdown)
+			}
+			if !strings.Contains(warnings.String(), "rollup output stayed invalid") {
+				t.Fatalf("warnings = %q, want the fallback warning", warnings.String())
+			}
+			meta, ok, err := llmlifecycle.ReadMetadata(lifecyclePaths(ArtifactPathsFromDir(run.ArtifactPath)), orchestratorRollupStage)
+			if err != nil || !ok || meta.Status != llmTaskStatusFailedBlocking || len(meta.Attempts) != 2 {
+				t.Fatalf("rollup metadata = %#v ok %v err %v, want the failed attempts kept for diagnosis", meta, ok, err)
+			}
+		})
+	}
+}
+
+func TestFallbackRollupKeepsEveryFindingMostSevereFirst(t *testing.T) {
+	got := fallbackRollup([]review.Finding{
+		{ID: "nit", Severity: review.SeverityNits},
+		{ID: "major-1", Severity: review.SeverityMajor},
+		{ID: "blocking", Severity: review.SeverityBlocking},
+		{ID: "minor", Severity: review.SeverityMinor},
+		{ID: "major-2", Severity: review.SeverityMajor},
+	})
+	want := []review.FindingID{"blocking", "major-1", "major-2", "minor", "nit"}
+	if !reflect.DeepEqual(got.OrderedFindings, want) || !got.Fallback || got.ReviewEvent != "" || len(got.DedupeLog) != 0 {
+		t.Fatalf("fallbackRollup = %#v, want ordered %v with no proposed event and no dedupe", got, want)
+	}
+}
+
+const rollupFallbackNoteMarker = "duplicate findings were not merged"
+
+func assertSubmittedReview(t *testing.T, result Result, wantEvent review.ReviewEvent, wantBody string) {
+	t.Helper()
+	var submit *reviewplan.SubmitReviewPayload
+	for _, action := range result.Plan.Actions {
+		if action.Kind == reviewplan.ActionKindSubmitReview {
+			submit = action.SubmitReview
+		}
+	}
+	if submit == nil {
+		t.Fatalf("plan actions = %#v, want a submit-review action", result.Plan.Actions)
+	}
+	if submit.Event != wantEvent {
+		t.Fatalf("submitted event = %q, want %q", submit.Event, wantEvent)
+	}
+	if !strings.Contains(submit.Body, wantBody) {
+		t.Fatalf("submitted body omits finding %q:\n%s", wantBody, submit.Body)
 	}
 }
 
@@ -3776,7 +4108,7 @@ func TestDryRunReviewerModelTierOverrideAppliesOnlyToReviewers(t *testing.T) {
 		t.Fatalf("DryRun: %v", err)
 	}
 
-	wantModels := []string{"claude-sonnet-5-5", "profile-large-model", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "profile-large-model", "claude-sonnet-5-6"}
 	wantEfforts := []string{"medium", "low", "medium"}
 	for i, request := range adapter.Requests() {
 		if request.Model != wantModels[i] || request.Effort != wantEfforts[i] {
@@ -3825,7 +4157,7 @@ func TestDryRunAgentModelIDBypassesModelMapForReviewer(t *testing.T) {
 	if len(requests) != 3 {
 		t.Fatalf("requests len = %d, want selection/reviewer/rollup", len(requests))
 	}
-	wantModels := []string{"claude-sonnet-5-5", "agent-provider-model", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "agent-provider-model", "claude-sonnet-5-6"}
 	for i, request := range requests {
 		if request.Model != wantModels[i] || request.Effort != "medium" {
 			t.Fatalf("request[%d] = model:%q effort:%q, want %s/medium", i, request.Model, request.Effort, wantModels[i])
@@ -3876,7 +4208,7 @@ func TestDryRunReviewerBaselineDoesNotAffectAgentModelID(t *testing.T) {
 		t.Fatalf("DryRun: %v", err)
 	}
 
-	wantModels := []string{"claude-sonnet-5-5", "agent-provider-model", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "agent-provider-model", "claude-sonnet-5-6"}
 	for i, request := range adapter.Requests() {
 		if request.Model != wantModels[i] {
 			t.Fatalf("request[%d].Model = %q, want %q", i, request.Model, wantModels[i])
@@ -3913,7 +4245,7 @@ func TestDryRunReviewerFloorsResolveIndependentlyPerAgent(t *testing.T) {
 		FloorTier:      "medium",
 		BaselineTier:   "small",
 		EffectiveTier:  "medium",
-		ResolvedModel:  "claude-sonnet-5-5",
+		ResolvedModel:  "claude-sonnet-5-6",
 		ResolvedEffort: "medium",
 		ModelMapSource: config.ModelMapSourceBuiltIn,
 	}) {
@@ -3924,7 +4256,7 @@ func TestDryRunReviewerFloorsResolveIndependentlyPerAgent(t *testing.T) {
 		FloorTier:      "large",
 		BaselineTier:   "small",
 		EffectiveTier:  "large",
-		ResolvedModel:  "claude-opus-5-5",
+		ResolvedModel:  "claude-opus-5-6",
 		ResolvedEffort: "medium",
 		ModelMapSource: config.ModelMapSourceBuiltIn,
 	}) {
@@ -3960,7 +4292,7 @@ func TestDryRunReviewerModelOverrideBypassesAgentModelID(t *testing.T) {
 		t.Fatalf("DryRun: %v", err)
 	}
 
-	wantModels := []string{"claude-sonnet-5-5", "override-model", "claude-sonnet-5-5"}
+	wantModels := []string{"claude-sonnet-5-6", "override-model", "claude-sonnet-5-6"}
 	for i, request := range adapter.Requests() {
 		if request.Model != wantModels[i] || request.Effort != "medium" {
 			t.Fatalf("request[%d] = model:%q effort:%q, want %s/medium", i, request.Model, request.Effort, wantModels[i])
@@ -4034,7 +4366,7 @@ func TestDryRunFastAppliesOnlyToReviewerAndRecordsArtifact(t *testing.T) {
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
 	provider, req := dryRunHarness(t)
-	req.ReviewerModelOverride = "claude-opus-4-8"
+	req.ReviewerModelOverride = "claude-fable-5-2"
 	req.ReviewerFast = true
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
 	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
@@ -4064,7 +4396,7 @@ func TestDryRunFastAppliesOnlyToReviewerAndRecordsArtifact(t *testing.T) {
 	}
 	assertReviewerRuntimeArtifact(t, result.Artifacts.AgentSourcesJSON, "harness:reviewer", reviewerRuntimeResolution{
 		Mode:           "override",
-		ResolvedModel:  "claude-opus-4-8",
+		ResolvedModel:  "claude-fable-5-2",
 		ResolvedEffort: "medium",
 		Fast:           true,
 		FastIgnored:    false,
@@ -4128,7 +4460,7 @@ func TestDryRunFastFallsBackForUnsupportedModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
-	wantWarning := "warning: fast mode is unsupported for anthropic/subscription/claude_cli model claude-sonnet-5-5; continuing at normal speed\n"
+	wantWarning := "warning: fast mode is unsupported for anthropic/subscription/claude_cli model claude-sonnet-5-6; continuing at normal speed\n"
 	if warnings.String() != wantWarning {
 		t.Fatalf("warnings = %q, want %q", warnings.String(), wantWarning)
 	}
@@ -4141,7 +4473,7 @@ func TestDryRunFastFallsBackForUnsupportedModel(t *testing.T) {
 		FloorTier:      "medium",
 		BaselineTier:   "small",
 		EffectiveTier:  "medium",
-		ResolvedModel:  "claude-sonnet-5-5",
+		ResolvedModel:  "claude-sonnet-5-6",
 		ResolvedEffort: "medium",
 		ModelMapSource: config.ModelMapSourceBuiltIn,
 		Fast:           true,
@@ -4665,7 +4997,7 @@ func TestFreshSessionSkipsStoredDefaultWithoutChangingItsKey(t *testing.T) {
 	if err := store.ReplaceReviewerCohort(ctx, ledger.ReviewerCohort{
 		Scope:   ledger.ReviewerCohortScope{PRKey: run.PRKey, Profile: req.ProfileName, PostingIdentity: runlifecycle.PostingKey(req.PostingIdentity)},
 		Adapter: "fake-llm", CreatedAt: fixedNow().Add(-time.Hour), Members: []ledger.ReviewerCohortMember{{
-			AgentID: "harness:reviewer", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"main.go"}, Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "old-reviewer-session",
+			AgentID: "harness:reviewer", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"main.go"}, Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "old-reviewer-session",
 		}},
 	}); err != nil {
 		t.Fatalf("ReplaceReviewerCohort: %v", err)
@@ -4725,7 +5057,7 @@ func TestFreshSessionSkipsStoredNamedSession(t *testing.T) {
 	state, err := prepareNamedSession(ctx, Options{
 		Adapter:       &llm.FakeAdapter{NameValue: "fake-llm", SupportsResumeValue: true},
 		NamedSessions: store,
-	}, req, true, "claude-sonnet-5-5", fixedNow())
+	}, req, true, "claude-sonnet-5-6", fixedNow())
 	if err != nil {
 		t.Fatalf("prepareNamedSession: %v", err)
 	}
@@ -4738,7 +5070,7 @@ func TestFreshSessionSkipsStoredNamedSession(t *testing.T) {
 	if _, err := prepareNamedSession(ctx, Options{
 		Adapter:       &llm.FakeAdapter{NameValue: "fake-llm", SupportsResumeValue: true},
 		NamedSessions: store,
-	}, req, true, "claude-sonnet-5-5", fixedNow()); err != nil {
+	}, req, true, "claude-sonnet-5-6", fixedNow()); err != nil {
 		t.Fatalf("prepareNamedSession missing fresh row: %v", err)
 	}
 }
@@ -5833,7 +6165,7 @@ func TestWorkstreamUsageEstimatesCostWhenAdapterReportsNone(t *testing.T) {
 
 	// Known model, adapter reported no cost → estimate is filled and marked.
 	draft := sessionDraft{
-		Model:    "claude-sonnet-5-5",
+		Model:    "claude-sonnet-5-6",
 		Response: llm.Response{Usage: llm.Usage{TokensIn: &in, TokensOut: &out, Speed: "standard"}},
 	}
 	w := workstreamUsage("policies:conventions", draft)
@@ -5882,7 +6214,7 @@ func TestWorkstreamUsageEstimatesCostWhenAdapterReportsNone(t *testing.T) {
 
 	// Adapter reported a real cost → passes through, not marked estimated.
 	realCost := 9.99
-	draft.Model = "claude-sonnet-5-5"
+	draft.Model = "claude-sonnet-5-6"
 	draft.Response.Usage.CostUSD = &realCost
 	w = workstreamUsage("z:w", draft)
 	if w.CostUSD == nil || *w.CostUSD != realCost || w.CostEstimated {
@@ -6230,6 +6562,24 @@ func TestBuildReviewerCoverageExemptsGeneratedLockfiles(t *testing.T) {
 	}
 }
 
+func TestIsGeneratedLockfileMatchesPackageManagerLockfiles(t *testing.T) {
+	for _, path := range []string{
+		"bun.lock",
+		"web/bun.lockb",
+		"src/App.Tests/packages.lock.json",
+		"Cargo.lock",
+	} {
+		if !isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{"settings.toml", "packages.json", "bun.lock.md"} {
+		if isGeneratedLockfile(path) {
+			t.Errorf("isGeneratedLockfile(%q) = true, want false", path)
+		}
+	}
+}
+
 func TestBuildReviewerCoverageExemptsDeletedFiles(t *testing.T) {
 	// A reviewer that skips a deleted file (no content at head to inspect) is
 	// complete, not incomplete_skipped, and a deleted file left unassigned is
@@ -6297,12 +6647,60 @@ func TestContentlessPatchPathsKeepReconstructedPatchlessFilesReviewable(t *testi
 }
 
 func TestBuildReviewerCoverageExemptsEmptyAddedFiles(t *testing.T) {
-	// A PR whose only change adds an empty file selects no reviewer; the file
-	// has no content at head, so it must not surface as incomplete_unassigned.
+	// A reviewer whose only assignment is an empty added file has no head body
+	// to read, so skipping it leaves the review complete.
 	patches := []FilePatch{{Path: "pkg/__init__.py", Added: true}}
-	got := buildReviewerCoverage(nil, nil, nil, patchPaths(patches), contentlessPatchPaths(patches))
-	if len(got) != 0 {
-		t.Fatalf("coverage = %#v, want no rows for an empty added file", got)
+	got := buildReviewerCoverage(
+		[]llm.SelectedAgent{{AgentID: "harness:reviewer"}},
+		[]llm.Findings{{AgentID: "harness:reviewer", SkippedFiles: []string{"pkg/__init__.py"}}},
+		nil,
+		reviewerAssignmentPaths(patches, nil),
+		contentlessPatchPaths(patches),
+	)
+	if len(got) != 1 || got[0].Status != reviewerCoverageCompleteBroad || len(got[0].SkippedFiles) != 0 {
+		t.Fatalf("coverage = %#v, want one complete reviewer row", got)
+	}
+}
+
+func TestBuildReviewerCoverageWithholdsApprovalWhenNoReviewerRanOnExemptChange(t *testing.T) {
+	// Exempt files carry no coverage obligation, but with no reviewer at all
+	// nothing reviewed the change, so the run is incomplete.
+	for name, patches := range map[string][]FilePatch{
+		"deleted":     {{OldPath: "route.ts", Path: "route.ts", Deleted: true}},
+		"empty added": {{Path: "pkg/__init__.py", Added: true}},
+		"lockfile":    {{Path: "go.sum"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := reviewerAssignmentPaths(patches, nil)
+			got := buildReviewerCoverage(nil, nil, nil, changed, contentlessPatchPaths(patches))
+			if len(got) != 1 || got[0].Status != reviewerCoverageIncompleteUnassigned {
+				t.Fatalf("coverage = %#v, want one incomplete_unassigned row", got)
+			}
+			if !reflect.DeepEqual(got[0].SkippedFiles, []string{patches[0].Path}) {
+				t.Fatalf("skipped files = %#v, want %q", got[0].SkippedFiles, patches[0].Path)
+			}
+			if got[0].Diagnostic != "no reviewer ran for this change" {
+				t.Fatalf("diagnostic = %q", got[0].Diagnostic)
+			}
+		})
+	}
+}
+
+func TestReviewerAssignmentPathsAssignsContentlessPathsWhenNothingElseIsReviewable(t *testing.T) {
+	patches := []FilePatch{
+		{OldPath: "b.go", Path: "b.go", Deleted: true},
+		{OldPath: "a.go", Path: "a.go", Deleted: true},
+		{Path: "pkg/__init__.py", Added: true},
+	}
+	if got := reviewerAssignmentPaths(patches, nil); !reflect.DeepEqual(got, []string{"a.go", "b.go", "pkg/__init__.py"}) {
+		t.Fatalf("assignment = %#v, want every contentless path", got)
+	}
+	if got := relocationReviewablePatchPaths(patches, nil); len(got) != 0 {
+		t.Fatalf("reviewable = %#v, want none: nothing has a head body", got)
+	}
+	mixed := append(patches, FilePatch{Path: "main.go"})
+	if got := reviewerAssignmentPaths(mixed, nil); !reflect.DeepEqual(got, []string{"main.go"}) {
+		t.Fatalf("assignment = %#v, want only main.go beside other content", got)
 	}
 }
 
@@ -6387,7 +6785,7 @@ func TestFilterSelectedReviewerAssignmentsDropsAllReviewersWhenNoFilesAreReviewa
 	}
 }
 
-func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
+func TestDryRunDeletionOnlyDiffRunsSelectedReviewer(t *testing.T) {
 	ctx := context.Background()
 	store := openPipelineStore(t)
 	defer closeStore(t, store)
@@ -6399,16 +6797,15 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	provider.diff.Raw = deletionDiff("main.go")
 
 	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
-	adapter.Queue(fakeLLMResult("selection-session", `{
+	adapter.Queue(fakeLLMResult("selection-session", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+	adapter.Queue(fakeLLMResult("reviewer-session", `{
 		"schema_version": 1,
-		"selected_agents": [{
-			"agent_id": "harness:reviewer",
-			"rationale": "review the whole change",
-			"files": []
-		}],
-		"thread_actions": [],
-		"reasoning": "the diff only deletes files"
-	}`, 10, 2))
+		"agent_id": "harness:reviewer",
+		"inspected_files": [],
+		"skipped_files": ["main.go"],
+		"constraints": [],
+		"findings": []
+	}`, 20, 4))
 	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
 
 	result, err := dryRunForTest(ctx, Options{
@@ -6426,23 +6823,69 @@ func TestDryRunDeletionOnlyDiffDoesNotRunSelectedReviewer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
-	if len(result.Selection.SelectedAgents) != 0 {
-		t.Fatalf("selected agents = %#v, want none for deletion-only diff", result.Selection.SelectedAgents)
+	if len(result.Selection.SelectedAgents) != 1 || !reflect.DeepEqual(result.Selection.SelectedAgents[0].Files, []string{"main.go"}) {
+		t.Fatalf("selected agents = %#v, want the reviewer assigned the deleted file", result.Selection.SelectedAgents)
 	}
-	if result.Selection.Reasoning != "the diff only deletes files" {
-		t.Fatalf("selection reasoning = %q, want preserved reasoning", result.Selection.Reasoning)
+	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 1 || result.ReviewerCoverage[0].Status != reviewerCoverageCompleteConstrained && result.ReviewerCoverage[0].Status != reviewerCoverageCompleteBroad {
+		t.Fatalf("reviewer state = failures %#v coverage %#v, want one complete reviewer", result.ReviewerFailures, result.ReviewerCoverage)
 	}
-	if len(result.ReviewerFailures) != 0 || len(result.ReviewerCoverage) != 0 {
-		t.Fatalf("reviewer state = failures %#v coverage %#v, want no reviewer work", result.ReviewerFailures, result.ReviewerCoverage)
+	if result.Plan.Outcome != reviewplan.OutcomeApproved {
+		t.Fatalf("outcome = %q, want approve after the reviewer ran", result.Plan.Outcome)
 	}
-	requests := adapter.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("adapter requests = %d, want selection/rollup only", len(requests))
-	}
-	for _, request := range requests {
+	reviewerRequests := 0
+	for _, request := range adapter.Requests() {
 		if strings.Contains(request.Prompt, `"schema":"findings"`) {
-			t.Fatalf("unexpected reviewer request for deletion-only diff:\n%s", request.Prompt)
+			reviewerRequests++
 		}
+	}
+	if reviewerRequests != 1 {
+		t.Fatalf("reviewer requests = %d, want 1 for a deletion-only diff", reviewerRequests)
+	}
+}
+
+func TestDryRunDeletionOnlyDiffWithNoReviewerWithholdsApproval(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "rm", "main.go")
+	gitCommandMustSucceed(t, provider.fixtureRepoDir, "commit", "-m", "delete main")
+	provider.pr.Head.SHA = gitCommandMustSucceed(t, provider.fixtureRepoDir, "rev-parse", "HEAD")
+	provider.diff.Raw = deletionDiff("main.go")
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", `{
+		"schema_version": 1,
+		"selected_agents": [],
+		"thread_actions": [],
+		"reasoning": "the diff only deletes files"
+	}`, 10, 2))
+	adapter.Queue(fakeLLMResult("rollup-session", rollupJSON("approve", nil), 10, 2))
+
+	result, err := dryRunForTest(ctx, Options{
+		Provider:        provider,
+		Adapter:         adapter,
+		Store:           store,
+		Layout:          statepaths.NewLayout(t.TempDir(), t.TempDir()),
+		Now:             fixedNow,
+		NewRunID:        func() string { return "run-deletion-only-unreviewed" },
+		NewSessionRowID: sequence("session"),
+		NewFindingID:    findingSequence("finding"),
+		NewActionID:     actionSequence(),
+		MaxConcurrency:  1,
+	}, req)
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(result.Selection.SelectedAgents) != 0 {
+		t.Fatalf("selected agents = %#v, want none", result.Selection.SelectedAgents)
+	}
+	if result.Plan.Outcome != reviewplan.OutcomeComment {
+		t.Fatalf("outcome = %q, want comment when no reviewer ran", result.Plan.Outcome)
+	}
+	if !strings.Contains(result.Plan.RollupMarkdown, "no reviewer ran for this change") {
+		t.Fatalf("rollup does not explain the withheld approval:\n%s", result.Plan.RollupMarkdown)
 	}
 }
 
@@ -6489,6 +6932,47 @@ func TestSelectionOnlyAcceptsRenameSourcePath(t *testing.T) {
 	// drops it and glob coverage backfills the head path.
 	if !reflect.DeepEqual(result.Selection.SelectedAgents[0].Files, []string{"other.go", "renamed.go"}) {
 		t.Fatalf("assigned files = %#v, want reviewable head paths", result.Selection.SelectedAgents[0].Files)
+	}
+}
+
+func TestSelectionOnlyAcceptsDeletedPathsWithSpaces(t *testing.T) {
+	ctx := context.Background()
+	provider, req := dryRunHarness(t)
+	removeRepoAgentFixture(provider)
+
+	deleted := []string{"data/2024-06-08 - a.json", "data/2024-06-08 - b.json"}
+	repoDir := provider.fixtureRepoDir
+	gitCommandMustSucceed(t, repoDir, "checkout", "main")
+	for _, path := range deleted {
+		writeFile(t, filepath.Join(repoDir, path), "{}\n")
+	}
+	gitCommandMustSucceed(t, repoDir, "add", "data")
+	gitCommandMustSucceed(t, repoDir, "commit", "-m", "add dated files")
+	provider.pr.Base.SHA = gitCommandMustSucceed(t, repoDir, "rev-parse", "HEAD")
+	gitCommandMustSucceed(t, repoDir, "checkout", "-B", "feature")
+	gitCommandMustSucceed(t, repoDir, append([]string{"rm", "--"}, deleted...)...)
+	gitCommandMustSucceed(t, repoDir, "commit", "-m", "delete dated files")
+	provider.pr.Head.SHA = gitCommandMustSucceed(t, repoDir, "rev-parse", "HEAD")
+	provider.diff.Raw = gitCommandOutput(t, repoDir, "diff", provider.pr.Base.SHA, provider.pr.Head.SHA)
+
+	adapter := &llm.FakeAdapter{NameValue: "fake-llm"}
+	adapter.Queue(fakeLLMResult("selection-session", `{
+		"schema_version": 1,
+		"selected_agents": [],
+		"thread_actions": [],
+		"reasoning": "the diff only deletes files"
+	}`, 10, 2))
+
+	result, err := selectionOnlyForTest(ctx, Options{
+		Provider: provider,
+		Adapter:  adapter,
+		Now:      fixedNow,
+	}, selectionRequestFromReview(req, t.TempDir()))
+	if err != nil {
+		t.Fatalf("SelectionOnly: %v", err)
+	}
+	if !reflect.DeepEqual(result.ChangedFiles, deleted) {
+		t.Fatalf("changed files = %#v, want %#v", result.ChangedFiles, deleted)
 	}
 }
 
@@ -6650,7 +7134,7 @@ func TestRebaseReviewerCohortWithReviewablePathsExcludesDeletedFiles(t *testing.
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
 		AgentID: "shared:general", AssignmentMode: ledger.ReviewerAssignmentBroad,
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: "claude-sonnet-5-6", Effort: "medium",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{{ID: "shared:general", ModelTier: "medium", Effort: "medium"}}}
 	changed := reviewablePatchPaths([]FilePatch{
@@ -7159,8 +7643,8 @@ func TestRebaseReviewerCohortKeepsOrderAndDropsEmptyScopeCalls(t *testing.T) {
 		{ID: "repo:docs", ModelTier: "medium", Effort: "medium", FileGlobs: []string{"docs/**"}},
 	}}
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{
-		{AgentID: "repo:docs", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"docs/old.md"}, AllowedFiles: []string{"docs/old.md"}, Model: "claude-sonnet-5-5", Effort: "medium"},
-		{AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"old.go"}, AllowedFiles: []string{"old.go"}, Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "go-session"},
+		{AgentID: "repo:docs", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"docs/old.md"}, AllowedFiles: []string{"docs/old.md"}, Model: "claude-sonnet-5-6", Effort: "medium"},
+		{AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped, Files: []string{"old.go"}, AllowedFiles: []string{"old.go"}, Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "go-session"},
 	}}
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 
@@ -7189,7 +7673,7 @@ func TestRebaseReviewerCohortRemovesPersistedExcludedFiles(t *testing.T) {
 		AssignmentMode:    ledger.ReviewerAssignmentScoped,
 		Files:             []string{"components/Button.tsx", "components/Button.test.tsx"},
 		AllowedFiles:      []string{"components/Button.tsx", "components/Button.test.tsx"},
-		Model:             "claude-sonnet-5-5",
+		Model:             "claude-sonnet-5-6",
 		Effort:            "medium",
 		ProviderSessionID: "accessibility-session",
 	}}}
@@ -7221,7 +7705,7 @@ func TestRebaseReviewerCohortMaterializesBroadScopeWithExclusions(t *testing.T) 
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
 		AgentID:        "frontend:accessibility",
 		AssignmentMode: ledger.ReviewerAssignmentBroad,
-		Model:          "claude-sonnet-5-5",
+		Model:          "claude-sonnet-5-6",
 		Effort:         "medium",
 	}}}
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
@@ -7258,13 +7742,13 @@ func TestRebaseReviewerCohortRoutesBroadExclusionsToScopedReviewer(t *testing.T)
 		{
 			AgentID:        "frontend:accessibility",
 			AssignmentMode: ledger.ReviewerAssignmentBroad,
-			Model:          "claude-sonnet-5-5",
+			Model:          "claude-sonnet-5-6",
 			Effort:         "medium",
 		},
 		{
 			AgentID:        "frontend:tests",
 			AssignmentMode: ledger.ReviewerAssignmentScoped,
-			Model:          "claude-sonnet-5-5",
+			Model:          "claude-sonnet-5-6",
 			Effort:         "medium",
 		},
 	}}
@@ -7297,7 +7781,7 @@ func TestRebaseReviewerCohortRoutesBroadExclusionsToScopedReviewer(t *testing.T)
 func TestRebaseReviewerCohortAssignsNewFilesToPersistedBroadMember(t *testing.T) {
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
-		AgentID: "shared:general", AssignmentMode: ledger.ReviewerAssignmentBroad, Files: []string{"old.go"}, Model: "claude-sonnet-5-5", Effort: "medium",
+		AgentID: "shared:general", AssignmentMode: ledger.ReviewerAssignmentBroad, Files: []string{"old.go"}, Model: "claude-sonnet-5-6", Effort: "medium",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{{ID: "shared:general", ModelTier: "medium", Effort: "medium"}}}
 
@@ -7316,7 +7800,7 @@ func TestRebaseReviewerCohortLeavesInherentlyUnmatchedFilesUnassigned(t *testing
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
 		AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-		Model: "claude-sonnet-5-5", Effort: "medium", ProviderSessionID: "go-session",
+		Model: "claude-sonnet-5-6", Effort: "medium", ProviderSessionID: "go-session",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{{
 		ID: "repo:go", ModelTier: "medium", Effort: "medium", FileGlobs: []string{"**/*.go"},
@@ -7349,21 +7833,21 @@ func TestRebaseReviewerCohortLeavesInherentlyUnmatchedFilesUnassigned(t *testing
 	}
 }
 
-func TestRebaseReviewerCohortRejectsFileCoveredByBroadCatalogAgent(t *testing.T) {
+func TestReuseReviewerCohortRejectsFileCoveredByBroadCatalogAgent(t *testing.T) {
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
 		AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: "claude-sonnet-5-6", Effort: "medium",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{
 		{ID: "repo:go", ModelTier: "medium", Effort: "medium", FileGlobs: []string{"**/*.go"}},
 		{ID: "shared:general", ModelTier: "medium", Effort: "medium"},
 	}}
 
-	_, _, err := rebaseReviewerCohort(req, catalog, cohort, []string{"main.go", ".github/workflows/ci.yml"}, 0, "fake-llm")
+	_, _, _, err := reuseReviewerCohort(req, catalog, cohort, []string{"main.go", ".github/workflows/ci.yml"}, 0, "fake-llm", fixedNow())
 	if err == nil || !strings.Contains(err.Error(), ".github/workflows/ci.yml") || !strings.Contains(err.Error(), "--fresh-session") {
-		t.Fatalf("rebaseReviewerCohort error = %v, want broad catalog coverage to retain fresh-session guidance", err)
+		t.Fatalf("reuseReviewerCohort error = %v, want broad catalog coverage to retain fresh-session guidance", err)
 	}
 }
 
@@ -7372,7 +7856,7 @@ func TestRebaseReviewerCohortOnlyInherentlyUnmatchedFileRemainsUnassigned(t *tes
 	cohort := ledger.ReviewerCohort{Adapter: "fake-llm", Members: []ledger.ReviewerCohortMember{{
 		AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped,
 		Files: []string{"main.go"}, AllowedFiles: []string{"main.go"},
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: "claude-sonnet-5-6", Effort: "medium",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{{
 		ID: "repo:go", ModelTier: "medium", Effort: "medium", FileGlobs: []string{"**/*.go"},
@@ -7490,10 +7974,10 @@ func TestRestoreOrchestratorSessionFromInterruptedRunUsesLatestChainSession(t *t
 	}
 }
 
-func TestRebaseReviewerCohortRejectsIncompatibleOrUncoveredState(t *testing.T) {
+func TestReuseReviewerCohortRejectsIncompatibleOrUncoveredState(t *testing.T) {
 	req := Request{Profile: testProfile(""), ProfileName: "default"}
 	cohort := ledger.ReviewerCohort{Adapter: "old-adapter", Members: []ledger.ReviewerCohortMember{{
-		AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped, Model: "claude-sonnet-5-5", Effort: "medium",
+		AgentID: "repo:go", AssignmentMode: ledger.ReviewerAssignmentScoped, Model: "claude-sonnet-5-6", Effort: "medium",
 	}}}
 	catalog := agents.Catalog{Agents: []agents.Agent{{ID: "repo:go", ModelTier: "medium", Effort: "medium", FileGlobs: []string{"**/*.go"}}}}
 
@@ -7517,14 +8001,14 @@ func TestRebaseReviewerCohortRejectsIncompatibleOrUncoveredState(t *testing.T) {
 				})
 			}
 			if tc.name == "max agents" {
-				candidate.Members = append(candidate.Members, ledger.ReviewerCohortMember{AgentID: "repo:other", AssignmentMode: ledger.ReviewerAssignmentBroad, Model: "claude-sonnet-5-5", Effort: "medium"})
+				candidate.Members = append(candidate.Members, ledger.ReviewerCohortMember{AgentID: "repo:other", AssignmentMode: ledger.ReviewerAssignmentBroad, Model: "claude-sonnet-5-6", Effort: "medium"})
 				candidateCatalog.Agents = append(candidateCatalog.Agents, agents.Agent{ID: "repo:other", ModelTier: "medium", Effort: "medium"})
 				tc.maxAgents = 1
 				tc.wantDetail = "--max-agents"
 			}
-			_, _, err := rebaseReviewerCohort(req, candidateCatalog, candidate, tc.files, tc.maxAgents, tc.adapter)
+			_, _, _, err := reuseReviewerCohort(req, candidateCatalog, candidate, tc.files, tc.maxAgents, tc.adapter, fixedNow())
 			if err == nil || !strings.Contains(err.Error(), tc.wantDetail) || !strings.Contains(err.Error(), "--fresh-session") {
-				t.Fatalf("rebaseReviewerCohort error = %v, want %q and fresh-session guidance", err, tc.wantDetail)
+				t.Fatalf("reuseReviewerCohort error = %v, want %q and fresh-session guidance", err, tc.wantDetail)
 			}
 		})
 	}
@@ -8325,7 +8809,7 @@ func namedSessionForRequest(req Request, providerSessionID string) ledger.NamedS
 		Profile:           req.ProfileName,
 		Provider:          string(req.Profile.LLM.Provider),
 		Adapter:           "fake-llm",
-		Model:             "claude-sonnet-5-5",
+		Model:             "claude-sonnet-5-6",
 		Host:              req.PRRef.Host,
 		ProviderSessionID: providerSessionID,
 		DurableSession:    true,

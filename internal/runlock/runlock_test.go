@@ -262,3 +262,42 @@ func TestSharedHoldersCoexistAndBlockExclusive(t *testing.T) {
 		t.Fatalf("AcquireShared while exclusive held: err = %v, want ErrHeld", err)
 	}
 }
+
+// Current is true only while path names the very file the lock holds: not
+// after the file is unlinked or replaced, and not after release.
+func TestLockCurrentTracksTheFileAtPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses to delete a lock file held open")
+	}
+	path := filepath.Join(t.TempDir(), "run.lock")
+	lock, err := AcquireShared(path)
+	if err != nil {
+		t.Fatalf("AcquireShared: %v", err)
+	}
+	defer func() { _ = lock.Release() }()
+	if !lock.Current(path) {
+		t.Fatal("Current = false for the file just locked")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if lock.Current(path) {
+		t.Fatal("Current = true after the file was unlinked")
+	}
+	replacement, err := AcquireShared(path)
+	if err != nil {
+		t.Fatalf("AcquireShared replacement: %v", err)
+	}
+	if lock.Current(path) {
+		t.Fatal("Current = true after another file took the path")
+	}
+	if !replacement.Current(path) {
+		t.Fatal("replacement Current = false")
+	}
+	if err := replacement.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if replacement.Current(path) {
+		t.Fatal("Current = true after release")
+	}
+}

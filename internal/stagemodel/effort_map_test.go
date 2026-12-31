@@ -9,7 +9,7 @@ import (
 func TestIndependentModelAndEffortMaps(t *testing.T) {
 	profile := config.Profile{LLM: config.LLMConfig{
 		Provider: config.LLMProviderOpenAI, Auth: config.LLMAuthSubscription, Adapter: config.LLMAdapterCodexCLI,
-		ModelMap:  config.ModelMap{"small": "gpt-6-luna", "medium": "gpt-6.1-sol", "large": "gpt-6.1-sol"},
+		ModelMap:  config.ModelMap{"small": "gpt-6-luna", "medium": "gpt-6.2-sol", "large": "gpt-6.2-sol"},
 		EffortMap: config.EffortMap{"small": "max", "medium": "low", "large": "medium"},
 		MaxEffort: config.EffortMap{"large": "medium"},
 	}}
@@ -20,15 +20,15 @@ func TestIndependentModelAndEffortMaps(t *testing.T) {
 		modelOverride, effortOverride, wantModel, wantEffort string
 	}{
 		{"small reviewer", StageReviewer, config.ModelTierSmall, "", "", "", "gpt-6-luna", "max"},
-		{"medium reviewer", StageReviewer, config.ModelTierMedium, "", "", "", "gpt-6.1-sol", "low"},
-		{"large reviewer", StageReviewer, config.ModelTierLarge, "", "", "", "gpt-6.1-sol", "medium"},
-		{"selection", StageSelection, config.ModelTierMedium, "", "", "", "gpt-6.1-sol", "low"},
-		{"synthesis", StageSynthesis, config.ModelTierMedium, "", "", "", "gpt-6.1-sol", "low"},
-		{"thread analysis", StageThreadAnalysis, config.ModelTierMedium, "", "", "", "gpt-6.1-sol", "low"},
+		{"medium reviewer", StageReviewer, config.ModelTierMedium, "", "", "", "gpt-6.2-sol", "low"},
+		{"large reviewer", StageReviewer, config.ModelTierLarge, "", "", "", "gpt-6.2-sol", "medium"},
+		{"selection", StageSelection, config.ModelTierMedium, "", "", "", "gpt-6.2-sol", "low"},
+		{"synthesis", StageSynthesis, config.ModelTierMedium, "", "", "", "gpt-6.2-sol", "low"},
+		{"thread analysis", StageThreadAnalysis, config.ModelTierMedium, "", "", "", "gpt-6.2-sol", "low"},
 		{"approval classifier", StageApprovalOverride, config.ModelTierSmall, "", "", "", "gpt-6-luna", "max"},
-		{"post-floor effort", StageReviewer, config.ModelTierSmall, config.ModelTierLarge, "", "", "gpt-6.1-sol", "medium"},
+		{"post-floor effort", StageReviewer, config.ModelTierSmall, config.ModelTierLarge, "", "", "gpt-6.2-sol", "medium"},
 		{"independent model override", StageReviewer, config.ModelTierSmall, "", "custom-model", "", "custom-model", "max"},
-		{"effort override wins", StageReviewer, config.ModelTierLarge, "", "", "max", "gpt-6.1-sol", "max"},
+		{"effort override wins", StageReviewer, config.ModelTierLarge, "", "", "max", "gpt-6.2-sol", "max"},
 		{"both overrides", StageSelection, config.ModelTierMedium, "", "custom-model", "max", "custom-model", "max"},
 		{"exact model without tier", StageReviewer, "", "", "custom-model", "", "custom-model", "low"},
 	} {
