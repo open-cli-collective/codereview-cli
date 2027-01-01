@@ -260,23 +260,43 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	if len(inline) != 0 || len(retained) != kept {
 		return empty, errors.New("inline actions and retained findings disagree")
 	}
-	// Unavailable repository guidance produces a change request without
-	// findings. It is a failed inspection, not a fabricated code defect.
-	guidance := outcome == reviewplan.OutcomeRequestChanges && len(r.Findings) == 0
-	if r.Context != nil && r.Context.GuidanceUnavailable != guidance {
-		return empty, errors.New("review event conflicts with repository guidance state")
+	// Only an explicit guidance failure supports a finding-free change
+	// request. Coverage gaps alone can withhold approval but cannot demand changes.
+	p, err := reviewplan.ExplainDecision(outcome, retained, run, r.Context != nil && r.Context.GuidanceUnavailable)
+	if err != nil {
+		return empty, err
 	}
-	// A resumed legacy dry run can retain a stale incomplete outcome. The
-	// no-diff action is conclusive because that plan never runs reviewers.
-	if r.Context == nil && outcome == reviewplan.OutcomeNothingToReview && r.Run.Outcome == "incomplete" {
-		r.Run.Outcome = "dry_run"
-	}
-	gap := (r.Context != nil && r.Context.Incomplete) || r.Run.Outcome == "incomplete"
-	p, err := reviewplan.ExplainDecision(outcome, retained, run, gap)
-	if err == nil && r.Context != nil && p.Incomplete != r.Context.Incomplete {
+	if r.Context != nil && p.Incomplete != r.Context.Incomplete {
 		return empty, errors.New("inspection state conflicts with decision context")
 	}
-	return p, err
+	if r.Run.Outcome == "incomplete" && !p.Incomplete {
+		// Old resumed runs retained their previous ledger outcome. Approval
+		// and an empty diff rule out incomplete inspection. For other events
+		// require positive coverage for every expected reviewer.
+		if r.Context != nil || (outcome != reviewplan.OutcomeNothingToReview && outcome != reviewplan.OutcomeApproved && !r.hasRecordedCoverage()) {
+			return empty, errors.New("cannot establish inspection state for incomplete run")
+		}
+		r.Run.Outcome = "dry_run"
+	}
+	return p, nil
+}
+
+func (r savedReview) hasRecordedCoverage() bool {
+	covered := make(map[string]bool)
+	for _, c := range r.Summary.Run.ReviewerCoverage {
+		covered[c.AgentID] = true
+	}
+	for _, id := range r.Summary.Run.SelectedReviewers {
+		if !covered[id] {
+			return false
+		}
+	}
+	for _, row := range r.Summary.Reviewers {
+		if !covered[row.Name] {
+			return false
+		}
+	}
+	return len(covered) > 0
 }
 
 var stepLabels = map[string]string{

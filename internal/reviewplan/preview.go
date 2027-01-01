@@ -39,7 +39,7 @@ type DecisionFinding struct {
 
 // ExplainDecision projects the effective event, including any policy downgrade.
 // The caller supplies retained findings only, including rollup-only items.
-func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary, incomplete bool) (DecisionPreview, error) {
+func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary, guidanceUnavailable bool) (DecisionPreview, error) {
 	p := DecisionPreview{SchemaVersion: 1, Outcome: string(outcome)}
 	if !outcome.Valid() {
 		return DecisionPreview{}, errors.New("invalid review outcome")
@@ -63,7 +63,7 @@ func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary
 	for _, f := range run.ThreadAnalysisFailures {
 		inspect.ThreadIDs = append(inspect.ThreadIDs, f.ThreadID)
 	}
-	p.Incomplete = incomplete || len(inspect.ReviewerIDs) > 0 || len(inspect.ThreadIDs) > 0
+	p.Incomplete = guidanceUnavailable || len(inspect.ReviewerIDs) > 0 || len(inspect.ThreadIDs) > 0
 	if outcome == OutcomeNothingToReview {
 		if p.Incomplete || len(findings) != 0 {
 			return DecisionPreview{}, errors.New("empty diff conflicts with review evidence")
@@ -105,7 +105,10 @@ func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary
 		}
 	}
 	p.AdvisoryCount = len(optional.FindingIDs)
-	if outcome == OutcomeRequestChanges && p.AdvisoryCount == len(findings) && (len(findings) > 0 || !p.Incomplete) {
+	if guidanceUnavailable && (outcome != OutcomeRequestChanges || len(findings) != 0) {
+		return DecisionPreview{}, errors.New("review event conflicts with repository guidance state")
+	}
+	if outcome == OutcomeRequestChanges && p.AdvisoryCount == len(findings) && !guidanceUnavailable {
 		return DecisionPreview{}, errors.New("change request has no supporting finding or inspection gap")
 	}
 	for _, step := range []NextStep{repair, evidence, unknown, optional} {

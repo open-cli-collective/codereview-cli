@@ -757,6 +757,9 @@ func TestReviewPipelineAcceptanceHarnessResumesFailedDurableTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second DryRun: %v", err)
 	}
+	if result.Run.Outcome == nil || *result.Run.Outcome != ledger.OutcomeDryRun {
+		t.Fatalf("completed non-empty retry returned stale outcome %v", result.Run.Outcome)
+	}
 	if result.Run.RunID != run.RunID || result.Artifacts.Dir != run.ArtifactPath {
 		t.Fatalf("result run/artifacts = %q %q, want %q %q", result.Run.RunID, result.Artifacts.Dir, run.RunID, run.ArtifactPath)
 	}

@@ -293,3 +293,41 @@ func TestPreviewResumedEmptyDiff(t *testing.T) {
 		t.Fatalf("%#v %v", got, err)
 	}
 }
+
+func TestPreviewLegacyNonemptyRetry(t *testing.T) {
+	for _, sev := range []review.Severity{review.SeverityMinor, review.SeverityMajor} {
+		req := reviewplan.Request{Findings: []review.Finding{previewFinding("one", sev)}, RunSummary: reviewplan.RunSummary{SelectedReviewers: []string{"checks"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad"}}}}
+		var report ReviewDryRun
+		if err := json.Unmarshal(dryReport(t, req, false), &report); err != nil {
+			t.Fatal(err)
+		}
+		report.Run.Outcome = "incomplete"
+		b, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodePreview(b)
+		if err != nil || got.Incomplete || got.SourceOutcome != "dry_run" {
+			t.Fatalf("retry %#v %v", got, err)
+		}
+		if sev == review.SeverityMajor {
+			report.Summary.Run.ReviewerCoverage = nil
+			b, err = json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodePreview(b); err == nil {
+				t.Fatal("accepted ambiguous retry")
+			}
+		}
+	}
+	req := reviewplan.Request{Preflight: true, RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "incomplete_failed"}}}}
+	data := dryReport(t, req, false)
+	got, err := DecodePreview(data)
+	if err != nil || !got.Incomplete || got.SourceOutcome != "incomplete" {
+		t.Fatalf("preflight %#v %v", got, err)
+	}
+	if _, err := DecodePreview(bytes.ReplaceAll(data, []byte(`"comment"`), []byte(`"request_changes"`))); err == nil {
+		t.Fatal("coverage gap cannot justify a change request")
+	}
+}

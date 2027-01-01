@@ -136,7 +136,7 @@ cr --profile work review --dry-run https://github.com/OWNER/REPO/pull/123
 ```
 
 These commands use no account and take no profile: `--help`, `--version`,
-`version`, `profiles`, `data`, `sessions`, `catalog`,
+`version`, `profiles`, `preview`, `data`, `sessions`, `catalog`,
 `config path`, `config route list`, `config resolve-profile`,
 `config retention`, `config credential-store`, and `benchmark validate`,
 `doctor`, `compare`, and `replay`.
@@ -1471,7 +1471,6 @@ Modes:
 |------|-----------|
 | `--dry-run` | Plan review actions, write local artifacts, and print the plan without posting. |
 | `--no-post` | Alias for `--dry-run`. |
-| `--include-decision-context` | Include retained finding IDs and inspection state for dry runs, or recorded gate information for an early exit or override. Requires `--json`. A live review still posts. |
 | `--rerun` | Bypass existing local approval, approval-override, resume, and marker gates and start a new live review while reusing the PR's original reviewer cohort plus reviewer and orchestrator sessions. Mutually exclusive with `--retry-posts`. |
 | `--retry-posts` | Retry missing or failed required posts for an existing run without rerunning LLM planning or checking approval overrides. Mutually exclusive with `--rerun` and incompatible with `--session`. |
 | `--fresh-session` | Reset the PR-scoped reviewer cohort, reselect reviewers, and start fresh reviewer and orchestrator conversations without changing local review gates. Incompatible with `--retry-posts`, which does not run LLM planning. |
@@ -1526,6 +1525,7 @@ Policy and output flags:
 | `--allow-self-approve` | Allow approval when the posting identity is the PR author. |
 | `--no-resolve-threads` | Do not plan thread-resolution actions. Also implied by profile `resolve_threads: never`. |
 | `--keep-workbench` | Retain the run checkout (`workbench/`) after a successful review, overriding `data.keep_workbench`. Pass `--keep-workbench=false` to force deletion even when the config sets it true. Failed and errored runs always retain their workbench. |
+| `--include-decision-context` | Include retained finding IDs and inspection state for dry runs, or recorded gate information for an early exit or override. Requires `--json`. A live review still posts. |
 | `--json` | Emit JSON. |
 
 #### Report identity shadow diagnostic
@@ -1706,11 +1706,14 @@ Version 1 uses the following values.
 | `next[].action` for gates | `already_approved`, `prior_review`, `approval_override` |
 
 A recorded `--fail-on` hit or incomplete preflight prints the explanation and
-exits 1. A regular dry run with incomplete coverage can exit 0. Scripts that
-require full coverage should check `incomplete` in the JSON. A legacy empty-diff
-action takes precedence over a stale incomplete status from a resumed run.
+exits 1. A regular dry run with incomplete coverage can exit 0. Check `outcome`
+first. For plans, inspect `incomplete` to detect gaps. For gates, a false
+`incomplete` value does not establish inspection coverage. On older resumed
+runs, an approval, empty diff or complete reviewer coverage can disambiguate
+a stale incomplete status.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
-includes a change request without findings or recorded inspection gaps.
+includes a finding-free change request without explicit evidence of unavailable
+repository guidance. Save such reports with `--include-decision-context`.
 Preview explains the saved event and does not check the current PR state.
 
 ### `cr preflight`

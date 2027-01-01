@@ -37,6 +37,7 @@ func TestPreviewOffline(t *testing.T) {
 		t.Fatalf("%d, %q", code, out)
 	}
 	partial := strings.Replace(previewFixture, `"outcome":"dry_run"`, `"outcome":"incomplete"`, 1)
+	partial = strings.Replace(partial, `"run":{}`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"incomplete_failed"}]}`, 1)
 	code, out, _ = runCR(partial, "preview", "-")
 	if code != exitcode.Failure || !strings.Contains(out, "Investigate incomplete inspection") {
 		t.Fatalf("%d, %q", code, out)
