@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
@@ -203,11 +204,9 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status})
 	}
 	produced := reviewplan.ReviewersProducedResults(run.ReviewerCoverage)
-	if r.Context == nil {
-		for _, id := range r.Summary.Run.SelectedReviewers {
-			if _, ok := produced[id]; !ok {
-				return empty, errors.New("selected reviewer coverage missing")
-			}
+	for _, id := range r.Summary.Run.SelectedReviewers {
+		if _, ok := produced[id]; !ok && (r.Context == nil || !slices.Contains(r.Context.FailedReviewers, id)) {
+			return empty, errors.New("selected reviewer coverage missing")
 		}
 	}
 	kept := 0
@@ -296,30 +295,12 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	} else if r.Run.Outcome == "incomplete" {
 		// A legacy incomplete preflight and a resumed dry run with a gap
 		// have indistinguishable metadata but different exit semantics.
-		if p.Incomplete || (outcome != reviewplan.OutcomeNothingToReview && outcome != reviewplan.OutcomeApproved && !r.hasRecordedCoverage()) {
+		if p.Incomplete || (outcome != reviewplan.OutcomeNothingToReview && outcome != reviewplan.OutcomeApproved) {
 			return empty, errors.New("ambiguous incomplete run: save a report with --include-decision-context")
 		}
 		r.Run.Outcome = "dry_run"
 	}
 	return p, nil
-}
-
-func (r savedReview) hasRecordedCoverage() bool {
-	covered := make(map[string]bool)
-	for _, c := range r.Summary.Run.ReviewerCoverage {
-		covered[c.AgentID] = true
-	}
-	for _, id := range r.Summary.Run.SelectedReviewers {
-		if !covered[id] {
-			return false
-		}
-	}
-	for _, row := range r.Summary.Reviewers {
-		if !covered[row.Name] {
-			return false
-		}
-	}
-	return len(covered) > 0
 }
 
 var stepLabels = map[string]string{
@@ -351,6 +332,9 @@ func RenderPreviewText(w io.Writer, p reviewplan.DecisionPreview) error {
 	for i, step := range p.Next {
 		if i != 0 {
 			fmt.Fprintln(&b, stepLabels[step.Action])
+		}
+		if step.Reason == "guidance_unavailable" {
+			fmt.Fprintln(&b, "  Repository guidance was unavailable. Restore access and rerun the review.")
 		}
 		for _, item := range []struct {
 			name string

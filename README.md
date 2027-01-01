@@ -1673,7 +1673,12 @@ a fresh owner-only file to store finding bodies and rollup text.
 
 ```sh
 report=$(mktemp) || exit 1
-cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > "$report"
+status=0
+cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > "$report" || status=$?
+if [ "$status" -gt 1 ] || [ ! -s "$report" ]; then
+  echo "No usable preflight report" >&2
+  exit 1
+fi
 cr preview "$report"
 ```
 
@@ -1712,6 +1717,9 @@ Validate `schema_version` before reading the result. Each `next` entry omits
 }
 ```
 
+An inspection step with `reason` set to `guidance_unavailable` indicates
+that the reviewer could not read the repository guidance.
+
 Version 1 uses the following values.
 
 | Field | Values |
@@ -1732,8 +1740,9 @@ For a validated report, a `--fail-on` hit or incomplete preflight prints the exp
 exits 1. A regular dry run with incomplete coverage can exit 0. Check `outcome`
 first. For plans, inspect `incomplete` to detect gaps. For gates, a false
 `incomplete` value does not establish inspection coverage. On older resumed
-runs, an approval, empty diff or complete reviewer coverage can disambiguate
-a stale incomplete status.
+runs, only an approval or empty diff can disambiguate a stale incomplete
+status. Complete reviewer rows alone cannot establish whether coverage
+for unassigned files was lost.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
 includes a comment with no evidence of inspection state or a finding-free
 change request without explicit evidence of unavailable

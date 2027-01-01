@@ -23,6 +23,7 @@ type DecisionPreview struct {
 
 // NextStep references the evidence for one next action, without any review prose.
 type NextStep struct {
+	Reason      string   `json:"reason,omitempty"`
 	Action      string   `json:"action"`
 	FindingIDs  []string `json:"finding_ids,omitempty"`
 	ReviewerIDs []string `json:"reviewer_ids,omitempty"`
@@ -45,6 +46,9 @@ func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary
 		return DecisionPreview{}, errors.New("invalid review outcome")
 	}
 	inspect := NextStep{Action: "investigate_inspection"}
+	if guidanceUnavailable {
+		inspect.Reason = "guidance_unavailable"
+	}
 	reviewers := make(map[string]bool)
 	addReviewer := func(id string) {
 		if !reviewers[id] {

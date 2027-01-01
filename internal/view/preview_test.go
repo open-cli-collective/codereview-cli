@@ -192,7 +192,7 @@ func TestPreviewSavedGates(t *testing.T) {
 }
 
 func TestPreviewIdentifiesFailureWithoutCoverageRow(t *testing.T) {
-	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerFailures: []reviewplan.ReviewerFailureSummary{{AgentID: "checker", Error: "unavailable"}}}}
+	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{SelectedReviewers: []string{"checker"}, ReviewerFailures: []reviewplan.ReviewerFailureSummary{{AgentID: "checker", Error: "unavailable"}}}}
 	p, err := DecodePreview(dryReport(t, req, false, true))
 	if err != nil || !p.Incomplete || !reflect.DeepEqual(p.Next, []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"checker"}}}) {
 		t.Fatalf("preview = %#v, %v", p, err)
@@ -263,6 +263,14 @@ func TestPreviewAbbreviatedRevisionsAndGuidance(t *testing.T) {
 	if err != nil || p.HeadSHA != "abcdef0" || p.BaseSHA != "abcde123" {
 		t.Fatalf("%#v %v", p, err)
 	}
+	var text bytes.Buffer
+	if err := RenderPreviewText(&text, p); err != nil || !strings.Contains(text.String(), "Repository guidance was unavailable") {
+		t.Fatalf("guidance text %s: %v", text.String(), err)
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil || !bytes.Contains(encoded, []byte(`"reason":"guidance_unavailable"`)) {
+		t.Fatalf("guidance JSON %s: %v", encoded, err)
+	}
 	raw = bytes.ReplaceAll(raw, []byte("guidance_unavailable"), []byte("unknown"))
 	if _, err := DecodePreview(raw); err == nil {
 		t.Fatal("accepted unsupported change request")
@@ -308,18 +316,12 @@ func TestPreviewLegacyNonemptyRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := DecodePreview(b)
-		if err != nil || got.Incomplete || got.SourceOutcome != "dry_run" {
-			t.Fatalf("retry %#v %v", got, err)
-		}
 		if sev == review.SeverityMajor {
-			report.Summary.Run.ReviewerCoverage = nil
-			b, err = json.Marshal(report)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				t.Fatal("accepted ambiguous legacy comment")
 			}
-			if _, err := DecodePreview(b); err == nil {
-				t.Fatal("accepted ambiguous retry")
-			}
+		} else if err != nil || got.Incomplete || got.SourceOutcome != "dry_run" {
+			t.Fatalf("retry %#v %v", got, err)
 		}
 	}
 	req := reviewplan.Request{Preflight: true, RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "incomplete_failed"}}}}
@@ -390,6 +392,32 @@ func TestPreviewRequiresConsistentCommentCoverage(t *testing.T) {
 		}
 		if _, err := DecodePreview(data); err == nil {
 			t.Fatalf("accepted inconsistent coverage for %s", test.id)
+		}
+	}
+}
+
+func TestPreviewRejectsTruncatedCoverage(t *testing.T) {
+	for _, context := range []bool{true, false} {
+		req := reviewplan.Request{Preflight: true, RunSummary: reviewplan.RunSummary{SelectedReviewers: []string{"checks"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad"}}}}
+		if !context {
+			req.RunSummary.ReviewerCoverage = append(req.RunSummary.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: "unassigned", Status: "incomplete_skipped"})
+		}
+		var report ReviewDryRun
+		if err := json.Unmarshal(dryReport(t, req, false, context), &report); err != nil {
+			t.Fatal(err)
+		}
+		if context {
+			report.Summary.Run.ReviewerCoverage = nil
+			report.Summary.Reviewers[0].Ran = nil
+		} else {
+			report.Summary.Run.ReviewerCoverage = report.Summary.Run.ReviewerCoverage[:1]
+		}
+		data, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodePreview(data); err == nil {
+			t.Fatalf("accepted truncated coverage, context=%v", context)
 		}
 	}
 }
