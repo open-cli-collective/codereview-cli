@@ -73,11 +73,13 @@ func (p Paths) RequestCostCheckpoint(taskID string) (string, error) {
 }
 
 func taskCostLock(paths Paths, taskID string) (*runlock.Lock, error) {
-	p, err := paths.RequestCostCheckpoint(taskID)
-	if err != nil {
+	if _, err := paths.TaskDir(taskID); err != nil {
 		return nil, err
 	}
-	lock, err := runlock.Acquire(strings.TrimSuffix(p, ".json") + ".lock")
+	// Task ownership protects cache reads and resets for every adapter.
+	// Optional accounting storage must not be a prerequisite for a cache hit.
+	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
+	lock, err := runlock.Acquire(filepath.Join(paths.LLMTasksDir, ".task-locks", hex.EncodeToString(identity[:])+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("llmlifecycle: acquire task ownership: %w", err)
 	}
@@ -319,7 +321,10 @@ func reconcileKnownCostGenerations(c *costCheckpoint) {
 		described[g.GenerationID] = true
 	}
 	for _, a := range c.Evidence.Attempts {
-		if a.GenerationID != "" {
+		// A failed final write may leave attempts in metadata and the
+		// matching pending marker on disk. Count that generation once,
+		// when beginCostGeneration retires the marker.
+		if a.GenerationID != "" && (c.Pending == nil || c.Pending.GenerationID != a.GenerationID) {
 			known[a.GenerationID] = true
 		}
 	}
@@ -503,6 +508,7 @@ func beginCostGeneration(req Request, id string) (*costCheckpoint, error) {
 		if c.Pending.GenerationID == id {
 			return nil, errors.New("llmlifecycle: duplicate pending cost generation identity")
 		}
+		c.GenerationsObserved = llm.SaturatingCostAdd(c.GenerationsObserved, 1)
 		c.OmittedGenerations = llm.SaturatingCostAdd(c.OmittedGenerations, 1)
 		costGap(c, llm.CostGapInterrupted)
 	}

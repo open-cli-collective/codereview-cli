@@ -863,6 +863,23 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
 				t.Fatal("cache lost checkpoint gap")
 			}
+			if err := os.Remove(path + ".tmp"); err != nil {
+				t.Fatal(err)
+			}
+			req.InputFingerprint = "replacement"
+			if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, req.InputFingerprint); err != nil {
+				t.Fatal(err)
+			}
+			a.Queue(llm.FakeResult{SessionID: "provider-B", Response: lifecycleCostResponse("B", `{"ok":true}`)})
+			last, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil || last.Cached || !last.Value.OK {
+				t.Fatalf("replacement err=%v cached=%t", err, last.Cached)
+			}
+			reloaded, issue := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+			if issue != "" || reloaded == nil || reloaded.Pending != nil || reloaded.OmittedGenerations != 1 || reloaded.GenerationsObserved != 2 || len(reloaded.Generations) != 1 || reloaded.Generations[0].GenerationID != last.Draft.RowID {
+				t.Fatalf("incorrect generation counts after recovery: %#v %q", reloaded, issue)
+			}
+			requireCostAttempts(t, reloaded.Evidence, "A", "B")
 		})
 	}
 }
@@ -888,5 +905,51 @@ func TestRequestCostResetSkipsCheckpointWithoutHistory(t *testing.T) {
 	}
 	if _, ok, err := ReadMetadata(paths, meta.TaskID); err != nil || ok {
 		t.Fatalf("task was not reset: %v", err)
+	}
+}
+
+func TestRequestCostUnavailableStorageDoesNotBlockCachedOutput(t *testing.T) {
+	for _, producing := range []bool{false, true} {
+		t.Run(fmt.Sprint(producing), func(t *testing.T) {
+			a := newLifecycleCostAdapter()
+			req := lifecycleRequest(t, newLifecycleStore(), a)
+			response := lifecycleCostResponse("A", `{"ok":true}`)
+			if !producing {
+				a.NameValue = "claude_cli"
+				req.Adapter = a.FakeAdapter
+				response.RequestCostEvidence = nil
+			}
+			a.Queue(llm.FakeResult{SessionID: "provider-A", Response: response})
+			if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+				t.Fatal(err)
+			}
+			path, err := req.Paths.RequestCostCheckpoint(req.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(path)
+			if producing {
+				if err := os.Rename(dir, dir+".unavailable"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil || !ok || !cached.Cached || !cached.Value.OK {
+				t.Fatalf("load hit=%t err=%v", ok, err)
+			}
+			cached, err = RunStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil || !cached.Cached || !cached.Value.OK || len(a.Requests()) != 1 {
+				t.Fatalf("reuse err=%v requests=%d", err, len(a.Requests()))
+			}
+			if producing {
+				req.TaskID = "fresh"
+				if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil || !strings.Contains(err.Error(), "before dispatch") || len(a.Requests()) != 1 {
+					t.Fatalf("unprotected dispatch: %v", err)
+				}
+			}
+		})
 	}
 }

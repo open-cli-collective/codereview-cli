@@ -241,7 +241,7 @@ func TestOpenAIInjectedClientRetainsRedirectPolicy(t *testing.T) {
 	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var calls atomic.Int32
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			a, _ := ownedCostTestAdapter(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				body, err := io.ReadAll(r.Body)
 				if err != nil || r.Method != http.MethodPost || !strings.Contains(string(body), "test-input") {
@@ -254,17 +254,15 @@ func TestOpenAIInjectedClientRetainsRedirectPolicy(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, costWire)
 			}))
-			defer server.Close()
-			a, err := newAPIAdapter(apiOpenAI, APIOptions{APIKey: "synthetic-test-key", BaseURL: server.URL, HTTPClient: server.Client()})
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The local transport intercepts the canonical URL. The injected
+			// client follows the redirect, so the response source is unverified.
+			a.httpClient = &http.Client{Transport: a.httpClient.Transport}
 			_, response, err := a.execute(context.Background(), Request{Model: "requested", Prompt: "test-input"})
 			if err != nil || calls.Load() != 2 {
 				t.Fatalf("calls=%d err=%v", calls.Load(), err)
 			}
 			attempt := oneCostAttempt(t, response)
-			if attempt.TransportMode != "opaque" || response.RequestCostEvidence.AttemptCountExact {
+			if attempt.EndpointKind != "custom_or_unverified" || attempt.TransportMode != "opaque" || response.RequestCostEvidence.AttemptCountExact {
 				t.Fatal("injected transport acquired single-send provenance")
 			}
 		})
@@ -386,5 +384,31 @@ func TestOpenAIRequestCostUnicodeIdentityIsNeverReplaced(t *testing.T) {
 	receipt := oneCostAttempt(t, response)
 	if receipt.BodyState != "malformed" || receipt.ObservedModel != nil || receipt.Usage != nil {
 		t.Fatal("invalid UTF-8 whole document prefix parsed")
+	}
+}
+
+func TestOpenAICostAliasesCannotDisagreeWithAcceptedResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, replacement string
+		unknown                func(llm.RequestCostAttempt) bool
+	}{
+		{"id", `"id":"resp-synthetic"`, `"id":"resp-synthetic","ID":"other"`, func(a llm.RequestCostAttempt) bool { return a.ProviderResponseID == nil }},
+		{"model", `"model":"observed-model"`, `"MODEL":"other","model":"observed-model"`, func(a llm.RequestCostAttempt) bool { return a.ObservedModel == nil }},
+		{"usage", `"usage":`, `"USAGE":{},"usage":`, func(a llm.RequestCostAttempt) bool { return a.Usage == nil }},
+		{"input", `"input_tokens":10`, `"input_tokens":10,"INPUT_TOKENS":12`, func(a llm.RequestCostAttempt) bool { return a.Usage != nil && a.Usage.InputTokens == nil }},
+		{"cache", `"cached_tokens":2`, `"cached_tokens":2,"CACHED_TOKENS":3`, func(a llm.RequestCostAttempt) bool { return a.Usage != nil && a.Usage.CacheReadTokens == nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(costWire, tc.old, tc.replacement, 1)
+			a := costBodyAdapter(t, 200, io.NopCloser(strings.NewReader(body)))
+			_, r, err := a.execute(context.Background(), Request{Model: "requested"})
+			if err != nil || string(r.StructuredOutput) != `{"ok":true}` {
+				t.Fatalf("response acceptance changed: %v", err)
+			}
+			attempt := oneCostAttempt(t, r)
+			if !tc.unknown(attempt) || !slices.Contains(attempt.Issues, llm.CostGapDuplicate) {
+				t.Fatalf("ambiguous observation: %#v", attempt)
+			}
+		})
 	}
 }

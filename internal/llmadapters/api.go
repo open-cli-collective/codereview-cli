@@ -246,7 +246,7 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 	if err != nil {
 		return "", Response{}, err
 	}
-	if cost != nil && officialResponsesEndpoint(endpoint) {
+	if cost != nil && cost.TransportMode == "single_send_v1" && officialResponsesEndpoint(endpoint) {
 		cost.EndpointKind = "official_global"
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))

@@ -510,14 +510,17 @@ copied into these observations.
 
 The adapter-owned OpenAI client uses a fresh pinned standard HTTP transport,
 disables redirects and clears the replay body. Caller-supplied clients keep
-their redirect and replay policies and remain opaque. Only the actual canonical global Responses destination qualifies as
-`official_global`; gateway/custom routes remain unverified. Entering `Client.Do`
+their redirect and replay policies and remain opaque. Only the owned client
+targeting the canonical global Responses endpoint qualifies as `official_global`.
+Gateway and custom routes remain unverified. Entering `Client.Do`
 means `possibly_dispatched`, including network errors; it does not prove a free
 request. A pre-dispatch failure is recorded separately.
 
 The lifecycle holds the same fail-fast advisory task lock across cache checking,
 checkpoint updates, invocation and metadata, including no-run mode. Reset uses
-that lock too. The bounded sidecar lives at
+that lock too. The lock lives under `llm-tasks/.task-locks/` so loss of
+optional accounting storage cannot block an otherwise valid cache hit.
+The bounded sidecar lives at
 `llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed
 by fingerprint resets and inside the same root covered by retention/purge.
 Before dispatch it atomically records a pending generation. After return it

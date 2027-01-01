@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -65,10 +66,6 @@ func singleCostEvidence(a *llm.RequestCostAttempt) *llm.RequestCostEvidence {
 // Full-document syntax must be validated by the caller first. Unknown keys are
 // ignored and no arbitrary provider metadata enters the returned evidence.
 func costObject(data []byte, known ...string) (map[string]json.RawMessage, map[string]bool, bool) {
-	allowed := map[string]bool{}
-	for _, key := range known {
-		allowed[key] = true
-	}
 	fields := map[string]json.RawMessage{}
 	duplicates := map[string]bool{}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -89,13 +86,18 @@ func costObject(data []byte, known ...string) (map[string]json.RawMessage, map[s
 		if d.Decode(&raw) != nil {
 			return nil, nil, false
 		}
-		if !allowed[key] {
-			continue
+		// Match encoding/json's struct field folding. Alternate spellings
+		// of a known key must not evade duplicate detection at any depth.
+		for _, canonical := range known {
+			if !strings.EqualFold(key, canonical) {
+				continue
+			}
+			if _, exists := fields[canonical]; exists {
+				duplicates[canonical] = true
+			}
+			fields[canonical] = raw
+			break
 		}
-		if _, exists := fields[key]; exists {
-			duplicates[key] = true
-		}
-		fields[key] = raw
 	}
 	_, err = d.Token()
 	return fields, duplicates, err == nil
