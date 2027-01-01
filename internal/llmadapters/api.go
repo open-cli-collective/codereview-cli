@@ -246,9 +246,6 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 	if err != nil {
 		return "", Response{}, err
 	}
-	if cost != nil && cost.TransportMode == "single_send_v1" && officialResponsesEndpoint(endpoint) {
-		cost.EndpointKind = "official_global"
-	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
 	if err != nil {
 		return "", Response{}, err
@@ -259,6 +256,9 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 		// the owned client. Injected clients remain explicitly opaque.
 		if cost.TransportMode == "single_send_v1" {
 			httpReq.GetBody = nil
+			if officialResponsesEndpoint(endpoint) && directCostRoute(a.httpClient, httpReq) {
+				cost.EndpointKind = "official_global"
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return "", Response{}, err

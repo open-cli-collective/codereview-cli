@@ -516,13 +516,6 @@ func writeCostCheckpoint(paths Paths, c *costCheckpoint) error {
 	return fsatomic.WritePrivateFile(p, append(b, '\n'))
 }
 
-func costFingerprint(req Request) string {
-	if s := strings.TrimSpace(req.InputFingerprint); s != "" {
-		return s
-	}
-	return Fingerprint(adapterName(req.Adapter), req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
-}
-
 func beginCostGeneration(req Request, id string, observed *Metadata) (*costCheckpoint, error) {
 	if observed != nil {
 		scope, err := artifactCostScope(req.Paths)
@@ -537,7 +530,7 @@ func beginCostGeneration(req Request, id string, observed *Metadata) (*costCheck
 	if err != nil {
 		return nil, err
 	}
-	fingerprint := costFingerprint(req)
+	fingerprint := effectiveInputFingerprint(req, adapterName(req.Adapter))
 	if !llm.SafeCostString(id, 256) || !llm.SafeCostString(fingerprint, 256) {
 		return nil, errors.New("llmlifecycle: invalid cost generation identity")
 	}
@@ -674,10 +667,19 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 			meta.RequestCostCheckpoint = b
 		}
 	}
-	if duplicateMetadataCostFields(data) {
+	dupEvidence, dupBinding := duplicateMetadataCostFields(data)
+	if dupEvidence {
 		meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapDuplicate)
-		meta.RequestCostCheckpoint = nil
 		meta.requestCostScopeValid = false
+	}
+	if dupBinding {
+		meta.RequestCostCheckpoint = nil
+		if meta.RequestCostEvidence == nil {
+			meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapDuplicate)
+		} else {
+			meta.RequestCostEvidence.Gaps = llm.AddCostGap(meta.RequestCostEvidence.Gaps, llm.CostGapDuplicate)
+			meta.RequestCostEvidence.AttemptCountExact = false
+		}
 	}
 	return nil
 }
@@ -700,21 +702,21 @@ func decodeCostBinding(raw json.RawMessage) *RequestCostCheckpointBinding {
 	return &b
 }
 
-func duplicateMetadataCostFields(data []byte) bool {
+func duplicateMetadataCostFields(data []byte) (evidence, binding bool) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	token, err := d.Token()
 	if err != nil || token != json.Delim('{') {
-		return false
+		return evidence, binding
 	}
 	seen := map[string]bool{}
 	for d.More() {
 		token, err = d.Token()
 		if err != nil {
-			return false
+			return evidence, binding
 		}
 		key, ok := token.(string)
 		if !ok {
-			return false
+			return evidence, binding
 		}
 		canonical := ""
 		if strings.EqualFold(key, "request_cost_evidence") {
@@ -725,16 +727,20 @@ func duplicateMetadataCostFields(data []byte) bool {
 		}
 		if canonical != "" {
 			if seen[canonical] {
-				return true
+				if canonical == "request_cost_evidence" {
+					evidence = true
+				} else {
+					binding = true
+				}
 			}
 			seen[canonical] = true
 		}
 		var ignored json.RawMessage
 		if d.Decode(&ignored) != nil {
-			return false
+			return evidence, binding
 		}
 	}
-	return false
+	return evidence, binding
 }
 
 // Scope validity is measured on the raw envelope before normalization can omit

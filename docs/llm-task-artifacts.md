@@ -517,7 +517,8 @@ as supplied within the 256-byte limit and must not contain secrets.
 The adapter-owned OpenAI client uses a fresh pinned standard HTTP transport,
 disables redirects and clears the replay body. Caller-supplied clients keep
 their redirect and replay policies and remain opaque. Only the owned client
-targeting the canonical global Responses endpoint qualifies as `official_global`.
+targeting the canonical global Responses endpoint without a selected proxy
+qualifies as `official_global`.
 Gateway and custom routes remain unverified. Entering `Client.Do`
 means `possibly_dispatched`, including network errors; it does not prove a free
 request. A pre-dispatch failure is recorded separately.

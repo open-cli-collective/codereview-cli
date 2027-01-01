@@ -1955,3 +1955,55 @@ func TestRequestCostRejectsForeignGapsAndReorderedRecovery(t *testing.T) {
 	}
 	requireCostAttempts(t, saved.Evidence, "A", "C")
 }
+
+func TestRequestCostDuplicateBindingPreservesEvidence(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := req.Paths.Metadata(req.TaskID)
+	data, err := os.ReadFile(path) // #nosec G304 -- fixture metadata.
+	if err != nil {
+		t.Fatal(err)
+	}
+	altered := strings.Replace(string(data), `{`, `{"REQUEST_COST_CHECKPOINT":null,`, 1)
+	if err := os.WriteFile(path, []byte(altered), 0o600); err != nil { // #nosec G703 -- fixture metadata path from lifecycleRequest.
+		t.Fatal(err)
+	}
+	sidecar, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Value.OK {
+		t.Fatal(err)
+	}
+	requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	saved, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapDuplicate) {
+		t.Fatal("duplicate binding gap lost")
+	}
+	requireCostAttempts(t, saved.Evidence, "A")
+}
+
+func TestRequestCostFingerprintMatchesReuse(t *testing.T) {
+	for _, fp := range []string{"", " explicit "} {
+		a := newLifecycleCostAdapter()
+		req := lifecycleRequest(t, newLifecycleStore(), a)
+		req.InputFingerprint = fp
+		a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+		if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+			t.Fatal(err)
+		}
+		c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+		m, ok, err := ReadMetadata(req.Paths, req.TaskID)
+		if err != nil || !ok || gap != "" || c == nil || len(c.Generations) != 1 || m.InputFingerprint != c.Generations[0].InputFingerprint || ValidateMetadata(m, req, a.Name()) != nil {
+			t.Fatal("inconsistent task identity")
+		}
+	}
+}

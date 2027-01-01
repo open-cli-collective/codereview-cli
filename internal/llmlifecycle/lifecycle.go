@@ -607,10 +607,7 @@ func ValidateMetadata(meta Metadata, req Request, adapter string) error {
 	if strings.TrimSpace(adapter) != "" && meta.Adapter != adapter {
 		return fmt.Errorf("llmlifecycle: task %q adapter = %q, want %q; pass --rerun to start a fresh review", req.TaskID, meta.Adapter, adapter)
 	}
-	fingerprint := strings.TrimSpace(req.InputFingerprint)
-	if fingerprint == "" {
-		fingerprint = Fingerprint(adapter, req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
-	}
+	fingerprint := effectiveInputFingerprint(req, adapter)
 	if meta.InputFingerprint != fingerprint {
 		return fmt.Errorf("llmlifecycle: task %q input fingerprint changed; pass --rerun to start a fresh review", req.TaskID)
 	}
@@ -817,10 +814,7 @@ func BaseMetadata(req Request, draft SessionDraft) Metadata {
 	if req.AgentID != nil {
 		agentID = *req.AgentID
 	}
-	fingerprint := strings.TrimSpace(req.InputFingerprint)
-	if fingerprint == "" {
-		fingerprint = Fingerprint(adapterName(req.Adapter), req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
-	}
+	fingerprint := effectiveInputFingerprint(req, adapterName(req.Adapter))
 	return Metadata{
 		SchemaVersion:        SchemaVersion,
 		TaskID:               req.TaskID,
@@ -845,6 +839,13 @@ func BaseMetadata(req Request, draft SessionDraft) Metadata {
 		ReviewerToolEvidence: llm.CloneReviewerToolEvidence(draft.Response.ReviewerToolEvidence),
 		RequestCostEvidence:  llm.CloneRequestCostEvidence(draft.Response.RequestCostEvidence),
 	}
+}
+
+func effectiveInputFingerprint(req Request, adapter string) string {
+	if s := strings.TrimSpace(req.InputFingerprint); s != "" {
+		return s
+	}
+	return Fingerprint(adapter, req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
 }
 
 // Fingerprint returns the stable reuse fingerprint for task inputs.

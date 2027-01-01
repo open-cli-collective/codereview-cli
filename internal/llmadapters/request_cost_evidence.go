@@ -192,3 +192,17 @@ func decodeCostCounter(a *llm.RequestCostAttempt, fields map[string]json.RawMess
 	}
 	*target = &value
 }
+
+// The owned transport uses the standard environment proxy selector.
+// Preserve routing and leave proxied or indeterminate endpoints unverified.
+func directCostRoute(client *http.Client, req *http.Request) bool {
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return false
+	}
+	if tr.Proxy == nil {
+		return true
+	}
+	proxy, err := tr.Proxy(req)
+	return err == nil && proxy == nil
+}

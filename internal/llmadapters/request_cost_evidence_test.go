@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -443,5 +444,23 @@ func TestOpenAIRequestCostDropsEchoedCredential(t *testing.T) {
 	b, err := json.Marshal(response.RequestCostEvidence)
 	if err != nil || strings.Contains(string(b), a.apiKey) || receipt.ProviderResponseID != nil || receipt.ObservedModel != nil || receipt.Usage == nil || !slices.Contains(receipt.Issues, llm.CostGapIdentity) {
 		t.Fatal("echoed credential retained or usage lost")
+	}
+}
+
+func TestOpenAIRequestCostProxyRouteIsUnverified(t *testing.T) {
+	a, err := newAPIAdapter(apiOpenAI, APIOptions{APIKey: "synthetic-test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := a.ownedOpenAIClient.Transport.(*http.Transport)
+	tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.invalid:8080"})
+	var routed atomic.Bool
+	tr.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		routed.Store(addr == "proxy.invalid:8080")
+		return nil, fmt.Errorf("synthetic stop")
+	}
+	_, response, err := a.execute(context.Background(), Request{Model: "requested"})
+	if err == nil || !routed.Load() || oneCostAttempt(t, response).EndpointKind != "custom_or_unverified" {
+		t.Fatal("proxy support or endpoint provenance lost")
 	}
 }
