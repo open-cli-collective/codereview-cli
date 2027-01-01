@@ -36,12 +36,6 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	lockDir := filepath.Join(artifactDir, taskLocksDir)
 	if ws := runartifact.FromDir(artifactDir).WorkspacesRoot; ws != "" {
 		lockDir = statepaths.NewLayout(filepath.Dir(ws), "").RunTaskLocks(artifactDir)
-	} else if filepath.Base(root) != "llm-tasks" {
-		dataRoot, err := statepaths.DataRoot()
-		if err != nil {
-			return nil, err
-		}
-		lockDir = filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks")
 	}
 	id := sha256.Sum256([]byte(root + "\x00" + strings.TrimSpace(taskID)))
 	path := filepath.Join(lockDir, hex.EncodeToString(id[:])+".lock")

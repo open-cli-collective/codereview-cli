@@ -390,7 +390,7 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 	}
 	var wire struct {
 		RequestCostEvidence
-		Attempts []*RequestCostAttempt `json:"attempts"`
+		Attempts []json.RawMessage `json:"attempts"`
 	}
 	if !RequestCostJSONValid(data) || json.Unmarshal(data, &wire) != nil {
 		return UnknownRequestCostEvidence(CostGapInvalid)
@@ -403,8 +403,9 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 	// identities and consistent omission counts establish that history.
 	history := e.Scope == "task_artifact_history"
 	ordinals := map[string]uint32{}
-	for _, a := range wire.Attempts {
-		if a == nil || (history && (!SafeCostString(a.GenerationID, 256) || a.Ordinal != ordinals[a.GenerationID]+1 || a.AdapterAttempt == 0 || (a.ValidationPhase != "initial" && a.ValidationPhase != "correction"))) {
+	for _, raw := range wire.Attempts {
+		var a RequestCostAttempt
+		if json.Unmarshal(raw, &a) != nil || (history && (!SafeCostString(a.GenerationID, 256) || a.Ordinal != ordinals[a.GenerationID]+1 || a.AdapterAttempt == 0 || (a.ValidationPhase != "initial" && a.ValidationPhase != "correction"))) {
 			e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
 			continue
 		}
@@ -412,7 +413,7 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 			return UnknownRequestCostEvidence(CostGapOverflow)
 		}
 		ordinals[a.GenerationID] = a.Ordinal
-		e.Attempts = append(e.Attempts, *a)
+		e.Attempts = append(e.Attempts, a)
 	}
 	if history && (e.AttemptsObserved != SaturatingCostAdd(uint64(len(e.Attempts)), e.DroppedAttempts) || (e.DroppedAttempts > 0 && !e.Truncated)) {
 		e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)

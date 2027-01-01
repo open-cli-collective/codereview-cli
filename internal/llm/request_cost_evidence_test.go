@@ -293,6 +293,7 @@ func TestRequestCostTransientBudgetsAcrossValidationPhases(t *testing.T) {
 
 func TestRequestCostEvidenceCanonicalGolden(t *testing.T) {
 	for file, expected := range map[string]string{
+		"testdata/request-cost-evidence-v1-gaps.golden.json":      "f73e368aa4135fc48c4b7f16f6f8791739c046bdf1d2c5f6ebd05161897aa49c",
 		"testdata/request-cost-evidence-v1.golden.json":           "40a0d89467879b363d192692bb0df2599c92fb476b4e1f7db8ad88368ad842d0",
 		"testdata/request-cost-evidence-v1-populated.golden.json": "4e34a1e50987b23f925eea5cfb48763e40808b184cdccf4814ca7acfe8d058e3",
 	} {
@@ -304,6 +305,7 @@ func TestRequestCostEvidenceCanonicalGolden(t *testing.T) {
 		if json.Unmarshal(want, &e) != nil {
 			t.Fatal("golden fixture")
 		}
+		slices.Reverse(e.Gaps)
 		got, err := RequestCostEvidenceBytes(&e)
 		if err != nil || string(got) != string(want) {
 			t.Fatalf("canonical bytes changed: %s %v", got, err)

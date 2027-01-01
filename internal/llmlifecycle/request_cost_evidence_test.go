@@ -1783,7 +1783,7 @@ func TestRequestCostResetCombinesDisjointOmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < llm.MaxRequestCostAttempts; i++ {
+	for i := 0; i < llm.MaxRequestCostAttempts-1; i++ {
 		a := lifecycleCostResponse(fmt.Sprint(i), "").RequestCostEvidence.Attempts[0]
 		a.GenerationID = fmt.Sprint(i)
 		if !appendCostAttempt(c, a) {
@@ -1791,16 +1791,17 @@ func TestRequestCostResetCombinesDisjointOmissions(t *testing.T) {
 		}
 		c.Evidence.AttemptsObserved++
 	}
+	c.Evidence.Truncated = true
 	if err := writeCostCheckpoint(paths, c); err != nil {
 		t.Fatal(err)
 	}
 	e := llm.CloneRequestCostEvidence(c.Evidence)
 	extra := lifecycleCostResponse("extra", "").RequestCostEvidence.Attempts[0]
 	extra.GenerationID = "extra"
-	e.Attempts = []llm.RequestCostAttempt{extra}
+	e.Attempts = append(e.Attempts, extra)
 	e.Truncated = true
 	e.DroppedAttempts = 1
-	e.AttemptsObserved = 2
+	e.AttemptsObserved = llm.MaxRequestCostAttempts + 1
 	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "old", RequestCostEvidence: e}
 	for range 2 {
 		if err := WriteMetadata(paths, meta); err != nil {
@@ -1810,8 +1811,147 @@ func TestRequestCostResetCombinesDisjointOmissions(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved, gap := readCostCheckpoint(paths, "task", "run", false)
-		if gap != "" || saved == nil || saved.Evidence.DroppedAttempts != 2 || saved.Evidence.AttemptsObserved != llm.MaxRequestCostAttempts+2 {
+		if gap != "" || saved == nil || saved.Evidence.DroppedAttempts != 2 || saved.Evidence.AttemptsObserved != llm.MaxRequestCostAttempts+1 {
 			t.Fatal("disjoint omissions lost or counted twice")
 		}
 	}
+}
+
+func TestRequestCostCustomRootSharesLockAcrossDataRoots(t *testing.T) {
+	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "custom")}
+	if err := os.MkdirAll(paths.LLMTasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statedirtest.Hermetic(t)
+	owner, err := acquireTaskLock(paths, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Release() }()
+	statedirtest.Hermetic(t)
+	other, err := acquireTaskLock(paths, "task")
+	if err == nil {
+		_ = other.Release()
+	}
+	if !errors.Is(err, runlock.ErrHeld) {
+		t.Fatalf("alias lock: %v", err)
+	}
+}
+
+func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
+	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+	c, err := newCostCheckpoint(paths, "task", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := lifecycleCostResponse("A", "").RequestCostEvidence.Attempts[0]
+	a.GenerationID = "g"
+	c.Evidence.Attempts = []llm.RequestCostAttempt{a}
+	c.Evidence.AttemptsObserved = 1
+	c.Evidence.Gaps = nil
+	c.Evidence.AttemptCountExact = true
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "before", ReviewerToolEvidence: &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}, RequestCostEvidence: c.Evidence}
+	if err := WriteMetadata(paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	read, ok, err := ReadMetadata(paths, "task")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	list, err := ListMetadata(paths)
+	if err != nil || len(list) != 1 {
+		t.Fatal("list failed")
+	}
+	for _, m := range []Metadata{read, list[0]} {
+		requireCostAttempts(t, m.RequestCostEvidence, "A")
+		if m.RequestCostEvidence.AttemptCountExact || !slices.Contains(m.RequestCostEvidence.Gaps, llm.CostGapLegacy) || m.ReviewerToolEvidence == nil || m.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusSucceeded {
+			t.Fatal("incorrect metadata origin or tool evidence")
+		}
+	}
+	path, _ := paths.Metadata("task")
+	b, err := os.ReadFile(path) // #nosec G304 -- fixture.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	var cost map[string]json.RawMessage
+	if err := json.Unmarshal(fields["request_cost_evidence"], &cost); err != nil {
+		t.Fatal(err)
+	}
+	cost["attempts"] = json.RawMessage(strings.TrimSuffix(string(cost["attempts"]), "]") + `,{"usage":{"input_tokens":"bad"}}]`)
+	cost["attempts_observed"] = json.RawMessage("2")
+	fields["request_cost_evidence"], err = json.Marshal(cost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
+		t.Fatal(err)
+	}
+	saved, gap := readCostCheckpoint(paths, "task", "run", false)
+	if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapInvalid) {
+		t.Fatal("lost typed prefix")
+	}
+	requireCostAttempts(t, saved.Evidence, "A")
+}
+
+func TestRequestCostRejectsForeignGapsAndReorderedRecovery(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal("metadata")
+	}
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil {
+		t.Fatal(gap)
+	}
+	foreign := llm.CloneRequestCostEvidence(c.Evidence)
+	foreign.RunID = "different"
+	foreign.Gaps = []llm.CostEvidenceGap{llm.CostGapOverflow}
+	mergeCostObservations(c, foreign)
+	if slices.Contains(c.Evidence.Gaps, llm.CostGapOverflow) || !slices.Contains(c.Evidence.Gaps, llm.CostGapScope) {
+		t.Fatal("imported foreign diagnostics")
+	}
+	b := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
+	b.GenerationID = "b"
+	last := lifecycleCostResponse("C", "").RequestCostEvidence.Attempts[0]
+	last.GenerationID = "c"
+	meta.RequestCostEvidence.Attempts = append(meta.RequestCostEvidence.Attempts, b, last)
+	meta.RequestCostEvidence.AttemptsObserved = 3
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	c.Evidence.Attempts = append(c.Evidence.Attempts, last)
+	c.Evidence.AttemptsObserved = 2
+	if err := writeCostCheckpoint(req.Paths, c); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Value.OK {
+		t.Fatal(err)
+	}
+	requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A", "C")
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "after"); err != nil {
+		t.Fatal(err)
+	}
+	saved, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapConflict) {
+		t.Fatal("conflict missing")
+	}
+	requireCostAttempts(t, saved.Evidence, "A", "C")
 }

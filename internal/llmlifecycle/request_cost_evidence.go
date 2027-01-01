@@ -262,12 +262,24 @@ func mergeCostObservations(c *costCheckpoint, other *llm.RequestCostEvidence) {
 		return
 	}
 	e := llm.NormalizeRequestCostEvidence(other)
-	for _, gap := range e.Gaps {
-		costGap(c, gap)
-	}
 	if e.Scope != "task_artifact_history" || e.ArtifactScope != c.ArtifactScope || e.RunID != c.RunID || e.TaskID != c.TaskID {
 		costGap(c, llm.CostGapScope)
 		return
+	}
+	for _, gap := range e.Gaps {
+		costGap(c, gap)
+	}
+	// Only an ordered extension of the verified prefix establishes
+	// what came next. Never splice missing records into a different order.
+	for i := 0; i < min(len(c.Evidence.Attempts), len(e.Attempts)); i++ {
+		left, right := c.Evidence.Attempts[i], e.Attempts[i]
+		if !sameCostAttempt(left, right) {
+			costGap(c, llm.CostGapConflict)
+			if left.GenerationID != right.GenerationID && left.ProviderResponseID != nil && right.ProviderResponseID != nil && *left.ProviderResponseID == *right.ProviderResponseID {
+				costGap(c, llm.CostGapDuplicate)
+			}
+			return
+		}
 	}
 	index := map[string]llm.RequestCostAttempt{}
 	for _, a := range c.Evidence.Attempts {
@@ -644,6 +656,10 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 	}
 	meta.requestCostScopeValid = validRawMetadataCostScope(raw.Cost)
 	meta.RequestCostEvidence = llm.DecodeRequestCostEvidence(raw.Cost)
+	if e := meta.RequestCostEvidence; e != nil && e.Scope == "task_artifact_history" {
+		e.AttemptCountExact = false
+		e.Gaps = llm.AddCostGap(e.Gaps, llm.CostGapLegacy)
+	}
 	meta.RequestCostCheckpoint = nil
 	if len(raw.Binding) > 0 && string(raw.Binding) != "null" {
 		b := decodeCostBinding(raw.Binding)
