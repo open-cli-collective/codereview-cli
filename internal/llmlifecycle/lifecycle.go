@@ -1001,6 +1001,9 @@ func loadTaskSession(ctx context.Context, store Store, runID string, meta Metada
 	if session.RunID != runID {
 		return ledger.Session{}, fmt.Errorf("llmlifecycle: task %q session belongs to run %q, want %q", meta.TaskID, session.RunID, runID)
 	}
+	if session.Adapter != meta.Adapter {
+		return ledger.Session{}, fmt.Errorf("llmlifecycle: task %q session adapter does not match task metadata", meta.TaskID)
+	}
 	return session, nil
 }
 

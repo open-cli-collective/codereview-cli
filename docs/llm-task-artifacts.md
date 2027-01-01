@@ -577,8 +577,8 @@ A change to those bytes requires a new envelope version and digest domain.
 Updating golden files alone would invalidate existing checkpoints.
 
 The resolved absolute path of `llm-tasks` determines artifact scope and lock
-identity. Symlinks and case aliases on a case-insensitive macOS volume
-preserve both. Moving
+identity. Symlink aliases resolve to the same directory. macOS and Linux
+use the stored directory spelling for case aliases. Moving
 or restoring a tree at a different path can leave validated output reusable
 while its request history fails the scope check. Copying the checkpoint with
 the task does not preserve its original location.

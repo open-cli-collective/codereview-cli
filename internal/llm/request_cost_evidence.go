@@ -392,7 +392,7 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 		RequestCostEvidence
 		Attempts []json.RawMessage `json:"attempts"`
 	}
-	if !RequestCostJSONValid(data) || json.Unmarshal(data, &wire) != nil {
+	if !RequestCostEnvelopeValid(data) || json.Unmarshal(data, &wire) != nil {
 		return UnknownRequestCostEvidence(CostGapInvalid)
 	}
 	e := wire.RequestCostEvidence
@@ -405,7 +405,7 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 	ordinals := map[string]uint32{}
 	for _, raw := range wire.Attempts {
 		var a RequestCostAttempt
-		if json.Unmarshal(raw, &a) != nil || (history && (!SafeCostString(a.GenerationID, 256) || a.Ordinal != ordinals[a.GenerationID]+1 || a.AdapterAttempt == 0 || (a.ValidationPhase != "initial" && a.ValidationPhase != "correction"))) {
+		if !RequestCostJSONValid(raw) || json.Unmarshal(raw, &a) != nil || (history && (!SafeCostString(a.GenerationID, 256) || a.Ordinal != ordinals[a.GenerationID]+1 || a.AdapterAttempt == 0 || (a.ValidationPhase != "initial" && a.ValidationPhase != "correction"))) {
 			e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
 			continue
 		}
@@ -490,19 +490,25 @@ func nonDispatchedCostResponse(adapter Adapter, req Request) Response {
 
 // RequestCostJSONValid rejects duplicate keys and excessive nesting before a
 // bounded telemetry envelope is decoded. Unknown unique fields remain allowed.
-func RequestCostJSONValid(data []byte) bool {
+func RequestCostJSONValid(data []byte) bool { return validCostJSON(data, false) }
+
+// RequestCostEnvelopeValid defers duplicate checks inside attempts to the
+// individual record decoder. Depth and key checks still cover the envelope.
+func RequestCostEnvelopeValid(data []byte) bool { return validCostJSON(data, true) }
+
+func validCostJSON(data []byte, isolateAttempts bool) bool {
 	if !CostJSONUnicodeValid(data) {
 		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if !costJSONValue(d, 0) {
+	if !costJSONValue(d, 0, isolateAttempts, false) {
 		return false
 	}
 	_, err := d.Token()
 	return err == io.EOF
 }
-func costJSONValue(d *json.Decoder, depth int) bool {
+func costJSONValue(d *json.Decoder, depth int, isolateAttempts, insideAttempts bool) bool {
 	if depth > 64 {
 		return false
 	}
@@ -527,11 +533,11 @@ func costJSONValue(d *json.Decoder, depth int) bool {
 				return false
 			}
 			folded := costKeyFold(key)
-			if seen[folded] {
+			if seen[folded] && !insideAttempts {
 				return false
 			}
 			seen[folded] = true
-			if !costJSONValue(d, depth+1) {
+			if !costJSONValue(d, depth+1, isolateAttempts, insideAttempts || (isolateAttempts && depth == 0 && strings.EqualFold(key, "attempts"))) {
 				return false
 			}
 		}
@@ -539,7 +545,7 @@ func costJSONValue(d *json.Decoder, depth int) bool {
 		return err == nil && end == json.Delim('}')
 	case '[':
 		for d.More() {
-			if !costJSONValue(d, depth+1) {
+			if !costJSONValue(d, depth+1, isolateAttempts, insideAttempts) {
 				return false
 			}
 		}

@@ -667,6 +667,9 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 			meta.RequestCostCheckpoint = b
 		}
 	}
+	if len(raw.Cost) == 0 && len(raw.Binding) == 0 {
+		return nil
+	}
 	dupEvidence, dupBinding := duplicateMetadataCostFields(data)
 	if dupEvidence {
 		meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapDuplicate)
@@ -748,7 +751,7 @@ func duplicateMetadataCostFields(data []byte) (evidence, binding bool) {
 // actual empty/no-run scope. Only this raw fact (or a valid binding) can guide
 // reset's scope selection; it never establishes complete accounting history.
 func validRawMetadataCostScope(raw json.RawMessage) bool {
-	if len(raw) == 0 || len(raw) > llm.MaxRequestCostEvidenceBytes || !llm.RequestCostJSONValid(raw) {
+	if len(raw) == 0 || len(raw) > llm.MaxRequestCostEvidenceBytes || !llm.RequestCostEnvelopeValid(raw) {
 		return false
 	}
 	var scope struct {

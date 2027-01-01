@@ -1839,70 +1839,75 @@ func TestRequestCostCustomRootSharesLockAcrossDataRoots(t *testing.T) {
 }
 
 func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
-	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
-	c, err := newCostCheckpoint(paths, "task", "run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := lifecycleCostResponse("A", "").RequestCostEvidence.Attempts[0]
-	a.GenerationID = "g"
-	c.Evidence.Attempts = []llm.RequestCostAttempt{a}
-	c.Evidence.AttemptsObserved = 1
-	c.Evidence.Gaps = nil
-	c.Evidence.AttemptCountExact = true
-	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "before", ReviewerToolEvidence: &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}, RequestCostEvidence: c.Evidence}
-	if err := WriteMetadata(paths, meta); err != nil {
-		t.Fatal(err)
-	}
-	read, ok, err := ReadMetadata(paths, "task")
-	if err != nil || !ok {
-		t.Fatal(err)
-	}
-	list, err := ListMetadata(paths)
-	if err != nil || len(list) != 1 {
-		t.Fatal("list failed")
-	}
-	for _, m := range []Metadata{read, list[0]} {
-		requireCostAttempts(t, m.RequestCostEvidence, "A")
-		if m.RequestCostEvidence.AttemptCountExact || !slices.Contains(m.RequestCostEvidence.Gaps, llm.CostGapLegacy) || m.ReviewerToolEvidence == nil || m.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusSucceeded {
-			t.Fatal("incorrect metadata origin or tool evidence")
-		}
-	}
-	path, _ := paths.Metadata("task")
-	b, err := os.ReadFile(path) // #nosec G304 -- fixture.
-	if err != nil {
-		t.Fatal(err)
+	for _, bad := range []string{`{"usage":{"input_tokens":"bad"}}`, `{"usage":{"input_tokens":1,"INPUT_TOKENS":2}}`} {
+		t.Run(bad, func(t *testing.T) {
+			paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+			c, err := newCostCheckpoint(paths, "task", "run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := lifecycleCostResponse("A", "").RequestCostEvidence.Attempts[0]
+			a.GenerationID = "g"
+			c.Evidence.Attempts = []llm.RequestCostAttempt{a}
+			c.Evidence.AttemptsObserved = 1
+			c.Evidence.Gaps = nil
+			c.Evidence.AttemptCountExact = true
+			meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "before", ReviewerToolEvidence: &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded}, RequestCostEvidence: c.Evidence}
+			if err := WriteMetadata(paths, meta); err != nil {
+				t.Fatal(err)
+			}
+			read, ok, err := ReadMetadata(paths, "task")
+			if err != nil || !ok {
+				t.Fatal(err)
+			}
+			list, err := ListMetadata(paths)
+			if err != nil || len(list) != 1 {
+				t.Fatal("list failed")
+			}
+			for _, m := range []Metadata{read, list[0]} {
+				requireCostAttempts(t, m.RequestCostEvidence, "A")
+				if m.RequestCostEvidence.AttemptCountExact || !slices.Contains(m.RequestCostEvidence.Gaps, llm.CostGapLegacy) || m.ReviewerToolEvidence == nil || m.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusSucceeded {
+					t.Fatal("incorrect metadata origin or tool evidence")
+				}
+			}
+			path, _ := paths.Metadata("task")
+			b, err := os.ReadFile(path) // #nosec G304 -- fixture.
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(b, &fields); err != nil {
+				t.Fatal(err)
+			}
+			var cost map[string]json.RawMessage
+			if err := json.Unmarshal(fields["request_cost_evidence"], &cost); err != nil {
+				t.Fatal(err)
+			}
+			cost["attempts"] = json.RawMessage(strings.TrimSuffix(string(cost["attempts"]), "]") + "," + bad + "]")
+			cost["attempts_observed"] = json.RawMessage("2")
+			fields["request_cost_evidence"], err = json.Marshal(cost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
+				t.Fatal(err)
+			}
+			saved, gap := readCostCheckpoint(paths, "task", "run", false)
+			if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapInvalid) {
+				t.Fatal("lost typed prefix")
+			}
+			requireCostAttempts(t, saved.Evidence, "A")
+		})
 	}
 
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		t.Fatal(err)
-	}
-	var cost map[string]json.RawMessage
-	if err := json.Unmarshal(fields["request_cost_evidence"], &cost); err != nil {
-		t.Fatal(err)
-	}
-	cost["attempts"] = json.RawMessage(strings.TrimSuffix(string(cost["attempts"]), "]") + `,{"usage":{"input_tokens":"bad"}}]`)
-	cost["attempts_observed"] = json.RawMessage("2")
-	fields["request_cost_evidence"], err = json.Marshal(cost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err = json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
-		t.Fatal(err)
-	}
-	saved, gap := readCostCheckpoint(paths, "task", "run", false)
-	if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapInvalid) {
-		t.Fatal("lost typed prefix")
-	}
-	requireCostAttempts(t, saved.Evidence, "A")
 }
 
 func TestRequestCostRejectsForeignGapsAndReorderedRecovery(t *testing.T) {
@@ -2005,5 +2010,24 @@ func TestRequestCostFingerprintMatchesReuse(t *testing.T) {
 		if err != nil || !ok || gap != "" || c == nil || len(c.Generations) != 1 || m.InputFingerprint != c.Generations[0].InputFingerprint || ValidateMetadata(m, req, a.Name()) != nil {
 			t.Fatal("inconsistent task identity")
 		}
+	}
+}
+
+func TestRequestCostCacheRejectsDifferentLedgerAdapter(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	store := newLifecycleStore()
+	req := lifecycleRequest(t, store, a)
+	req.Model = "claude-sonnet-5-6"
+	a.Queue(llm.FakeResult{SessionID: "provider", Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := store.sessions[got.Draft.RowID]
+	row.Adapter = "claude_cli"
+	store.sessions[got.Draft.RowID] = row
+	cached, _, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err == nil || !strings.Contains(err.Error(), "adapter") || cached.Cached || cached.Draft.Adapter != "" {
+		t.Fatalf("unrelated pricing adapter returned: %v", err)
 	}
 }
