@@ -526,6 +526,7 @@ type piRPCStream struct {
 	diffToolCompleted     int
 	diffToolFailed        int
 	diffToolError         string
+	toolTrace             piRPCReviewerToolTrace
 }
 
 func (s *piRPCStream) run(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, stderr io.Reader) {
@@ -555,6 +556,9 @@ func (s *piRPCStream) run(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, 
 	waitErr := cmd.Wait()
 	<-stdoutDone
 	<-stderrDone
+	// A settled stream can carry a failed final answer. Parsing failures
+	// return before settlement and still leave the trace incomplete.
+	s.toolTrace.streamComplete = scanResult.settled && waitErr == nil && ctx.Err() == nil
 	evidence := s.reviewerToolEvidence()
 	s.writeReviewerToolEvidence(evidence)
 	scanResult.response.ReviewerToolEvidence = evidence
@@ -784,7 +788,11 @@ func (s *piRPCStream) writeLog(p []byte) {
 }
 
 func (s *piRPCStream) observeReviewerToolEvent(event piRPCEvent) {
-	if !s.allowReviewerTools || event.toolName != "cr_diff" {
+	if !s.allowReviewerTools {
+		return
+	}
+	s.toolTrace.observe(event)
+	if event.toolName != "cr_diff" {
 		return
 	}
 	if event.toolStarted {
@@ -814,7 +822,7 @@ func (s *piRPCStream) reviewerToolEvidence() *llm.ReviewerToolEvidence {
 	case s.diffToolStarted > 0:
 		status = llm.DiffToolStatusIncomplete
 	}
-	evidence := &llm.ReviewerToolEvidence{DiffStatus: status}
+	evidence := &llm.ReviewerToolEvidence{DiffStatus: status, Trace: s.toolTrace.snapshot()}
 	if status == llm.DiffToolStatusFailed {
 		evidence.DiffDiagnostic = boundPiRPCDiagnostic(s.diffToolError, piRPCToolDiagnosticMaxRunes)
 	}
@@ -1026,6 +1034,10 @@ type piRPCEvent struct {
 	toolCompleted    bool
 	toolFailed       bool
 	toolError        string
+	toolCallID       string
+	toolArgs         json.RawMessage
+	toolOutcomeKnown bool
+	toolOutput       *llm.ReviewerToolOutput
 	responseFailure  string
 	promptHandled    bool
 	retryFailure     string
@@ -1056,16 +1068,20 @@ func parsePiRPCEvent(line []byte) (piRPCEvent, error) {
 	}
 	if event.toolUse {
 		event.toolName = firstRawString(raw, "toolName", "tool_name", "name")
+		event.toolCallID = piRPCToolCallID(raw)
 		switch eventType {
 		case "tool_execution_start":
 			event.toolStarted = true
+			event.toolArgs = raw["args"]
 		case "tool_execution_end":
 			event.toolCompleted = true
 			event.toolFailed = rawBool(raw, "isError")
 			var resultRaw map[string]json.RawMessage
-			if err := json.Unmarshal(raw["result"], &resultRaw); err == nil && rawBool(resultRaw, "isError") {
-				event.toolFailed = true
+			if err := json.Unmarshal(raw["result"], &resultRaw); err == nil {
+				event.toolFailed = event.toolFailed || rawBool(resultRaw, "isError")
+				event.toolOutput = parsePiRPCToolOutput(resultRaw["details"])
 			}
+			event.toolOutcomeKnown = piRPCToolOutcomeKnown(raw, resultRaw, event.toolFailed)
 			if event.toolFailed {
 				event.toolError = piRPCToolError(raw["result"])
 				if event.toolError == "" {
@@ -1156,7 +1172,11 @@ function runTool(tool, params, signal) {
     let stdout = Buffer.alloc(0);
     let stderr = Buffer.alloc(0);
     const append = (current, chunk, limit) => Buffer.concat([current, chunk]).subarray(0, limit);
-    child.stdout.on("data", (chunk) => { stdout = append(stdout, chunk, transportLimit); });
+    let stdoutTruncated = false;
+    child.stdout.on("data", (chunk) => {
+      stdoutTruncated ||= stdout.length + chunk.length > transportLimit;
+      stdout = append(stdout, chunk, transportLimit);
+    });
     child.stderr.on("data", (chunk) => { stderr = append(stderr, chunk, maxOutputBytes); });
     let killReason = "";
     const kill = (reason) => {
@@ -1176,7 +1196,8 @@ function runTool(tool, params, signal) {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       const text = code === 0 ? stdout.toString("utf8") : (killReason || stderr.toString("utf8") || ("tool exited " + (code ?? exitSignal)));
-      resolve({ content: [{ type: "text", text }], details: {}, isError: code !== 0 });
+      const details = code === 0 && !imageRequest ? { codereview_tool_output: { version: 1, bytes: stdout.length, truncated: stdoutTruncated } } : {};
+      resolve({ content: [{ type: "text", text }], details, isError: code !== 0 });
     });
     // A child that dies before draining stdin raises EPIPE here; close reports it.
     child.stdin.on("error", () => {});

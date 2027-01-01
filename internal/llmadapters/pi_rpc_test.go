@@ -442,6 +442,10 @@ func TestPiRPCReviewerLogCapDoesNotBreakProtocolCompletion(t *testing.T) {
 	if response.ReviewerToolEvidence == nil || response.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusNotInvoked {
 		t.Fatalf("reviewer tool evidence = %#v, want not-invoked cr_diff", response.ReviewerToolEvidence)
 	}
+	trace := response.ReviewerToolEvidence.Trace
+	if trace == nil || !trace.StreamComplete || len(trace.Calls) != 20 || trace.Calls[19].ProvenanceIssue != "missing_start" {
+		t.Fatalf("trace = %#v, want all unmatched executions despite capped logs", trace)
+	}
 	logged, err := os.ReadFile(logPath) // #nosec G304 -- logPath is rooted in t.TempDir.
 	if err != nil {
 		t.Fatalf("ReadFile(log): %v", err)
@@ -1702,10 +1706,60 @@ func TestPiRPCReviewerSettlementPreservesToolEvidence(t *testing.T) {
 	if response.ReviewerToolEvidence == nil || response.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusSucceeded {
 		t.Fatalf("reviewer tool evidence = %#v, want succeeded cr_diff", response.ReviewerToolEvidence)
 	}
+	trace := response.ReviewerToolEvidence.Trace
+	if trace == nil || !trace.StreamComplete || len(trace.Calls) != 1 || trace.Calls[0].CallID != "diff-1" || trace.Calls[0].Status != llm.ReviewerToolCallSucceeded {
+		t.Fatalf("trace = %#v, want the pre-retry call after settlement", trace)
+	}
 	want := Usage{TokensIn: piRPCTestPtr(300), TokensOut: piRPCTestPtr(30), CostUSD: piRPCTestPtr(0.75)}
 	if !reflect.DeepEqual(response.Usage, want) {
 		t.Fatalf("Usage = %s, want %s", formatPiRPCTestUsage(response.Usage), formatPiRPCTestUsage(want))
 	}
+	t.Run("settled provider failure", func(t *testing.T) {
+		failed := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted, commentary.end(),
+			`{"type":"tool_execution_start","toolCallId":"prior-diff","toolName":"cr_diff","args":{}}`,
+			`{"type":"tool_execution_end","toolCallId":"prior-diff","toolName":"cr_diff","isError":false}`,
+			overloaded.end(), piRPCTestAgentEnd(false, commentary, overloaded), `{"type":"agent_settled"}`)
+		stream, err := failed.Start(context.Background(), Request{Prompt: "review", ReviewerWorkspace: &ReviewerWorkspaceRequest{
+			RepoDir: repoDir, ScratchDir: t.TempDir(), DiffPath: diffPath, MaxToolOutputBytes: 2048,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := stream.Wait(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "503 overloaded") {
+			t.Fatalf("provider error = %v", err)
+		}
+		evidence := response.ReviewerToolEvidence
+		if evidence == nil || evidence.Trace == nil || !evidence.Trace.StreamComplete {
+			t.Fatalf("want complete RPC trace, got %#v", evidence)
+		}
+		calls := evidence.Trace.Calls
+		if len(calls) != 1 || calls[0].CallID != "prior-diff" || calls[0].Status != llm.ReviewerToolCallSucceeded {
+			t.Fatalf("lost successful call before provider failure: %#v", calls)
+		}
+	})
+	t.Run("missing settlement", func(t *testing.T) {
+		unfinished := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted,
+			final.end(), piRPCTestAgentEnd(false, final))
+		unfinished.settlementGrace = 100 * time.Millisecond
+		stream, err := unfinished.Start(context.Background(), Request{
+			Prompt: "review",
+			ReviewerWorkspace: &ReviewerWorkspaceRequest{
+				RepoDir: repoDir, ScratchDir: t.TempDir(), DiffPath: diffPath, MaxToolOutputBytes: 2048,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := stream.Wait(context.Background())
+		if !errors.Is(err, ErrPiRPCIncompatible) {
+			t.Fatalf("Wait error = %v, want missing settlement", err)
+		}
+		evidence := response.ReviewerToolEvidence
+		if evidence == nil || evidence.Trace == nil || evidence.Trace.StreamComplete {
+			t.Fatalf("evidence = %#v, want an incomplete trace", evidence)
+		}
+	})
 }
 
 func TestPiRPCPendingRetryHonorsDeadlineAndCancellation(t *testing.T) {
