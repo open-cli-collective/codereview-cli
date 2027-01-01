@@ -31,7 +31,7 @@ func TestLaunchProcessUnblocksReadOnCanceledContext(t *testing.T) {
 
 	// Keep the Unix socket path short, including on macOS. This private control
 	// channel survives cancellation and never shares the pipe under test.
-	controlDir, err := os.MkdirTemp("", "llm-control-")
+	controlDir, err := os.MkdirTemp("/tmp", "llm-control-")
 	if err != nil {
 		t.Fatal(err)
 	}
