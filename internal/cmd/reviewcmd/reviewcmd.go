@@ -492,7 +492,7 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 		return renderSpan.End(err)
 	}
 	if flags.includeDecision {
-		rendered.IncludeDecisionContext(result)
+		rendered.IncludeDecisionContext(result, flags.preflight)
 	}
 	err = view.Render(opts.Stdout, flags.jsonOutput, rendered, func(w io.Writer) error {
 		if flags.preflight {

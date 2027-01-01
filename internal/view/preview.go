@@ -17,6 +17,7 @@ import (
 
 // DecisionContext records the information that a summary count alone cannot recover.
 type DecisionContext struct {
+	Command             string   `json:"command"`
 	GuidanceUnavailable bool     `json:"guidance_unavailable,omitempty"`
 	FailedReviewers     []string `json:"failed_reviewers,omitempty"`
 	RetainedIDs         []string `json:"retained_finding_ids"`
@@ -24,7 +25,11 @@ type DecisionContext struct {
 }
 
 // IncludeDecisionContext adds the accepted rollup partition to opt-in JSON only.
-func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result) {
+func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result, preflight bool) {
+	command := "review"
+	if preflight {
+		command = "preflight"
+	}
 	ids := make([]string, 0, len(result.Plan.AnchoredFindings))
 	if len(result.Rollup.OrderedFindings) > 0 {
 		for _, id := range result.Rollup.OrderedFindings {
@@ -35,7 +40,7 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result) {
 			ids = append(ids, f.FindingID.String())
 		}
 	}
-	r.DecisionContext = &DecisionContext{GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: result.Plan.Incomplete}
+	r.DecisionContext = &DecisionContext{Command: command, GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: result.Plan.Incomplete}
 	for _, f := range result.Plan.Summary.Run.ReviewerFailures {
 		r.DecisionContext.FailedReviewers = append(r.DecisionContext.FailedReviewers, f.AgentID)
 	}
@@ -191,17 +196,29 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 			return empty, errors.New("missing thread identity")
 		}
 	}
+	covered := make(map[string]bool)
 	for _, c := range r.Summary.Run.ReviewerCoverage {
+		covered[c.AgentID] = true
 		if strings.TrimSpace(c.AgentID) == "" || strings.TrimSpace(c.Status) == "" {
 			return empty, errors.New("missing reviewer coverage metadata")
 		}
 		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status})
+	}
+	if r.Context == nil {
+		for _, id := range r.Summary.Run.SelectedReviewers {
+			if !covered[id] {
+				return empty, errors.New("selected reviewer coverage missing")
+			}
+		}
 	}
 	kept := 0
 	reviewers := make(map[string]bool)
 	for _, row := range r.Summary.Reviewers {
 		if strings.TrimSpace(row.Name) == "" || reviewers[row.Name] || row.Findings == nil || *row.Findings < 0 || *row.Findings > len(r.Findings)-kept {
 			return empty, errors.New("invalid reviewer finding count")
+		}
+		if row.Ran != nil && *row.Ran && !covered[row.Name] {
+			return empty, errors.New("reviewer coverage missing")
 		}
 		reviewers[row.Name] = true
 		kept += *row.Findings
@@ -266,15 +283,19 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	if err != nil {
 		return empty, err
 	}
-	if r.Context != nil && p.Incomplete != r.Context.Incomplete {
-		return empty, errors.New("inspection state conflicts with decision context")
-	}
-	if r.Run.Outcome == "incomplete" && !p.Incomplete {
-		// Old resumed runs retained their previous ledger outcome. Approval
-		// and an empty diff rule out incomplete inspection. For other events
-		// require positive coverage for every expected reviewer.
-		if r.Context != nil || (outcome != reviewplan.OutcomeNothingToReview && outcome != reviewplan.OutcomeApproved && !r.hasRecordedCoverage()) {
-			return empty, errors.New("cannot establish inspection state for incomplete run")
+	if r.Context != nil {
+		c := r.Context
+		if c.Command != "review" && c.Command != "preflight" {
+			return empty, errors.New("missing or unknown review command")
+		}
+		if p.Incomplete != c.Incomplete || (r.Run.Outcome == "incomplete") != (c.Command == "preflight" && c.Incomplete) {
+			return empty, errors.New("inspection state conflicts with decision context")
+		}
+	} else if r.Run.Outcome == "incomplete" {
+		// A legacy incomplete preflight and a resumed dry run with a gap
+		// have indistinguishable metadata but different exit semantics.
+		if p.Incomplete || (outcome != reviewplan.OutcomeNothingToReview && outcome != reviewplan.OutcomeApproved && !r.hasRecordedCoverage()) {
+			return empty, errors.New("ambiguous incomplete run: save a report with --include-decision-context")
 		}
 		r.Run.Outcome = "dry_run"
 	}

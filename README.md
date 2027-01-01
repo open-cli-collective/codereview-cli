@@ -1705,6 +1705,12 @@ Version 1 uses the following values.
 | `next[].action` for plans | `repair`, `supply_evidence`, `unclassified`, `investigate_inspection`, `advisory`, `no_findings`, `no_diff` |
 | `next[].action` for gates | `already_approved`, `prior_review`, `approval_override` |
 
+For plans, `source_outcome` is `dry_run` or `incomplete`. The latter identifies
+an incomplete preflight. Use `--include-decision-context` to preserve the
+source command. Older reports with an inspection gap and an incomplete
+status can also be resumed dry runs. Preview rejects this ambiguity and
+normalizes a conclusively completed retry to `dry_run`.
+
 A recorded `--fail-on` hit or incomplete preflight prints the explanation and
 exits 1. A regular dry run with incomplete coverage can exit 0. Check `outcome`
 first. For plans, inspect `incomplete` to detect gaps. For gates, a false
@@ -1714,6 +1720,8 @@ a stale incomplete status.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
 includes a finding-free change request without explicit evidence of unavailable
 repository guidance. Save such reports with `--include-decision-context`.
+An unreadable file also exits 1 with no preview. Scripts should validate
+stdout as preview JSON before interpreting a review result.
 Preview explains the saved event and does not check the current PR state.
 
 ### `cr preflight`

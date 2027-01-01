@@ -41,7 +41,7 @@ func dryReport(t *testing.T, req reviewplan.Request, failOn bool, withContext ..
 		t.Fatal(err)
 	}
 	if len(withContext) != 0 && withContext[0] {
-		v.IncludeDecisionContext(result)
+		v.IncludeDecisionContext(result, req.Preflight)
 	}
 	var out bytes.Buffer
 	if err := RenderReviewDryRunJSON(&out, v); err != nil {
@@ -79,7 +79,7 @@ func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
 		{"coverage", reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "partial", Status: "incomplete_skipped"}}}}, "comment", []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"partial"}}}, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			raw := dryReport(t, tt.req, tt.failOn)
+			raw := dryReport(t, tt.req, tt.failOn, tt.req.Preflight)
 			snapshot := bytes.Clone(raw)
 			got, err := DecodePreview(raw)
 			if err != nil {
@@ -322,12 +322,43 @@ func TestPreviewLegacyNonemptyRetry(t *testing.T) {
 		}
 	}
 	req := reviewplan.Request{Preflight: true, RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "incomplete_failed"}}}}
-	data := dryReport(t, req, false)
+	data := dryReport(t, req, false, true)
 	got, err := DecodePreview(data)
 	if err != nil || !got.Incomplete || got.SourceOutcome != "incomplete" {
 		t.Fatalf("preflight %#v %v", got, err)
 	}
 	if _, err := DecodePreview(bytes.ReplaceAll(data, []byte(`"comment"`), []byte(`"request_changes"`))); err == nil {
 		t.Fatal("coverage gap cannot justify a change request")
+	}
+}
+
+func TestPreviewSeparatesSourceFromCoverage(t *testing.T) {
+	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{SelectedReviewers: []string{"checks"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "incomplete_skipped"}}}}
+	for _, preflight := range []bool{false, true} {
+		req.Preflight = preflight
+		got, err := DecodePreview(dryReport(t, req, false, true))
+		if err != nil || !got.Incomplete || (got.SourceOutcome == "incomplete") != preflight {
+			t.Fatalf("%#v %v", got, err)
+		}
+	}
+	req.Preflight = false
+	var report ReviewDryRun
+	if err := json.Unmarshal(dryReport(t, req, false), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []bool{true, false} {
+		if stale {
+			report.Run.Outcome = "incomplete"
+		} else {
+			report.Run.Outcome = "dry_run"
+			report.Summary.Run.ReviewerCoverage = nil
+		}
+		raw, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodePreview(raw); err == nil {
+			t.Fatal("accepted ambiguous legacy coverage")
+		}
 	}
 }
