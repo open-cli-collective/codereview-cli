@@ -130,11 +130,20 @@ func readCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCh
 	if err != nil {
 		return nil, llm.CostGapCheckpoint
 	}
-	f, err := os.Open(p) // #nosec G304 -- path is derived from the caller-owned root.
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, llm.CostGapCheckpoint
+	}
+	// A replacement FIFO must not block while we hold the task lock.
+	f, err := os.OpenFile(p, os.O_RDONLY|checkpointReadFlags, 0) // #nosec G304 -- path is derived from the caller-owned root.
 	if err != nil {
 		return nil, llm.CostGapCheckpoint
 	}
 	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, llm.CostGapCheckpoint
+	}
 	b, err := io.ReadAll(io.LimitReader(f, llm.MaxRequestCostEvidenceBytes+1))
 	if err != nil {
 		return nil, llm.CostGapCheckpoint
@@ -147,9 +156,10 @@ func readCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCh
 		return nil, llm.CostGapCheckpoint
 	}
 	var rawScope struct {
-		RunID *string `json:"run_id"`
+		Evidence json.RawMessage `json:"evidence"`
+		RunID    *string         `json:"run_id"`
 	}
-	if json.Unmarshal(b, &rawScope) != nil || rawScope.RunID == nil || (*rawScope.RunID != "" && !llm.SafeCostString(*rawScope.RunID, 256)) {
+	if json.Unmarshal(b, &rawScope) != nil || !validRawMetadataCostScope(rawScope.Evidence) || rawScope.RunID == nil || (*rawScope.RunID != "" && !llm.SafeCostString(*rawScope.RunID, 256)) {
 		return nil, llm.CostGapScope
 	}
 	scope, err := artifactCostScope(paths)

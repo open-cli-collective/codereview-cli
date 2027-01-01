@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 )
@@ -94,6 +95,7 @@ func TestLLMClassifierReturnsBoolean(t *testing.T) {
 }
 
 func TestLLMClassifierReusesLifecycleCache(t *testing.T) {
+	statedirtest.Hermetic(t)
 	taskDir := t.TempDir()
 	req := Request{
 		PR: gitprovider.PR{

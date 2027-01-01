@@ -347,8 +347,8 @@ func TestOpenAIRequestCostConstructionAndUnknownDeliveredTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt := oneCostAttempt(t, response)
-	if receipt.ObservedServiceTier == nil || *receipt.ObservedServiceTier != "future-tier" || !slices.Contains(receipt.Issues, llm.CostGapIdentity) {
-		t.Fatal("unknown delivered tier inferred or discarded")
+	if receipt.ObservedServiceTier != nil || !slices.Contains(receipt.Issues, llm.CostGapIdentity) {
+		t.Fatal("unknown delivered tier retained or gap missing")
 	}
 }
 func TestOpenAIOwnedExplicitRetryProducesIndependentReceipts(t *testing.T) {
@@ -418,5 +418,16 @@ func TestOpenAICostAliasesCannotDisagreeWithAcceptedResponse(t *testing.T) {
 				t.Fatalf("ambiguous observation: %#v", attempt)
 			}
 		})
+	}
+}
+
+func TestOpenAIRequestCostDropsFreeFormIdentity(t *testing.T) {
+	body := strings.NewReplacer("resp-synthetic", "canary private text", "observed-model", "https://canary.invalid/model", "priority", "https://canary.invalid/tier", "completed", "canary").Replace(costWire)
+	a := costBodyAdapter(t, 200, io.NopCloser(strings.NewReader(body)))
+	_, response, _ := a.execute(context.Background(), Request{Model: "request"})
+	receipt := oneCostAttempt(t, response)
+	b, err := json.Marshal(response.RequestCostEvidence)
+	if err != nil || strings.Contains(string(b), "canary") || receipt.Usage == nil || !slices.Contains(receipt.Issues, llm.CostGapIdentity) {
+		t.Fatal("invalid envelope identity retained or usage lost")
 	}
 }

@@ -506,7 +506,9 @@ Each observed adapter attempt, including transient retries and structured-output
 corrections, gets a distinct ordinal. Usage and observed response identity are
 captured independently of accepted output, including no-text, incomplete,
 non-2xx and cancellation paths. Missing/null values remain unknown. Requested
-and observed model/service tier are separate. Invalid counters are diagnostic
+and observed model/service tier are separate. Only simple observed model and response
+identifiers and recognized tiers and statuses survive normalization. Rejected
+values leave an identity gap. Invalid counters are diagnostic
 only. No prompt, raw output, refusal/error body, URL, header or credential is
 copied into these observations.
 

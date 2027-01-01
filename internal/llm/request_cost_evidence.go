@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,6 +154,26 @@ func SaturatingCostAdd(a, b uint64) uint64 {
 	return a + b
 }
 
+var costIdentifier = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,256}$`)
+
+func validCostIdentifier(s string) bool { return costIdentifier.MatchString(s) }
+
+func validCostTier(s string) bool {
+	switch s {
+	case "default", "standard", "priority", "fast", "flex", "scale":
+		return true
+	}
+	return false
+}
+
+func validCostStatus(s string) bool {
+	switch s {
+	case "completed", "incomplete", "failed", "queued", "in_progress", "cancelled": //nolint:misspell // Exact Responses API status.
+		return true
+	}
+	return false
+}
+
 // SafeCostString accepts bounded UTF-8 without controls, preserving exact bytes.
 func SafeCostString(s string, limit int) bool {
 	if s == "" || len(s) > limit || !utf8.ValidString(s) {
@@ -233,9 +254,9 @@ func NormalizeRequestCostEvidence(e *RequestCostEvidence) *RequestCostEvidence {
 		}
 		for _, field := range []struct {
 			p     **string
-			limit int
-		}{{&a.ProviderResponseID, 256}, {&a.ObservedModel, 256}, {&a.ObservedServiceTier, 64}, {&a.ResponseStatus, 64}, {&a.RequestedServiceTier, 64}} {
-			if *field.p != nil && !SafeCostString(**field.p, field.limit) {
+			valid func(string) bool
+		}{{&a.ProviderResponseID, validCostIdentifier}, {&a.ObservedModel, validCostIdentifier}, {&a.ObservedServiceTier, validCostTier}, {&a.ResponseStatus, validCostStatus}, {&a.RequestedServiceTier, validCostTier}} {
+			if *field.p != nil && !field.valid(**field.p) {
 				*field.p = nil
 				a.Issues = AddCostGap(a.Issues, CostGapIdentity)
 			}
@@ -315,13 +336,6 @@ func validateObservedCostAttempt(a *RequestCostAttempt) {
 	}
 	if a.ResponseStatus == nil || (*a.ResponseStatus != "completed" && *a.ResponseStatus != "incomplete") {
 		a.Issues = AddCostGap(a.Issues, CostGapResponse)
-	}
-	if a.ObservedServiceTier != nil {
-		switch *a.ObservedServiceTier {
-		case "default", "standard", "priority", "fast", "flex", "scale":
-		default:
-			a.Issues = AddCostGap(a.Issues, CostGapIdentity)
-		}
 	}
 	u := a.Usage
 	if u == nil || u.InputTokens == nil || u.OutputTokens == nil || u.CacheReadTokens == nil || u.CacheWriteTokens == nil {

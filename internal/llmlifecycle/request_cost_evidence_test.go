@@ -520,10 +520,10 @@ func TestRequestCostNearByteLimitMetadataReadersAndReset(t *testing.T) {
 		a := lifecycleCostResponse(fmt.Sprint(i), "").RequestCostEvidence.Attempts[0]
 		a.GenerationID = fmt.Sprintf("%02d", i) + strings.Repeat("<", 254)
 		a.RequestedModel = strings.Repeat("<", 256)
-		a.ProviderResponseID = lifecycleCostPtr(fmt.Sprintf("%02d", i) + strings.Repeat("<", 254))
-		a.ObservedModel = lifecycleCostPtr(strings.Repeat("<", 256))
-		a.RequestedServiceTier = lifecycleCostPtr(strings.Repeat("<", 64))
-		a.ObservedServiceTier = lifecycleCostPtr(strings.Repeat("<", 64))
+		a.ProviderResponseID = lifecycleCostPtr(fmt.Sprintf("%02d", i) + strings.Repeat("x", 254))
+		a.ObservedModel = lifecycleCostPtr(strings.Repeat("m", 256))
+		a.RequestedServiceTier = lifecycleCostPtr("priority")
+		a.ObservedServiceTier = lifecycleCostPtr("priority")
 		if !appendCostAttempt(c, a) {
 			break
 		}
@@ -781,7 +781,7 @@ func TestRequestCostResetUntrustedBindingCannotDisplaceNewerSidecar(t *testing.T
 }
 
 func TestRequestCostSidecarOwnRawRunScopeMustBeValid(t *testing.T) {
-	for _, mutation := range []string{"invalid", "overlong", "missing", "null", "actual-empty"} {
+	for _, mutation := range []string{"invalid", "overlong", "missing", "null", "nested-missing", "nested-null", "actual-empty"} {
 		paths := Paths{LLMTasksDir: t.TempDir()}
 		checkpoint, err := newCostCheckpoint(paths, "task", "")
 		if err != nil {
@@ -806,6 +806,21 @@ func TestRequestCostSidecarOwnRawRunScopeMustBeValid(t *testing.T) {
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(encoded, &raw); err != nil {
 			t.Fatal(err)
+		}
+		if strings.HasPrefix(mutation, "nested-") {
+			var nested map[string]json.RawMessage
+			if err := json.Unmarshal(raw["evidence"], &nested); err != nil {
+				t.Fatal(err)
+			}
+			if mutation == "nested-missing" {
+				delete(nested, "run_id")
+			} else {
+				nested["run_id"] = json.RawMessage("null")
+			}
+			raw["evidence"], err = json.Marshal(nested)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		if mutation == "missing" {
 			delete(raw, "run_id")
