@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
+	"github.com/open-cli-collective/codereview-cli/internal/pireviewtool"
 )
 
 const (
@@ -162,8 +163,7 @@ func canonicalPiRPCEvidencePath(path string) bool {
 		if part == "" || part == "." || part == ".." {
 			return false
 		}
-		switch strings.ToLower(part) {
-		case ".git", ".hg", ".svn":
+		if pireviewtool.IsVCSMetadataDir(part) {
 			return false
 		}
 	}

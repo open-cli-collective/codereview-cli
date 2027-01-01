@@ -249,9 +249,9 @@ identity, or mismatched tool cannot establish success. A stable
 raw arguments, tool output, or failure text into the trace.
 
 For `cr_read`, `path` is the unchanged canonical repository-relative argument.
-Absolute, traversing, VCS metadata, noncanonical, or unavailable paths are
-omitted with a provenance issue rather than normalized into another file's
-evidence. This collection is independent of reviewer assignments: context
+Missing, invalid or ambiguous path arguments are omitted, including
+absolute paths, traversal, VCS metadata and noncanonical paths. A recorded
+path alone does not establish existence or a successful read. Context
 reads can be recorded without receiving assignment coverage. `read_view` is
 `file` for an ordinary read or `symlink` for an explicit `view="symlink"`
 request. Missing arguments and views outside this trace schema (including
@@ -282,10 +282,11 @@ clean `agent_settled`, parse, and process exit without cancellation. A complete 
 incomplete calls. The trace has its own bound and survives RPC/stderr log caps.
 
 Lifecycle metadata preserves the terminal invocation's trace for success,
-isolated failure, and cache reload. Each provider invocation/validation retry
-owns a separate trace; a fresh or resumed call does not inherit or union tool
-evidence from an earlier invocation. Pi itself still does not support provider
-session resume. Mutable trace snapshots are copied at response and lifecycle
+isolated failure, and cache reload. One Pi RPC adapter invocation owns one trace,
+including calls observed before an internal Pi retry. A structured-output
+validation retry starts another adapter invocation with its own trace.
+A new invocation never inherits or combines earlier tool evidence.
+Pi itself still does not support provider session resume. Mutable trace snapshots are copied at response and lifecycle
 boundaries.
 
 This is collection-only telemetry. A successful call is not proof that the

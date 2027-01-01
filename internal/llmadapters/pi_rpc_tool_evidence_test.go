@@ -168,7 +168,7 @@ func TestPiRPCTraceRejectsCaseFoldArgumentAliasesBeforeAttribution(t *testing.T)
 }
 
 func TestPiRPCTraceDoesNotNormalizeOrPersistUnsafePathArguments(t *testing.T) {
-	for _, path := range []string{"", "/private/file", "../file", "src/../file", "./file", "src//file", ".git/config", "src/.GIT/config", ".hg/config", "src/.HG/config", ".svn/config", "src/.SVN/config", "C:/private/file", `C:\private\file`, " file.go", "file.go ", "file\x00.go"} {
+	for _, path := range []string{"", "/private/file", "../file", "src/../file", "./file", "src//file", ".git/config", "src/.GIT/config", ".hg/config", "src/.HG/config", ".svn/config", "src/.SVN/config", ".\u017fvn/config", "C:/private/file", `C:\private\file`, " file.go", "file.go ", "file\x00.go"} {
 		t.Run(fmt.Sprintf("%q", path), func(t *testing.T) {
 			var trace piRPCReviewerToolTrace
 			args, err := json.Marshal(map[string]string{"path": path})
