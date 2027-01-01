@@ -22,12 +22,15 @@ const (
 
 	// KindReview marks artifacts for a full review run.
 	KindReview = "review"
+	// KindPreflight marks an author check that ordinary reviews cannot resume.
+	KindPreflight = "preflight"
 	// KindThreadResponse marks artifacts for a response-only thread lifecycle run.
 	KindThreadResponse = "thread_response"
 )
 
 var markerFileByKind = map[string]string{
 	KindReview:         "review-run.json",
+	KindPreflight:      "preflight-run.json",
 	KindThreadResponse: "thread-response-run.json",
 }
 
@@ -208,6 +211,15 @@ func (p Paths) WorkbenchMetadataPath() string {
 // fresh canonical UUID attempt. It does not create the directory; the caller's
 // publisher must reserve it exclusively before writing.
 func (p Paths) IdentityShadowAttempt(attemptID string) (string, error) {
+	return p.diagnosticAttempt("identity-shadow", attemptID)
+}
+
+// JudgeAttempt returns a fresh path inside the run's judge artifact directory.
+func (p Paths) JudgeAttempt(attemptID string) (string, error) {
+	return p.diagnosticAttempt("judge", attemptID)
+}
+
+func (p Paths) diagnosticAttempt(kind, attemptID string) (string, error) {
 	id, err := uuid.Parse(attemptID)
 	if err != nil || id.String() != attemptID {
 		return "", errors.New("runartifact: identity-shadow attempt ID must be a canonical UUID")
@@ -223,7 +235,7 @@ func (p Paths) IdentityShadowAttempt(attemptID string) (string, error) {
 		return "", errors.New("runartifact: run artifact root must be a real directory")
 	}
 
-	shadowRoot := filepath.Join(p.Dir, "identity-shadow")
+	shadowRoot := filepath.Join(p.Dir, kind)
 	if info, err := os.Lstat(shadowRoot); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", errors.New("runartifact: identity-shadow path must be a real directory")

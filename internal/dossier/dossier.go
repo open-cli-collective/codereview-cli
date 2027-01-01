@@ -281,6 +281,8 @@ var forbiddenDiscussionSummaryPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bfailed (?:build|builds|check|checks)\b`),
 }
 
+const changedFilesArtifact = "changed-files.json"
+
 // WriteRaw writes the source dossier artifacts used by Prepare.
 func WriteRaw(paths runartifact.Paths, in Inputs) error {
 	rawDir := filepath.Join(paths.DossierDir, "raw")
@@ -335,7 +337,7 @@ func WriteRaw(paths runartifact.Paths, in Inputs) error {
 
 	rawFiles := map[string]any{
 		"pr-context.json":         prContext,
-		"changed-files.json":      changedFiles,
+		changedFilesArtifact:      changedFiles,
 		"top-level-comments.json": topLevelComments,
 		"inline-threads.json":     inlineThreads,
 		"repo-context.json":       repoContext,
@@ -351,6 +353,16 @@ func WriteRaw(paths runartifact.Paths, in Inputs) error {
 		}
 	}
 	return nil
+}
+
+// WriteChangedFiles replaces the raw changed-file metadata WriteRaw wrote. The
+// pipeline calls it before Prepare when it recovers patches the host omitted.
+func WriteChangedFiles(paths runartifact.Paths, files []ChangedFile) error {
+	path, err := paths.DossierRawPath(changedFilesArtifact)
+	if err != nil {
+		return err
+	}
+	return writeDossierJSON(path, dossierChangedFiles(files))
 }
 
 // Prepare summarizes discussion and writes summary, final, and index artifacts.
@@ -381,7 +393,7 @@ func readRawDossierArtifacts(paths runartifact.Paths) (dossierRawArtifacts, erro
 	if err := readJSONFile(mustDossierRawPath(paths, "pr-context.json"), &out.PRContext); err != nil {
 		return dossierRawArtifacts{}, err
 	}
-	if err := readJSONFile(mustDossierRawPath(paths, "changed-files.json"), &out.ChangedFiles); err != nil {
+	if err := readJSONFile(mustDossierRawPath(paths, changedFilesArtifact), &out.ChangedFiles); err != nil {
 		return dossierRawArtifacts{}, err
 	}
 	if err := readJSONFile(mustDossierRawPath(paths, "repo-context.json"), &out.RepoContext); err != nil {

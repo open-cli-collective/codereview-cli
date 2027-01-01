@@ -1,8 +1,8 @@
 module github.com/open-cli-collective/codereview-cli
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/atotto/clipboard v0.1.4
@@ -15,7 +15,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/gobwas/glob v0.2.3
 	github.com/google/uuid v1.6.0
-	github.com/open-cli-collective/cli-common v0.5.1
+	github.com/open-cli-collective/cli-common v0.8.0
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/image v0.47.0

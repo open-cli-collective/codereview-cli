@@ -115,6 +115,11 @@ type PR struct {
 // UnifiedDiff is a provider-neutral unified diff payload.
 type UnifiedDiff struct {
 	Raw string
+	// Reconstructed reports that Raw was rebuilt from a per-file listing because
+	// the host did not serve the whole diff. Hosts leave the patch out of some
+	// listing entries without saying why, so an entry without hunks may be a text
+	// change whose content is missing rather than a binary file.
+	Reconstructed bool
 }
 
 // ProviderCaps advertises host features that affect posting choices.

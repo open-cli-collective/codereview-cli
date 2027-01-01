@@ -113,7 +113,8 @@ type ExistingThread struct {
 
 // Request is the pure input to Build.
 type Request struct {
-	PostMode PostMode
+	PostMode  PostMode
+	Preflight bool
 
 	ProviderCaps ProviderCaps
 	Diff         Diff
@@ -128,6 +129,11 @@ type Request struct {
 	// identity authored. A finding repeating one of them is demoted to the
 	// rollup rather than posted again.
 	ExistingThreads []ExistingThread
+	// AwaitingThreads are open finding threads this identity authored where
+	// a human replied and this identity answered last without resolving.
+	// Nothing re-analyzes such a thread until a human replies again, so an
+	// approving review closes it.
+	AwaitingThreads []AwaitingThread
 	EventOptions    EventOptions
 
 	NoDiff                        bool
@@ -170,7 +176,12 @@ type DiffFile struct {
 	Path    string
 	Binary  bool
 	Deleted bool
-	Hunks   []DiffHunk
+	// HostPatchOmitted reports that the host served no patch for this file and the
+	// hunks were recovered locally. Hosts can reject a comment on such a file, and
+	// one rejected comment can fail the whole review, so findings on it go in the
+	// rollup.
+	HostPatchOmitted bool
+	Hunks            []DiffHunk
 }
 
 // DiffHunk describes line ranges and fallback target metadata for one hunk.
@@ -186,10 +197,13 @@ type DiffHunk struct {
 
 // Plan is the complete pure action plan.
 type Plan struct {
-	Outcome          Outcome
-	RollupMarkdown   string
-	Actions          []Action
-	AnchoredFindings []AnchoredFinding
+	Outcome Outcome
+	// Incomplete means evidence or coverage was missing during the review.
+	Incomplete          bool
+	GuidanceUnavailable bool
+	RollupMarkdown      string
+	Actions             []Action
+	AnchoredFindings    []AnchoredFinding
 	// Summary is the derived rollup metadata the rendered markdown was
 	// built from; dry-run JSON exposes the same object.
 	Summary Summary
@@ -246,6 +260,9 @@ type builder struct {
 	maxInline    int
 	findingsByID map[review.FindingID]review.Finding
 	anchoredByID map[review.FindingID]AnchoredFinding
+	// approvalCloses are planner-decided closes of threads left waiting on
+	// this identity, set only when the review approves.
+	approvalCloses []review.ThreadAction
 }
 
 // Build turns validated review-domain values into a deterministic action plan.
@@ -393,6 +410,14 @@ func hasIncompleteReviewerCoverage(coverage []ReviewerCoverageSummary) bool {
 	return false
 }
 
+// AwaitingThread is an open finding thread left waiting on this identity.
+type AwaitingThread struct {
+	ThreadID string
+	// Path and Body are the opening finding, as in ExistingThread.
+	Path string
+	Body string
+}
+
 func newBuilder(req Request) (*builder, error) {
 	if !req.PostMode.Valid() {
 		return nil, fmt.Errorf("reviewplan: invalid post mode %q", req.PostMode)
@@ -471,10 +496,12 @@ func (b *builder) buildRepoGuidanceUnavailable() (Plan, error) {
 	}
 
 	return Plan{
-		Outcome:        OutcomeRequestChanges,
-		RollupMarkdown: body,
-		Actions:        []Action{submit},
-		Summary:        summary,
+		Outcome:             OutcomeRequestChanges,
+		Incomplete:          true,
+		GuidanceUnavailable: true,
+		RollupMarkdown:      body,
+		Actions:             []Action{submit},
+		Summary:             summary,
 	}, nil
 }
 
@@ -488,10 +515,12 @@ func (b *builder) buildReview() (Plan, error) {
 	}
 	event := effectiveReviewEvent(b.req.Rollup.ReviewEvent, ordered, b.req.EventOptions)
 	event = applySelfApprovalPolicy(event, b.req.EventOptions)
-	approvalWithheld := false
-	if event == review.ReviewEventApprove && (len(b.req.RunSummary.ReviewerFailures) > 0 || len(b.req.RunSummary.ThreadAnalysisFailures) > 0 || hasIncompleteReviewerCoverage(b.req.RunSummary.ReviewerCoverage)) {
+	incomplete := len(b.req.RunSummary.ReviewerFailures) > 0 ||
+		len(b.req.RunSummary.ThreadAnalysisFailures) > 0 ||
+		hasIncompleteReviewerCoverage(b.req.RunSummary.ReviewerCoverage)
+	approvalWithheld := event == review.ReviewEventApprove && incomplete
+	if approvalWithheld {
 		event = review.ReviewEventComment
-		approvalWithheld = true
 	}
 	outcome, err := OutcomeFromReviewEvent(event)
 	if err != nil {
@@ -500,9 +529,12 @@ func (b *builder) buildReview() (Plan, error) {
 
 	b.populateAnchoredFindings()
 	b.demoteFindingsAlreadyRaised()
+	if event == review.ReviewEventApprove {
+		b.approvalCloses = b.approvalClosesAwaitingThreads()
+	}
 
 	var actions []Action
-	threadReplies, resolves, err := b.threadActions()
+	threadReplies, resolves, err := b.threadActions(append(append([]review.ThreadAction(nil), b.req.ThreadActions...), b.approvalCloses...))
 	if err != nil {
 		return Plan{}, err
 	}
@@ -537,6 +569,7 @@ func (b *builder) buildReview() (Plan, error) {
 
 	return Plan{
 		Outcome:          outcome,
+		Incomplete:       incomplete,
 		RollupMarkdown:   rollupBody,
 		Actions:          actions,
 		AnchoredFindings: b.anchoredInInputOrder(),
@@ -660,6 +693,60 @@ func (b *builder) demoteFindingsAlreadyRaised() {
 	}
 }
 
+// approvalClosesAwaitingThreads resolves the threads left waiting on this
+// identity when the review approves. Thread analysis cannot read the code, so
+// it can answer a fix claim with "not yet verified", and nothing revisits the
+// thread until a human replies again. An approval is the reviewers' read of
+// the head: a thread they raised again by the same text stays open, and any
+// reworded repeat is reported by this review as its own finding.
+func (b *builder) approvalClosesAwaitingThreads() []review.ThreadAction {
+	if len(b.req.AwaitingThreads) == 0 || !b.req.ProviderCaps.ThreadResolution {
+		return nil
+	}
+	raised := make(map[string]struct{}, len(b.anchoredByID))
+	for _, anchored := range b.anchoredByID {
+		if key, ok := findingKey(anchored.FilePath, anchored.Body); ok {
+			raised[key] = struct{}{}
+		}
+	}
+	answered := make(map[string]struct{}, len(b.req.ThreadResponses)+len(b.req.ThreadActions))
+	for _, response := range b.req.ThreadResponses {
+		answered[response.ThreadID] = struct{}{}
+	}
+	for _, action := range b.req.ThreadActions {
+		answered[action.ThreadID] = struct{}{}
+	}
+	body := "Resolving: this review approved the head with no blocking finding, and its reviewers did not raise this finding again."
+	if sha := prref.ShortSHA(b.req.HeadSHA); sha != "" {
+		body = "Resolving: this review approved `" + sha + "` with no blocking finding, and its reviewers did not raise this finding again."
+	}
+	var out []review.ThreadAction
+	for _, thread := range b.req.AwaitingThreads {
+		if strings.TrimSpace(thread.ThreadID) == "" {
+			continue
+		}
+		if _, ok := answered[thread.ThreadID]; ok {
+			continue
+		}
+		key, ok := findingKey(thread.Path, thread.Body)
+		if !ok {
+			// Without a comparable opening finding the plan cannot tell
+			// whether this run raised it again, so the thread stays open.
+			continue
+		}
+		if _, again := raised[key]; again {
+			continue
+		}
+		out = append(out, review.ThreadAction{
+			ThreadID:               thread.ThreadID,
+			Decision:               review.ThreadDecisionSummarizeAndResolve,
+			Summary:                body,
+			SafeToResolveRationale: "approving review closes a thread left waiting on this identity",
+		})
+	}
+	return out
+}
+
 // findingKey identifies a finding by its file and its text, with everything
 // Build adds to a posted comment stripped back off, so a body read from the
 // host compares equal to the body about to be posted.
@@ -757,7 +844,7 @@ func (b *builder) anchorFinding(finding review.Finding) AnchoredFinding {
 		return anchored
 	}
 	anchored.FilePath = diffFile.Path
-	if diffFile.Binary || diffFile.Deleted {
+	if diffFile.Binary || diffFile.Deleted || diffFile.HostPatchOmitted {
 		return anchored
 	}
 	if finding.Anchor.Kind == review.AnchorKindLine && lineInHunk(diffFile, finding.Anchor.Side, finding.Anchor.Line) {
@@ -793,10 +880,10 @@ func (b *builder) findDiffFile(path string) (DiffFile, bool) {
 	return DiffFile{}, false
 }
 
-func (b *builder) threadActions() ([]Action, []Action, error) {
+func (b *builder) threadActions(threadActions []review.ThreadAction) ([]Action, []Action, error) {
 	var replies []Action
 	var resolves []Action
-	for _, thread := range b.req.ThreadActions {
+	for _, thread := range threadActions {
 		switch thread.Decision {
 		case review.ThreadDecisionSkip:
 			continue
@@ -996,7 +1083,7 @@ func (b *builder) renderRollup(ordered []review.Finding, anchored []AnchoredFind
 	// Rendered after the counts, not before them: the table of zeros is what
 	// misleads, so the explanation has to be the next thing read.
 	withheld := func() {
-		if approvalWithheld {
+		if approvalWithheld && !b.req.Preflight {
 			writeApprovalWithheld(&out, summary.Run.ReviewerFailures, summary.Run.ReviewerCoverage, summary.Run.ThreadAnalysisFailures)
 		}
 	}
@@ -1028,7 +1115,7 @@ func (b *builder) renderRollup(ordered []review.Finding, anchored []AnchoredFind
 		writeReviewerFailureDiagnostics(&out, summary.Run.ReviewerFailures)
 	}
 	writeThreadAnalysisDiagnostics(&out, summary.Run.ThreadAnalysisFailures)
-	writeThreadCountsLine(&out, summary.Threads)
+	writeThreadCountsLine(&out, summary.Threads, b.req.Preflight)
 	if b.req.Rollup.Fallback {
 		out.WriteString("\n---\n\n")
 		out.WriteString("> Note: The rollup step did not return valid output, so duplicate findings were not merged. The review event comes from finding severities and the review policy.\n")
@@ -1097,23 +1184,35 @@ func (b *builder) renderNoDiffRollup() string {
 func (b *builder) renderRepoGuidanceUnavailableRollup(summary Summary) string {
 	var out strings.Builder
 	rollupHeader(&out, b.req)
-	out.WriteString("Requesting changes because trusted repo-local review guidance could not be loaded from `.codereview/agents/` on the PR base branch.\n\n")
+	if b.req.Preflight {
+		out.WriteString("Preflight is incomplete because trusted repo-local review guidance could not be loaded from `.codereview/agents/` on the PR base branch.\n\n")
+	} else {
+		out.WriteString("Requesting changes because trusted repo-local review guidance could not be loaded from `.codereview/agents/` on the PR base branch.\n\n")
+	}
 	if reason := strings.TrimSpace(b.req.RepoGuidanceUnavailableReason); reason != "" {
 		out.WriteString(sanitize(reason))
 		out.WriteString("\n\n")
 	}
-	writeThreadCountsLine(&out, summary.Threads)
+	writeThreadCountsLine(&out, summary.Threads, b.req.Preflight)
 	writeRunFooter(&out, summary.Run, summary.Totals)
 	return strings.TrimSpace(out.String())
 }
 
 func rollupHeader(out *strings.Builder, req Request) {
-	out.WriteString("## Automated PR Review\n\n")
+	if req.Preflight {
+		out.WriteString("## PR Preflight\n\n")
+	} else {
+		out.WriteString("## Automated PR Review\n\n")
+	}
 	writeRunMetadata(out, req)
 	out.WriteString("### Summary\n\n")
 }
 
-func writeThreadCountsLine(out *strings.Builder, counts ThreadCounts) {
+func writeThreadCountsLine(out *strings.Builder, counts ThreadCounts, preflight bool) {
+	if preflight {
+		fmt.Fprintf(out, "*%d PR discussion threads considered. %d summarized.*\n", counts.Considered, counts.Summarized)
+		return
+	}
 	fmt.Fprintf(out, "*%d PR discussion threads considered. %d summarized; %d resolved.*\n", counts.Considered, counts.Summarized, counts.Resolved)
 }
 
@@ -1127,7 +1226,11 @@ func writeRunMetadata(out *strings.Builder, req Request) {
 	if strings.TrimSpace(req.Profile) != "" || strings.TrimSpace(req.PostingIdentity) != "" {
 		out.WriteString("**Profile:** `")
 		out.WriteString(sanitize(req.Profile))
-		out.WriteString("` - **Posting as:** `")
+		if req.Preflight {
+			out.WriteString("` - **Thread identity:** `")
+		} else {
+			out.WriteString("` - **Posting as:** `")
+		}
 		out.WriteString(sanitize(req.PostingIdentity))
 		out.WriteString("`\n")
 	}

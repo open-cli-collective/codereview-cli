@@ -18,10 +18,10 @@ func TestPruneDefaultRetentionSelectsLiveAndDryRunWindows(t *testing.T) {
 	layout := testLayout(t)
 	now := testNow()
 	store := &fakeStore{runs: []ledger.Run{
-		testRun(layout, "live-old", ledger.PostModeLive, now.Add(-91*24*time.Hour)),
-		testRun(layout, "live-new", ledger.PostModeLive, now.Add(-89*24*time.Hour)),
-		testRun(layout, "dry-old", ledger.PostModeDryRun, now.Add(-8*24*time.Hour)),
-		testRun(layout, "dry-new", ledger.PostModeDryRun, now.Add(-6*24*time.Hour)),
+		testRun(layout, "live-old", ledger.PostModeLive, now.Add(-4*24*time.Hour)),
+		testRun(layout, "live-new", ledger.PostModeLive, now.Add(-2*24*time.Hour)),
+		testRun(layout, "dry-old", ledger.PostModeDryRun, now.Add(-4*24*time.Hour)),
+		testRun(layout, "dry-new", ledger.PostModeDryRun, now.Add(-2*24*time.Hour)),
 	}}
 
 	result, err := Prune(context.Background(), Options{Layout: layout, Store: store, Now: func() time.Time { return now }}, PruneOptions{DryRun: true})
@@ -305,7 +305,7 @@ func TestShowSummarizesRunsAndOrphans(t *testing.T) {
 	backdate(t, orphan.ArtifactPath, now.Add(-2*OrphanGrace))
 	store := &fakeStore{runs: []ledger.Run{dry, live}}
 
-	stats, err := Show(context.Background(), Options{Layout: layout, Store: store, Now: testNow})
+	stats, err := Show(context.Background(), Options{Layout: layout, Store: store, Now: testNow}, RetentionPolicy{})
 	if err != nil {
 		t.Fatalf("Show: %v", err)
 	}
@@ -396,8 +396,13 @@ func testLayout(t *testing.T) statepaths.Layout {
 	return layout
 }
 
+// testRun returns a finished run. Tests of a run in progress clear Outcome:
+// the fixed test clock predates real file mtimes, so an unfinished run with
+// artifacts on disk always looks recently active.
 func testRun(layout statepaths.Layout, id string, mode ledger.PostMode, started time.Time) ledger.Run {
+	outcome := ledger.OutcomeApproved
 	return ledger.Run{
+		Outcome:         &outcome,
 		RunID:           id,
 		PRKey:           "github_owner_repo_1",
 		SHA:             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

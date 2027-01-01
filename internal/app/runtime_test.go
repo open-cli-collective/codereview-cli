@@ -1214,10 +1214,10 @@ func TestNewAdapterCreatesSupportedCLIAdapters(t *testing.T) {
 func TestAdapterConstructorsCoverLLMRuntimeSpecs(t *testing.T) {
 	want := make(map[config.LLMAdapter]struct{}, len(config.LLMRuntimeSpecs()))
 	wantFastModels := map[config.LLMAdapter][]string{
-		config.LLMAdapterClaudeCLI:    {"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"},
-		config.LLMAdapterAnthropicAPI: {"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"},
-		config.LLMAdapterOpenAIAPI:    {"gpt-5.4", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"},
-		config.LLMAdapterCodexCLI:     {"gpt-5.4", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"},
+		config.LLMAdapterClaudeCLI:    {"claude-fable-5-2", "claude-opus-5-5"},
+		config.LLMAdapterAnthropicAPI: {"claude-fable-5-2", "claude-opus-5-5"},
+		config.LLMAdapterOpenAIAPI:    {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"},
+		config.LLMAdapterCodexCLI:     {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"},
 	}
 	for _, spec := range config.LLMRuntimeSpecs() {
 		if _, duplicate := want[spec.Adapter]; duplicate {
@@ -1275,7 +1275,7 @@ func runtimeCatalogFixture(t *testing.T) (*modelcatalog.Catalog, string) {
 		files[name] = body
 	}
 	files["models.csv"] = append(files["models.csv"], []byte("openai-api-key,custom-review-model,low|medium,Y,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
-	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.1-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
+	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.2-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
 	files["pricing.csv"] = append(files["pricing.csv"], []byte("custom-review-model,standard,all,3,7,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03\ncustom-review-model,fast,all,4,8,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(source, name), body, 0o600); err != nil { // #nosec G703 -- source is under t.TempDir.

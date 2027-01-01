@@ -52,7 +52,7 @@ profile runs.
 To try the catalog without changing a profile, pass it for one dry run:
 
 ```bash
-cr review --dry-run --agents-dir ~/src/codereview-cli/starter-agents <pr-url>
+cr --profile work review --dry-run --agents-dir ~/src/codereview-cli/starter-agents <pr-url>
 ```
 
 `--agents-dir` adds to the profile's sources rather than replacing them, so

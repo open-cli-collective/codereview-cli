@@ -137,8 +137,10 @@ func (c *Client) GetDiff(ctx context.Context, ref gitprovider.PRRef) (gitprovide
 // files endpoint when the diff endpoint reports the diff is too large.
 //
 // This is a best-effort representation of the change:
-//   - Files whose patch GitHub omits (binary blobs or individually oversized
-//     files) are emitted as a header-only entry rather than hunks.
+//   - Files whose patch GitHub omits are emitted as a header-only entry rather
+//     than hunks. GitHub omits patches for binary blobs but also for some text
+//     files, so the result is marked Reconstructed and the pipeline fills those
+//     entries from its own checkout.
 //   - GitHub caps this listing at 3000 files; pull requests larger than that are
 //     still truncated.
 //
@@ -155,7 +157,7 @@ func (c *Client) reconstructPullDiff(ctx context.Context, ref gitprovider.PRRef)
 		return gitprovider.UnifiedDiff{}, gitprovider.WrapError(gitprovider.ErrDiffTooLarge, gitprovider.OperationGetDiff,
 			errors.New("github: diff exceeds the host size limit and the files endpoint returned no patches"))
 	}
-	return gitprovider.UnifiedDiff{Raw: raw}, nil
+	return gitprovider.UnifiedDiff{Raw: raw, Reconstructed: true}, nil
 }
 
 // reconstructUnifiedDiff synthesizes standard git-format unified diff text from

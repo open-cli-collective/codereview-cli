@@ -174,21 +174,26 @@ func regularBlob(entry treeEntry) bool {
 	return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755")
 }
 
-func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, map[string]treeEntry, error) {
-	command := gitCommand
-	if command == nil {
-		command = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
-			if dir != "" {
-				cmd.Dir = dir
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
-			}
-			return out, nil
-		}
+// gitCommandOrDefault returns command, or a plain git runner when it is nil.
+func gitCommandOrDefault(command func(context.Context, string, ...string) ([]byte, error)) func(context.Context, string, ...string) ([]byte, error) {
+	if command != nil {
+		return command
 	}
+	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+}
+
+func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, map[string]treeEntry, error) {
+	command := gitCommandOrDefault(gitCommand)
 	baseSHA = strings.ToLower(strings.TrimSpace(baseSHA))
 	headSHA = strings.ToLower(strings.TrimSpace(headSHA))
 	if !fullCommitOID(baseSHA) || !fullCommitOID(headSHA) {
@@ -328,6 +333,25 @@ func relocationMovePaths(moves []relocationMove) map[string]bool {
 	return paths
 }
 
+// reviewerAssignmentPaths is the set reviewers are assigned and coverage is
+// measured against: the reviewable paths, or, when a change has none, its
+// deleted and empty added paths. Such a change still needs a reviewer to read
+// the removal against the head tree. Those paths stay exempt from per-file
+// coverage, since there is no head body to read.
+func reviewerAssignmentPaths(patches []FilePatch, moves []relocationMove) []string {
+	if paths := relocationReviewablePatchPaths(patches, moves); len(paths) > 0 {
+		return paths
+	}
+	contentless := relocationContentlessPaths(patches, moves)
+	paths := make([]string, 0, len(contentless))
+	for path := range contentless {
+		paths = append(paths, path)
+	}
+	return copySortedStrings(paths)
+}
+
+// relocationReviewablePatchPaths returns the changed paths with a head body to
+// review, plus verified relocation destinations.
 func relocationReviewablePatchPaths(patches []FilePatch, moves []relocationMove) []string {
 	contentless := contentlessPatchPaths(patches)
 	for _, patch := range patches {
@@ -399,7 +423,9 @@ func validatePatchlessRenames(patches []FilePatch, moves []relocationMove, base,
 		certified[move.OldPath+"\x00"+move.Path] = true
 	}
 	for _, patch := range patches {
-		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 {
+		// A binary marker reports a content change that never has hunks. The file
+		// stays an ordinary assigned review obligation, as a rename with hunks does.
+		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 || patch.Binary {
 			continue
 		}
 		if certified[patch.OldPath+"\x00"+patch.Path] {

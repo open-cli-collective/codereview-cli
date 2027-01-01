@@ -73,9 +73,11 @@ type OpenRequest struct {
 	Warnings                          io.Writer
 	PRRef                             gitprovider.PRRef
 	PRURL                             string
+	Preflight                         bool
 	RequireOpinionatedReviewAuthority bool
 	IdentityShadow                    bool
 	IdentityShadowConfigPath          string
+	JudgeConfigPath                   string
 	// CheckAgentSourceFreshness reports profile agent sources that are behind
 	// their upstream or cannot be checked, before the runtime is assembled.
 	CheckAgentSourceFreshness bool
@@ -264,7 +266,12 @@ func Open(ctx context.Context, req OpenRequest) (Runtime, error) {
 		identityShadowObserver = deps.NewIdentityShadowObserver(identityshadow.Options{
 			ConfigPath:          req.IdentityShadowConfigPath,
 			Warnings:            req.Warnings,
-			ResolveSystemOneKey: identityShadowSystemOneKeyResolver(req.Config, stores),
+			ResolveSystemOneKey: identityShadowSystemOneKeyResolver(req.Config, req.ProfileName, stores),
+		})
+	} else if req.JudgeConfigPath != "" {
+		identityShadowObserver = identityshadow.NewPriorJudgeObserver(identityshadow.JudgeOptions{
+			ConfigPath: req.JudgeConfigPath, Warnings: req.Warnings,
+			ResolveKey: identityJudgeKeyResolver(req.Config, req.ProfileName, stores),
 		})
 	}
 	runner := buildReviewRunner(ledgerStore, repoProvider, postingProvider, adapter, profile, limiter, layout, req.Warnings, req.Progress, dispatcher, req, command, gitCommand, deps.ResolveRepoRoot, identityShadowObserver)
@@ -434,23 +441,24 @@ func buildReviewRunner(ledgerStore *ledger.Store, repoProvider gitprovider.GitPr
 	liveProvider := runtimeProvider{read: repoProvider, write: postingProvider}
 	writeRetry := outbox.DefaultWriteRetry(writeRetryProgress(logger, command))
 	pipelineOpts := pipeline.Options{
-		Provider:              repoProvider,
-		Adapter:               adapter,
-		Catalog:               profile.LLM.Catalog(),
-		Store:                 ledgerStore,
-		NamedSessions:         ledgerStore,
-		Layout:                layout,
-		Warnings:              warnings,
-		TaskProgress:          taskProgress,
-		ReviewProgress:        newPipelineReviewerProgress(logger, command),
-		MaxAgents:             req.MaxAgents,
-		MaxConcurrency:        req.MaxConcurrency,
-		Retention:             req.Retention,
-		RetentionManualOnly:   req.RetentionManualOnly,
-		KeepWorkbench:         req.KeepWorkbench,
-		CaptureReportIdentity: req.IdentityShadow,
-		ResolveRepoRoot:       resolveRepoRoot,
-		GitCommand:            gitCommand,
+		Provider:                       repoProvider,
+		Adapter:                        adapter,
+		Catalog:                        profile.LLM.Catalog(),
+		Store:                          ledgerStore,
+		NamedSessions:                  ledgerStore,
+		Layout:                         layout,
+		Warnings:                       warnings,
+		TaskProgress:                   taskProgress,
+		ReviewProgress:                 newPipelineReviewerProgress(logger, command),
+		MaxAgents:                      req.MaxAgents,
+		MaxConcurrency:                 req.MaxConcurrency,
+		Retention:                      req.Retention,
+		RetentionManualOnly:            req.RetentionManualOnly,
+		KeepWorkbench:                  req.KeepWorkbench,
+		CaptureReportIdentity:          req.IdentityShadow || req.JudgeConfigPath != "",
+		CaptureFreshReportIdentityOnly: req.JudgeConfigPath != "",
+		ResolveRepoRoot:                resolveRepoRoot,
+		GitCommand:                     gitCommand,
 		ThreadCheckpoint: func(ctx context.Context, run ledger.Run, pipelineReq pipeline.Request) error {
 			result, err := outbox.PostCheckpoint(ctx, outbox.Options{Store: ledgerStore, Provider: liveProvider, Limiter: limiter}, outbox.Request{
 				Run:                             run,
@@ -493,10 +501,12 @@ func buildReviewRunner(ledgerStore *ledger.Store, repoProvider gitprovider.GitPr
 			WriteRetry:   writeRetry,
 			Layout:       layout,
 			TaskProgress: taskProgress,
+			Warnings:     warnings,
 			NewActionID:  pipelineOpts.NewActionID,
 		},
 		hooks:          dispatcher,
 		identityShadow: identityShadowObserver,
+		judgeEnabled:   req.JudgeConfigPath != "",
 	}
 }
 
@@ -667,6 +677,7 @@ type reviewRunner struct {
 	respond        threadrespond.Options
 	hooks          *hookDispatcher
 	identityShadow identityshadow.Observer
+	judgeEnabled   bool
 }
 
 func (r reviewRunner) DryRun(ctx context.Context, req pipeline.Request) (pipeline.Result, error) {

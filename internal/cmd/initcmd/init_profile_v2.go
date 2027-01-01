@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/huh"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
-	"github.com/open-cli-collective/codereview-cli/internal/modelcatalog"
 )
 
 type bubbleTeaInitProfileV2Prompter struct {
@@ -180,7 +179,7 @@ type initProfileV2ReadOnlyState struct {
 	gitScopes              map[string]initGitScopeDraft
 	reviewerEntities       map[string]initReviewerEntityDraft
 	llmRuntimes            map[string]initLLMRuntimeDraft
-	catalog                *modelcatalog.Catalog
+	config                 config.File
 	credentialStoreOptions []huh.Option[string]
 	selectedGitScope       string
 	result                 initProfileV2EditorResult
@@ -196,7 +195,7 @@ func newInitProfileV2ReadOnlyModel(editor initProfileV2Editor, width, height int
 		gitScopes:              maps.Clone(editor.GitScopes),
 		reviewerEntities:       maps.Clone(editor.ReviewerEntities),
 		llmRuntimes:            maps.Clone(editor.LLMRuntimes),
-		catalog:                editor.catalog,
+		config:                 editor.config,
 		credentialStoreOptions: append([]huh.Option[string](nil), editor.CredentialStoreOptions...),
 		selectedGitScope:       selectedGitScope,
 	}
@@ -337,12 +336,7 @@ func initProfileV2ReadOnlyEditor(ctx initPromptContext, selection string) (initP
 	initProfileV2AppendLLMStorageSection(&document, storeOptions, draft.LLMCredentialStore, draft.LLMCredentialRef, !initLLMStorageLabelRelevant(selectedLLMRuntime, llmRuntimes))
 	document.addEditableSelect(initProfileV2FieldReviewerModelTier, initReviewerModelTierTitle, initReviewerModelTierDescription, initReviewerModelTierOptions(), draft.LLMReviewerModelTier)
 	initProfileV2AppendModelMapSection(&document, modelMapLLM, draft.ModelMap)
-	profileNameInput := initProfileV2ProfileNameInput(ctx, selectedExistingProfile, draft)
-	profileNameValidate := validateProfileName
-	if selectedExistingProfile == nil && strings.TrimSpace(profileNameInput) == "" {
-		profileNameValidate = validateOptionalProfileName
-	}
-	document.addEditableInput(initProfileV2FieldProfileName, "Profile name", "Human-friendly name for this review profile.", profileNameInput, profileNameValidate)
+	document.addEditableInput(initProfileV2FieldProfileName, "Profile name", "Human-friendly name for this review profile.", draft.ProfileName, validateProfileName)
 	initProfileV2AppendAgentSourcesSection(&document, draft.AgentSources)
 	initProfileV2AppendReviewPolicySection(&document, draft.ReviewPolicy, initProfileV2ReviewerEntityKindForSelection(selectedReviewerEntity, ctx.ReviewerEntities) == initReviewerEntityKindGitHubApp)
 	initProfileV2AppendProfileActionSection(&document)
@@ -354,28 +348,11 @@ func initProfileV2ReadOnlyEditor(ctx initPromptContext, selection string) (initP
 		GitScopes:              maps.Clone(ctx.GitScopes),
 		ReviewerEntities:       maps.Clone(ctx.ReviewerEntities),
 		LLMRuntimes:            maps.Clone(llmRuntimes),
-		catalog:                ctx.ExistingConfig.Catalog(),
+		config:                 ctx.ExistingConfig,
 		CredentialStoreOptions: storeOptions,
 		SelectedGitScope:       selectedGitScope,
 		Document:               document,
 	}, nil
-}
-
-func validateOptionalProfileName(value string) error {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	return validateProfileName(value)
-}
-
-func initProfileV2ProfileNameInput(ctx initPromptContext, existingProfile *config.Profile, draft initDraft) string {
-	if existingProfile != nil {
-		return draft.ProfileName
-	}
-	if strings.TrimSpace(ctx.RequestedProfileName) == initialInitProfileName && strings.TrimSpace(draft.ProfileName) == initialInitProfileName {
-		return ""
-	}
-	return draft.ProfileName
 }
 
 func initProfileV2Selection(ctx initPromptContext, selection string) (string, *config.Profile, string) {
@@ -423,7 +400,7 @@ type initProfileV2Editor struct {
 	GitScopes              map[string]initGitScopeDraft
 	ReviewerEntities       map[string]initReviewerEntityDraft
 	LLMRuntimes            map[string]initLLMRuntimeDraft
-	catalog                *modelcatalog.Catalog
+	config                 config.File
 	CredentialStoreOptions []huh.Option[string]
 	SelectedGitScope       string
 	Document               initProfileV2Document
@@ -721,6 +698,12 @@ func (m initProfileV2ReadOnlyModel) validatedDraft() (initDraft, error) {
 		}
 		draft.LLMCredentialStore = initCredentialStoreDraftValue(m.document.selectedValue(initProfileV2FieldLLMCredentialStore))
 		draft.LLMCredentialRef = llmName
+		if m.document[m.document.fieldIndexByID(initProfileV2FieldLLMCredentialName)].AutoManaged && strings.TrimSpace(m.llmRuntimes[selectedLLMRuntime].CredentialRef) == "" {
+			owner := firstNonEmpty(draft.OriginalProfileName, profileName)
+			if err := checkDerivedDefinitionCredential(m.config, owner, config.CredentialLocation{}, initCredentialLocation(draft.LLMCredentialStore, llmName)); err != nil {
+				return draft, err
+			}
+		}
 	} else {
 		draft.LLMCredentialStore = initCredentialStoreDefaultID()
 		draft.LLMCredentialRef = ""
@@ -733,7 +716,7 @@ func (m initProfileV2ReadOnlyModel) validatedDraft() (initDraft, error) {
 			Provider: config.LLMProvider(draft.LLMProvider),
 			Auth:     config.LLMAuth(draft.LLMAuth),
 			Adapter:  config.LLMAdapter(draft.LLMAdapter),
-		}.WithCatalog(m.catalog)
+		}.WithCatalog(m.config.Catalog())
 		draft.ModelMapSet = true
 		draft.ModelMap = initProfileV2ModelMapFromDocument(llm, m.document)
 	}
@@ -881,7 +864,7 @@ func (m *initProfileV2ReadOnlyModel) syncModelMapFields() {
 		return
 	}
 	selectedLLMRuntime := m.document.selectedValue(initProfileV2FieldLLMRuntime)
-	llm := initProfileEditorModelMapLLM(m.draft, selectedLLMRuntime, m.llmRuntimes, m.catalog)
+	llm := initProfileEditorModelMapLLM(m.draft, selectedLLMRuntime, m.llmRuntimes, m.config.Catalog())
 	existing := copyModelMap(m.draft.ModelMap)
 	effective := config.EffectiveModelMap(applyModelMapToLLM(llm, existing))
 	builtIns := config.BuiltInModelMapFor(llm.Catalog(), llm.Provider, llm.Adapter)

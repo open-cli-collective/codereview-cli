@@ -442,6 +442,24 @@ func TestPromptForInputCarriesSensitiveValueRule(t *testing.T) {
 	}
 }
 
+// Thread analysis has no workspace and nothing revisits a thread it leaves
+// open, so the prompt must not let it defer a described fix to a later pass.
+func TestPromptForInputForbidsDeferringToALaterPass(t *testing.T) {
+	prompt, err := promptForInput(analysisInputForThread("thread-1", promptThread("Fixed in abc1234: the guard now rejects empty input, with a test.")))
+	if err != nil {
+		t.Fatalf("promptForInput: %v", err)
+	}
+	for _, want := range []string{
+		threadAccessRule,
+		"use acknowledge with resolve true",
+		"use clarify and ask for the specific change",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 func TestPromptForInputEnumeratesSchemaVersion(t *testing.T) {
 	prompt, err := promptForInput(analysisInputForThread("thread-1", promptThread("human reply")))
 	if err != nil {

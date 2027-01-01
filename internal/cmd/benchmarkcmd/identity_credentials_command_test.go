@@ -95,21 +95,23 @@ func identityCredentialTestConfig(includeDeclaredGitRef bool) config.File {
 			},
 		},
 	}}}
-	if includeDeclaredGitRef {
-		cfg.Profiles = map[string]config.Profile{
-			"alpha": {
-				Git: config.GitConfig{
-					Host:       "github.com",
-					AuthMode:   config.GitAuthModePAT,
-					Credential: config.CredentialLocation{Store: identityCredentialTestStoreID, Name: "codereview/alpha"},
-				},
-				LLM: config.LLMConfig{
-					Provider: config.LLMProviderAnthropic,
-					Auth:     config.LLMAuthSubscription,
-					Adapter:  config.LLMAdapterClaudeCLI,
-				},
+	profileUsing := func(credential string) config.Profile {
+		return config.Profile{
+			Git: config.GitConfig{
+				Host:       "github.com",
+				AuthMode:   config.GitAuthModePAT,
+				Credential: config.CredentialLocation{Store: identityCredentialTestStoreID, Name: credential},
+			},
+			LLM: config.LLMConfig{
+				Provider: config.LLMProviderAnthropic,
+				Auth:     config.LLMAuthSubscription,
+				Adapter:  config.LLMAdapterClaudeCLI,
 			},
 		}
+	}
+	cfg.Profiles = map[string]config.Profile{"home": profileUsing("codereview/home")}
+	if includeDeclaredGitRef {
+		cfg.Profiles["alpha"] = profileUsing("codereview/alpha")
 	}
 	return cfg
 }
@@ -181,10 +183,10 @@ func newIdentityCredentialCommand(t *testing.T, configPath string) (*cobra.Comma
 	return cmd, state
 }
 
-func executeIdentityCredentialRun(t *testing.T, configPath, suitePath, resultsDir string, selection ...string) (*identityCredentialCommandState, error) {
+func executeIdentityCredentialRun(t *testing.T, profileName, configPath, suitePath, resultsDir string, selection ...string) (*identityCredentialCommandState, error) {
 	t.Helper()
 	cmd, state := newIdentityCredentialCommand(t, configPath)
-	args := []string{"benchmark", "run", suitePath}
+	args := []string{"--profile", profileName, "benchmark", "run", suitePath}
 	args = append(args, selection...)
 	args = append(args, "--max-calls", "1", "--results-dir", resultsDir)
 	return state, root.Execute(cmd, args)
@@ -254,7 +256,7 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 
 	t.Run("direct provider selection", func(t *testing.T) {
 		resultsDir := filepath.Join(base, "results-direct")
-		state, err := executeIdentityCredentialRun(t, configPath, suitePath, resultsDir,
+		state, err := executeIdentityCredentialRun(t, "home", configPath, suitePath, resultsDir,
 			"--provider", "alpha", "--model", "provider/model-test")
 		if err != nil {
 			t.Fatalf("benchmark run direct provider selection: %v", err)
@@ -264,7 +266,7 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 
 	t.Run("candidate provider selection", func(t *testing.T) {
 		resultsDir := filepath.Join(base, "results-candidate")
-		state, err := executeIdentityCredentialRun(t, configPath, suitePath, resultsDir, "--candidate", "selected")
+		state, err := executeIdentityCredentialRun(t, "home", configPath, suitePath, resultsDir, "--candidate", "selected")
 		if err != nil {
 			t.Fatalf("benchmark run candidate provider selection: %v", err)
 		}
@@ -273,7 +275,7 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 
 	t.Run("missing secret", func(t *testing.T) {
 		missingSuite, _ := writeIdentityCredentialSuite(t, filepath.Join(base, "missing-secret"), identityCredentialTestStoreID, "codereview/missing", identityCredentialTestStoreID, "codereview/beta")
-		state, err := executeIdentityCredentialRun(t, configPath, missingSuite, filepath.Join(base, "results-missing-secret"),
+		state, err := executeIdentityCredentialRun(t, "home", configPath, missingSuite, filepath.Join(base, "results-missing-secret"),
 			"--provider", "alpha", "--model", "provider/model-test")
 		if err == nil {
 			t.Fatal("benchmark run succeeded without the selected secret")
@@ -285,7 +287,7 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 	t.Run("invalid credential ref", func(t *testing.T) {
 		invalidSuite, _ := writeIdentityCredentialSuite(t, filepath.Join(base, "invalid-ref"), identityCredentialTestStoreID, "other/invalid", identityCredentialTestStoreID, "codereview/beta")
 		resultsDir := filepath.Join(base, "results-invalid-ref")
-		state, err := executeIdentityCredentialRun(t, configPath, invalidSuite, resultsDir,
+		state, err := executeIdentityCredentialRun(t, "home", configPath, invalidSuite, resultsDir,
 			"--provider", "alpha", "--model", "provider/model-test")
 		if err == nil {
 			t.Fatal("benchmark run accepted an invalid credential ref")
@@ -299,7 +301,7 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 	t.Run("missing configured store", func(t *testing.T) {
 		missingStoreSuite, _ := writeIdentityCredentialSuite(t, filepath.Join(base, "missing-store"), "missing-store", "codereview/alpha", identityCredentialTestStoreID, "codereview/beta")
 		resultsDir := filepath.Join(base, "results-missing-store")
-		state, err := executeIdentityCredentialRun(t, configPath, missingStoreSuite, resultsDir,
+		state, err := executeIdentityCredentialRun(t, "home", configPath, missingStoreSuite, resultsDir,
 			"--provider", "alpha", "--model", "provider/model-test")
 		if err == nil {
 			t.Fatal("benchmark run accepted a missing configured store")
@@ -316,12 +318,20 @@ func TestBenchmarkRunResolvesIdentityCredentialsThroughConfiguredFileStore(t *te
 			t.Fatalf("declared Git ref keys = %v, err=%v; want only %s", declaredKeys, keysErr, credentials.GitTokenKey)
 		}
 		resultsDir := filepath.Join(base, "results-conflicting-ref")
-		state, err := executeIdentityCredentialRun(t, conflictingConfigPath, suitePath, resultsDir,
+		state, err := executeIdentityCredentialRun(t, "alpha", conflictingConfigPath, suitePath, resultsDir,
 			"--provider", "alpha", "--model", "provider/model-test")
 		if err == nil {
 			t.Fatal("benchmark run accepted an identity key under a declared Git-only credential ref")
 		}
 		assertNoIdentityCredentialProviderActivity(t, state)
 		assertIdentityCredentialAuthPreflight(t, resultsDir, identityCredentialTestStoreID, "codereview/alpha")
+
+		resultsDir = filepath.Join(base, "results-other-profile")
+		state, err = executeIdentityCredentialRun(t, "home", conflictingConfigPath, suitePath, resultsDir,
+			"--provider", "alpha", "--model", "provider/model-test")
+		if err == nil {
+			t.Fatal("benchmark run for home read a credential that belongs to alpha")
+		}
+		assertNoIdentityCredentialProviderActivity(t, state)
 	})
 }

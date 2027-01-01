@@ -440,6 +440,11 @@ func analysisInputForThread(threadID string, thread threadcontext.Thread) analys
 	}
 }
 
+// threadAccessRule states what thread analysis can see. It has no repository
+// workspace, and a full review re-analyzes a thread only after a new human
+// reply, so a reply that waits on a later check leaves the thread open for good.
+const threadAccessRule = "You see only this thread. You cannot read the repository, the diff or any commit. No later review pass revisits a thread after your reply unless a human replies again, so never say that a later or next review pass, or anyone, will check, verify or confirm the fix."
+
 func promptForInput(input analysisInput) (string, error) {
 	contextJSON, err := json.MarshalIndent(input, "", "  ")
 	if err != nil {
@@ -459,6 +464,9 @@ func promptForInput(input analysisInput) (string, error) {
 		"Use acknowledge or concede when replying to a human and optionally resolving with a durable summary.",
 		"Use clarify when a human-facing question is needed and do not resolve.",
 		"Use summarize only when no reply is needed and the thread should be resolved with a durable summary.",
+		threadAccessRule,
+		"When the human reply says the finding is fixed and names a change that addresses it, such as a commit, the changed behavior, quoted lines or a new test, use acknowledge with resolve true. If the fix is not there, a later full review reads the code and reports the issue again.",
+		"When the claimed fix is vague or does not address the finding, use clarify and ask for the specific change.",
 		llm.SensitiveValueRule,
 		"Thread context JSON:",
 		string(contextJSON),
