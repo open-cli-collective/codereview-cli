@@ -77,6 +77,9 @@ func TestPreviewMissingFindingData(t *testing.T) {
 		t.Fatalf("explicit empty report: %s", errOut)
 	}
 	for _, bad := range []string{
+		strings.Replace(clean, `"fail_on_triggered":false`, `"fail_on_triggered":true`, 1),
+		strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_broad","skipped_files":["x"]}]},"reviewers":`, 1),
+		strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_constrained","missing_files":["x"]}]},"reviewers":`, 1),
 		strings.Replace(clean, `"findings":null,`, "", 1),
 		strings.Replace(clean, `,"findings":0`, "", 1),
 		strings.Replace(clean, `"findings":0`, `"findings":null`, 1),

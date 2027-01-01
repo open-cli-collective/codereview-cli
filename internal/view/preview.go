@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
+
 	"strings"
 
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
@@ -107,6 +107,9 @@ func DecodePreview(data []byte) (reviewplan.DecisionPreview, error) {
 		if len(r.RawFindings) == 0 || json.Unmarshal(r.RawFindings, &r.Findings) != nil {
 			return reviewplan.DecisionPreview{}, errors.New("missing or invalid findings")
 		}
+		if *r.FailOn && len(r.Findings) == 0 {
+			return reviewplan.DecisionPreview{}, errors.New("threshold triggered without findings")
+		}
 		p, err = r.dryPreview()
 	} else {
 		p, err = r.gatePreview()
@@ -201,11 +204,21 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		if strings.TrimSpace(c.AgentID) == "" || strings.TrimSpace(c.Status) == "" {
 			return empty, errors.New("missing reviewer coverage metadata")
 		}
-		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status})
+		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status, SkippedFiles: c.SkippedFiles, MissingFiles: c.MissingFiles})
+	}
+	failed := make(map[string]bool)
+	if r.Context != nil {
+		for _, id := range r.Context.FailedReviewers {
+			if strings.TrimSpace(id) == "" || failed[id] {
+				return empty, errors.New("missing or duplicate failed reviewer ID")
+			}
+			failed[id] = true
+			run.ReviewerFailures = append(run.ReviewerFailures, reviewplan.ReviewerFailureSummary{AgentID: id})
+		}
 	}
 	produced := reviewplan.ReviewersProducedResults(run.ReviewerCoverage)
 	for _, id := range r.Summary.Run.SelectedReviewers {
-		if _, ok := produced[id]; !ok && (r.Context == nil || !slices.Contains(r.Context.FailedReviewers, id)) {
+		if _, ok := produced[id]; !ok && !failed[id] {
 			return empty, errors.New("selected reviewer coverage missing")
 		}
 	}
@@ -220,7 +233,7 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		}
 		reviewers[row.Name] = true
 		kept += *row.Findings
-		if row.Ran != nil && !*row.Ran {
+		if row.Ran != nil && !*row.Ran && !failed[row.Name] {
 			run.ReviewerFailures = append(run.ReviewerFailures, reviewplan.ReviewerFailureSummary{AgentID: row.Name})
 		}
 	}
@@ -234,12 +247,6 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		}
 	}
 	if r.Context != nil {
-		for _, id := range r.Context.FailedReviewers {
-			if strings.TrimSpace(id) == "" {
-				return empty, errors.New("missing failed reviewer ID")
-			}
-			run.ReviewerFailures = append(run.ReviewerFailures, reviewplan.ReviewerFailureSummary{AgentID: id})
-		}
 		if r.Context.RetainedIDs == nil || len(r.Context.RetainedIDs) != kept {
 			return empty, errors.New("retained IDs conflict with reviewer counts")
 		}
