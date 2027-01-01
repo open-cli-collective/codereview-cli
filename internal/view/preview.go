@@ -16,9 +16,10 @@ import (
 
 // DecisionContext records the information that a summary count alone cannot recover.
 type DecisionContext struct {
-	FailedReviewers []string `json:"failed_reviewers,omitempty"`
-	RetainedIDs     []string `json:"retained_finding_ids"`
-	Incomplete      bool     `json:"incomplete"`
+	GuidanceUnavailable bool     `json:"guidance_unavailable,omitempty"`
+	FailedReviewers     []string `json:"failed_reviewers,omitempty"`
+	RetainedIDs         []string `json:"retained_finding_ids"`
+	Incomplete          bool     `json:"incomplete"`
 }
 
 // IncludeDecisionContext adds the accepted rollup partition to opt-in JSON only.
@@ -33,7 +34,7 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result) {
 			ids = append(ids, f.FindingID.String())
 		}
 	}
-	r.DecisionContext = &DecisionContext{RetainedIDs: ids, Incomplete: result.Plan.Incomplete}
+	r.DecisionContext = &DecisionContext{GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: result.Plan.Incomplete}
 	for _, f := range result.Plan.Summary.Run.ReviewerFailures {
 		r.DecisionContext.FailedReviewers = append(r.DecisionContext.FailedReviewers, f.AgentID)
 	}
@@ -44,7 +45,7 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result) {
 type savedReview struct {
 	Context       *DecisionContext             `json:"decision_context"`
 	PriorApproval bool                         `json:"prior_approval"`
-	Run           ReviewRun                    `json:"run"`
+	Run           *ReviewRun                   `json:"run"`
 	Summary       *ReviewSummary               `json:"summary"`
 	Findings      []reviewplan.DecisionFinding `json:"findings"`
 	Actions       []struct {
@@ -57,19 +58,26 @@ type savedReview struct {
 			Event review.ReviewEvent `json:"event"`
 		} `json:"payload"`
 	} `json:"actions"`
-	FailOn   *bool         `json:"fail_on_triggered"`
-	Status   string        `json:"status"`
-	Decision string        `json:"decision"`
-	Outbox   *ReviewOutbox `json:"outbox"`
+	FailOn   *bool  `json:"fail_on_triggered"`
+	Status   string `json:"status"`
+	Decision string `json:"decision"`
+	Outbox   *struct {
+		Outcome        string `json:"outcome"`
+		ExitCode       *int   `json:"exit_code"`
+		Posted         *int   `json:"posted"`
+		Pending        *int   `json:"pending"`
+		FailedTerminal *int   `json:"failed_terminal"`
+		Aborted        *bool  `json:"aborted"`
+	} `json:"outbox"`
 }
 
-var previewSHA = regexp.MustCompile("^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
+var previewSHA = regexp.MustCompile("^[0-9a-fA-F]{7,64}$")
 
 // DecodePreview accepts a saved review report. A dry run has a bookkeeping
 // outcome of dry_run; the submit action carries the actual review event.
 func DecodePreview(data []byte) (reviewplan.DecisionPreview, error) {
 	var r savedReview
-	if err := json.Unmarshal(data, &r); err != nil || r.FailOn == nil {
+	if err := json.Unmarshal(data, &r); err != nil || r.Run == nil || r.FailOn == nil {
 		return reviewplan.DecisionPreview{}, errors.New("invalid review report")
 	}
 	for _, sha := range []string{r.Run.BaseSHA, r.Run.HeadSHA} {
@@ -98,14 +106,17 @@ func (r savedReview) gatePreview() (reviewplan.DecisionPreview, error) {
 		return empty, errors.New("expected a dry run or a recorded review gate")
 	}
 	box := r.Outbox
-	if box.Outcome != r.Run.Outcome || box.Aborted || box.Pending != 0 || box.FailedTerminal != 0 || box.ExitCode != 0 || *r.FailOn {
+	if box.Aborted == nil || box.Pending == nil || box.FailedTerminal == nil || box.ExitCode == nil || box.Posted == nil {
+		return empty, errors.New("missing gate completion metadata")
+	}
+	if box.Outcome != r.Run.Outcome || *box.Aborted || *box.Pending != 0 || *box.FailedTerminal != 0 || *box.ExitCode != 0 || *r.FailOn {
 		return empty, errors.New("gate did not finish successfully")
 	}
 	var action string
 	switch {
-	case !r.PriorApproval && r.Status == "approval_override_executed" && r.Decision == "approval_override" && r.Run.Outcome == "approved" && box.Posted > 0:
+	case !r.PriorApproval && r.Status == "approval_override_executed" && r.Decision == "approval_override" && r.Run.Outcome == "approved" && *box.Posted > 0:
 		action = "approval_override"
-	case r.Status == "early_exit" && r.Decision == "early_exit" && box.Posted == 0:
+	case r.Status == "early_exit" && r.Decision == "early_exit" && *box.Posted == 0:
 		switch {
 		case r.Run.Outcome == "approved" || (r.PriorApproval && r.Run.Outcome == ""):
 			action = "already_approved"
@@ -238,7 +249,11 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	}
 	// Unavailable repository guidance produces a change request without
 	// findings. It is a failed inspection, not a fabricated code defect.
-	gap := (r.Context != nil && r.Context.Incomplete) || r.Run.Outcome == "incomplete" || (outcome == reviewplan.OutcomeRequestChanges && len(r.Findings) == 0)
+	guidance := outcome == reviewplan.OutcomeRequestChanges && len(r.Findings) == 0
+	if r.Context != nil && r.Context.GuidanceUnavailable != guidance {
+		return empty, errors.New("review event conflicts with repository guidance state")
+	}
+	gap := (r.Context != nil && r.Context.Incomplete) || r.Run.Outcome == "incomplete" || guidance
 	p, err := reviewplan.ExplainDecision(outcome, retained, run, gap)
 	if err == nil && r.Context != nil && p.Incomplete != r.Context.Incomplete {
 		return empty, errors.New("inspection state conflicts with decision context")

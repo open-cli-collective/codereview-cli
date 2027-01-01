@@ -223,3 +223,48 @@ func TestPreviewPreservesPlannedThreadWrites(t *testing.T) {
 		t.Fatalf("expected unchanged report with reply and resolution, got %s", withContext)
 	}
 }
+
+func TestPreviewGateRequiresRecordedCompletion(t *testing.T) {
+	for _, field := range []string{"run", "exit_code", "pending", "posted", "failed_terminal", "aborted"} {
+		data, err := json.Marshal(ReviewLive{Status: "early_exit", Decision: "early_exit", PriorApproval: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report map[string]any
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+		target := report
+		if field != "run" {
+			target = report["outbox"].(map[string]any)
+		}
+		for _, missing := range []bool{true, false} {
+			if missing {
+				delete(target, field)
+			} else {
+				target[field] = nil
+			}
+			b, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodePreview(b); err == nil {
+				t.Fatalf("accepted missing or null %s", field)
+			}
+		}
+	}
+}
+
+func TestPreviewAbbreviatedRevisionsAndGuidance(t *testing.T) {
+	raw := dryReport(t, reviewplan.Request{RepoGuidanceUnavailable: true}, false, true)
+	raw = bytes.ReplaceAll(raw, []byte(previewHead), []byte("abcdef0"))
+	raw = bytes.ReplaceAll(raw, []byte(previewBase), []byte("abcde123"))
+	p, err := DecodePreview(raw)
+	if err != nil || p.HeadSHA != "abcdef0" || p.BaseSHA != "abcde123" {
+		t.Fatalf("%#v %v", p, err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("guidance_unavailable"), []byte("unknown"))
+	if _, err := DecodePreview(raw); err == nil {
+		t.Fatal("accepted unsupported change request")
+	}
+}

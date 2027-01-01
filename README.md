@@ -1677,12 +1677,15 @@ cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --incl
 Preview also accepts `review --dry-run --json` reports. Add
 `--include-decision-context` when saving either format to preserve the exact
 retained IDs after deduplication, including findings shown only in the rollup.
-The flag adds metadata only. **A normal live `review` still posts.** From live
+Without this metadata, ambiguous retained IDs after deduplication cause exit 2.
+Save a new report with the flag to include them. The flag adds metadata only. **A normal live `review` still posts.** From live
 JSON, preview accepts only completed approval overrides and prior-review exits.
-Older exits without a recorded approval are labeled as a prior review.
+Exits without a recorded approval, including those saved without the flag,
+are labeled as a prior review.
 Revisions are shown only when recorded.
 
-The first line shows the planned event and next action. JSON schema version 1
+The first line shows the planned event and next action. For live gates,
+the first line and JSON `outcome` show the gate status instead. JSON schema version 1
 includes `outcome`, `incomplete`, `advisory_count`, `fail_on_triggered` and a
 `next` array with supporting finding, reviewer or thread IDs. Multiple causes
 stay separate. A major or blocking finding with an explicit `kind` of `defect`

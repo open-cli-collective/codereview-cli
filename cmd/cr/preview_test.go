@@ -55,7 +55,7 @@ func TestPreviewRejectsConflictingOrMalformedReports(t *testing.T) {
 		strings.Replace(previewFixture, `"findings":1`, `"findings":0`, 1),
 		strings.Replace(previewFixture, `"severity":"blocking"`, `"severity":"invalid"`, 1),
 		strings.Replace(previewFixture, `"id":"f1"`, `"id":""`, 1),
-		strings.Replace(previewFixture, strings.Repeat("a", 40), "1234567", 1),
+		strings.Replace(previewFixture, strings.Repeat("a", 40), "123456", 1),
 		strings.Replace(previewFixture, `"head_sha":"a`, `"head_sha":"xxxa`, 1),
 		strings.Replace(previewFixture, `"fail_on_triggered":false`, `"fail_on_triggered":null`, 1),
 	} {
