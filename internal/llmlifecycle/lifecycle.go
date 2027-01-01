@@ -275,6 +275,12 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 	if err := validateRequest(req, decode); err != nil {
 		return result, err
 	}
+	if _, err := req.Paths.TaskDir(req.TaskID); err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(req.RunID) == "" && !req.AllowNoRunCache {
+		return result, fmt.Errorf("llmlifecycle: structured task %q requires a persisted run", req.TaskID)
+	}
 	// Resolve first-use case aliases to the same directory before locking.
 	// MkdirAll does not write when a read-only cache already exists.
 	if err := os.MkdirAll(req.Paths.LLMTasksDir, 0o700); err != nil {
@@ -295,12 +301,6 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 
 func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], error) {
 	var zero Result[T]
-	if err := validateRequest(req, decode); err != nil {
-		return zero, err
-	}
-	if strings.TrimSpace(req.RunID) == "" && !req.AllowNoRunCache {
-		return zero, fmt.Errorf("llmlifecycle: structured task %q requires a persisted run", req.TaskID)
-	}
 	if loaded, ok, err := loadStructuredLocked(ctx, req, decode); err != nil || ok {
 		return loaded, err
 	}

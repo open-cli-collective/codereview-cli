@@ -51,6 +51,8 @@ func (a progressAdapter) ReviewerWorkspaceMode() llm.ReviewerWorkspaceMode {
 
 func (a progressAdapter) SupportsCacheAccounting() bool { return a.adapter.SupportsCacheAccounting() }
 
+func (a progressAdapter) RequestCostEvidenceSource() string { return llm.RequestCostSource(a.adapter) }
+
 func (a progressAdapter) SupportsCostReporting() bool { return a.adapter.SupportsCostReporting() }
 
 func (a progressAdapter) Quota(ctx context.Context) (llm.Quota, bool, error) {

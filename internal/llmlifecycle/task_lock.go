@@ -35,7 +35,7 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	artifactDir := filepath.Dir(root)
 	lockDir := filepath.Join(artifactDir, taskLocksDir)
 	if ws := runartifact.FromDir(artifactDir).WorkspacesRoot; ws != "" {
-		lockDir = filepath.Join(statepaths.NewLayout(filepath.Dir(ws), "").LocksRoot(), "tasks")
+		lockDir = statepaths.NewLayout(filepath.Dir(ws), "").RunTaskLocks(artifactDir)
 	} else if filepath.Base(root) != "llm-tasks" {
 		dataRoot, err := statepaths.DataRoot()
 		if err != nil {

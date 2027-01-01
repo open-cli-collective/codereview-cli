@@ -428,7 +428,7 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			}
 			if meta.RequestCostEvidence != nil && b == nil {
 				costGap(c, llm.CostGapCheckpoint)
-			} else if meta.RequestCostEvidence != nil && (!meta.requestCostScopeValid || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
+			} else if b != nil && ((meta.RequestCostEvidence != nil && !meta.requestCostScopeValid) || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
 				costGap(c, llm.CostGapConflict)
 			}
 		}

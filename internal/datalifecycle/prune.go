@@ -125,6 +125,7 @@ func (p *pruner) pruneRun(run ledger.Run, missing bool) error {
 		return err
 	}
 	deleted = true
+	p.removeTaskLocks("run-" + statepaths.Encode(run.RunID))
 	if missing {
 		p.result.MissingArtifactRuns = append(p.result.MissingArtifactRuns, item)
 		return nil
@@ -138,6 +139,18 @@ func (p *pruner) pruneRun(run ledger.Run, missing bool) error {
 		p.warn("failed to remove artifacts for run %s at %s: %v", run.RunID, run.ArtifactPath, err)
 	}
 	return nil
+}
+
+// removeTaskLocks runs only while holding the exclusive run claim. A
+// crashed worker may have left empty lock files behind outside the run tree.
+func (p *pruner) removeTaskLocks(dir string) {
+	if !strings.HasPrefix(filepath.Base(dir), "run-") {
+		return
+	}
+	path := p.opts.Layout.RunTaskLocks(dir)
+	if err := os.RemoveAll(path); err != nil {
+		p.warn("failed to remove run task locks at %s: %v", path, err)
+	}
 }
 
 // sweepOrphanArtifacts removes run artifact directories no remaining row
@@ -164,6 +177,9 @@ func (p *pruner) sweepOrphanArtifacts(remaining []ledger.Run) error {
 		}
 		removeErr := p.opts.removeAll()(orphan.Path)
 		removed := removeErr == nil || errors.Is(removeErr, fs.ErrNotExist)
+		if removed {
+			p.removeTaskLocks(orphan.Path)
+		}
 		claim.release(removed)
 		if !removed {
 			p.warn("failed to remove orphan artifacts at %s: %v", orphan.Path, removeErr)

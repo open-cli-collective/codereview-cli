@@ -215,6 +215,13 @@ func (l Layout) ProfileLock(profile string) (string, error) {
 	return filepath.Join(l.LocksRoot(), "profiles", hex.EncodeToString(hash[:])+".lock"), nil
 }
 
+// RunTaskLocks returns the advisory lock directory for one run. Use the
+// artifact basename so orphan cleanup and execution agree without a ledger.
+func (l Layout) RunTaskLocks(artifactDir string) string {
+	id := sha256.Sum256([]byte(filepath.Base(artifactDir)))
+	return filepath.Join(l.LocksRoot(), "tasks", hex.EncodeToString(id[:]))
+}
+
 // RunActivityLocksRoot returns the directory holding per-run activity locks.
 func (l Layout) RunActivityLocksRoot() string {
 	return filepath.Join(l.LocksRoot(), "runs")

@@ -1514,3 +1514,51 @@ func TestRequestCostRetargetedAliasKeepsOriginalRoot(t *testing.T) {
 	}
 	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A")
 }
+
+func TestRequestCostInvalidRequestLeavesNoArtifacts(t *testing.T) {
+	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, root := range []string{"   ", "llm-tasks"} {
+		req.Paths.LLMTasksDir = root
+		req.RunID = ""
+		req.AllowNoRunCache = root != "llm-tasks"
+		if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil {
+			t.Fatal("invalid request accepted")
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected state: %v %v", entries, err)
+	}
+}
+
+func TestRequestCostBindingOnlyDetectsOlderCheckpoint(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok || meta.RequestCostCheckpoint == nil {
+		t.Fatal("missing binding")
+	}
+	meta.RequestCostEvidence = nil
+	meta.RequestCostCheckpoint.Sequence++
+	meta.RequestCostCheckpoint.Digest = strings.Repeat("c", 64)
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Value.OK || !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapConflict) {
+		t.Fatal("newer binding overlooked")
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err != nil {
+		t.Fatal(err)
+	}
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil || !slices.Contains(c.Evidence.Gaps, llm.CostGapConflict) {
+		t.Fatal("reset lost binding conflict")
+	}
+}
