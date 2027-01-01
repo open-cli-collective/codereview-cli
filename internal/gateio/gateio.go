@@ -890,6 +890,7 @@ func fetchReviewsUnlessApproved(ctx context.Context, provider outbox.LiveProvide
 		Status: StatusEarlyExit,
 		Decision: gate.Decision{
 			Kind:    gate.DecisionEarlyExit,
+			Outcome: gate.PROutcomeApproved,
 			Message: "review already approved",
 		},
 	}, nil

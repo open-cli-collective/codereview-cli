@@ -136,7 +136,7 @@ cr --profile work review --dry-run https://github.com/OWNER/REPO/pull/123
 ```
 
 These commands use no account and take no profile: `--help`, `--version`,
-`version`, `profiles`, `data`, `sessions`, `catalog`,
+`version`, `profiles`, `preview`, `data`, `sessions`, `catalog`,
 `config path`, `config route list`, `config resolve-profile`,
 `config retention`, `config credential-store`, and `benchmark validate`,
 `doctor`, `compare`, and `replay`.
@@ -1525,6 +1525,7 @@ Policy and output flags:
 | `--allow-self-approve` | Allow approval when the posting identity is the PR author. |
 | `--no-resolve-threads` | Do not plan thread-resolution actions. Also implied by profile `resolve_threads: never`. |
 | `--keep-workbench` | Retain the run checkout (`workbench/`) after a successful review, overriding `data.keep_workbench`. Pass `--keep-workbench=false` to force deletion even when the config sets it true. Failed and errored runs always retain their workbench. |
+| `--include-decision-context` | Include retained finding IDs and inspection state for dry runs, or recorded gate information for an early exit or override. Requires `--json`. A live review still posts. |
 | `--json` | Emit JSON. |
 
 #### Report identity shadow diagnostic
@@ -1655,10 +1656,108 @@ Live text output includes run ID, gate status, decision, outcome, PR, artifacts,
 and post counts. JSON output includes `run`, `status`, `decision`, `message`,
 `outbox`, `artifacts`, and `fail_on_triggered`.
 
+### `cr preview`
+
+Explain a saved review decision locally. Preview reads one JSON file or standard
+input (up to 16 MiB). It needs no profile, never follows artifact paths, and
+does not call a reviewer, contact a host, run hooks or create posts.
+
+```sh
+cr preview report.json
+cr preview --json - < report.json
+```
+
+To save a new report, run a separate preflight. This step runs your configured
+reviewers and can contact the host. Treat the full report as private. Use
+a fresh owner-only file to store finding bodies and rollup text.
+
+```sh
+report=$(mktemp) || exit 1
+status=0
+cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > "$report" || status=$?
+if [ "$status" -gt 1 ] || [ ! -s "$report" ]; then
+  echo "No usable preflight report" >&2
+  exit 1
+fi
+cr preview "$report"
+```
+
+Preview also accepts `review --dry-run --json` reports. Add
+`--include-decision-context` when saving either format to preserve the exact
+retained IDs after deduplication, including findings shown only in the rollup.
+Without this metadata, ambiguous retained IDs after deduplication cause exit 2.
+Save a new report with the flag to include them. The flag adds metadata only. **A normal live `review` still posts.** From live
+JSON, preview accepts only completed approval overrides and prior-review exits.
+Exits without a recorded approval, including those saved without the flag,
+are labeled as a prior review.
+Revisions are shown only when recorded.
+
+The first line shows the planned event and next action. For live gates,
+the first line and JSON `outcome` show the gate status instead. JSON schema version 1
+includes `outcome`, `incomplete`, `advisory_count`, `fail_on_triggered` and a
+`next` array with supporting finding, reviewer or thread IDs. Multiple causes
+stay separate. A major or blocking finding with an explicit `kind` of `defect`
+or `evidence` maps to `repair` or `supply_evidence`. Standard reports do not yet
+include this optional field. Missing and unknown kinds stay `unclassified`.
+Preview never infers intent from prose. Minor findings and nits are advisory.
+
+Validate `schema_version` before reading the result. Each `next` entry omits
+`finding_ids`, `reviewer_ids` and `thread_ids` when they do not apply.
+
+```json
+{
+  "schema_version": 1,
+  "head_sha": "abcdef0",
+  "source_outcome": "dry_run",
+  "outcome": "approved",
+  "incomplete": false,
+  "fail_on_triggered": false,
+  "advisory_count": 1,
+  "next": [{"action": "advisory", "finding_ids": ["f1"]}]
+}
+```
+
+An inspection step with `reason` set to `guidance_unavailable` indicates
+that the base branch’s `.codereview/agents/` definitions were unreadable or
+invalid. Check that directory first. This failure occurs before reviewers run.
+
+Version 1 uses the following values.
+
+| Field | Values |
+|---|---|
+| `outcome` for plans | `approved`, `comment`, `request_changes`, `nothing_to_review` |
+| `outcome` for gates | `early_exit`, `approval_override_executed` |
+| `next[].action` for plans | `repair`, `supply_evidence`, `unclassified`, `investigate_inspection`, `advisory`, `no_findings`, `no_diff` |
+| `next[].action` for gates | `already_approved`, `prior_review`, `approval_override` |
+
+For plans, `source_outcome` is `dry_run` or `incomplete`. The latter identifies
+an incomplete preflight. Saving an incomplete preflight with
+`--include-decision-context` is required for replay. Without the source
+command, even a current incomplete preflight can be indistinguishable
+from an older resumed dry run. Preview rejects this ambiguity and
+normalizes a conclusively completed retry to `dry_run`.
+
+For a validated report, a `--fail-on` hit or incomplete preflight prints the explanation and
+exits 1. A regular dry run with incomplete coverage can exit 0. Check `outcome`
+first. For plans, inspect `incomplete` to detect gaps. For gates, a false
+`incomplete` value does not establish inspection coverage. On older resumed
+runs, only an approval or empty diff can disambiguate a stale incomplete
+status. Complete reviewer rows alone cannot establish whether coverage
+for unassigned files was lost.
+Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
+includes a finding-free change request without evidence of unavailable
+repository guidance. All comments and change requests require
+`--include-decision-context` for replay. The saved context preserves the
+expected reviewer scopes and inspection results. A visible failure alone
+cannot establish whether other gaps were lost. Save such reports with `--include-decision-context`.
+An unreadable file also exits 1 with no preview. Scripts should validate
+stdout as preview JSON before interpreting a review result.
+Preview explains the saved event and does not check the current PR state.
+
 ### `cr preflight`
 
 ```sh
-cr --profile work preflight <PR> [--judge-config judge.yml | --no-judge] [--json]
+cr --profile work preflight <PR> [--judge-config judge.yml | --no-judge] [--json [--include-decision-context]]
 ```
 
 Preflight checks the current GitHub pull request or GitLab merge request,

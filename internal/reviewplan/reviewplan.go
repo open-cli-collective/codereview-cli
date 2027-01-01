@@ -199,10 +199,11 @@ type DiffHunk struct {
 type Plan struct {
 	Outcome Outcome
 	// Incomplete means evidence or coverage was missing during the review.
-	Incomplete       bool
-	RollupMarkdown   string
-	Actions          []Action
-	AnchoredFindings []AnchoredFinding
+	Incomplete          bool
+	GuidanceUnavailable bool
+	RollupMarkdown      string
+	Actions             []Action
+	AnchoredFindings    []AnchoredFinding
 	// Summary is the derived rollup metadata the rendered markdown was
 	// built from; dry-run JSON exposes the same object.
 	Summary Summary
@@ -495,11 +496,12 @@ func (b *builder) buildRepoGuidanceUnavailable() (Plan, error) {
 	}
 
 	return Plan{
-		Outcome:        OutcomeRequestChanges,
-		Incomplete:     true,
-		RollupMarkdown: body,
-		Actions:        []Action{submit},
-		Summary:        summary,
+		Outcome:             OutcomeRequestChanges,
+		Incomplete:          true,
+		GuidanceUnavailable: true,
+		RollupMarkdown:      body,
+		Actions:             []Action{submit},
+		Summary:             summary,
 	}, nil
 }
 

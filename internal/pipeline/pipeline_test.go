@@ -553,6 +553,9 @@ func TestDryRunResumesIncompleteRunAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
+	if result.Run.Outcome == nil || *result.Run.Outcome != ledger.OutcomeDryRun {
+		t.Fatalf("returned resumed outcome = %v, want dry_run", result.Run.Outcome)
+	}
 	if result.Run.RunID != resume.RunID || result.Artifacts.Dir != resume.ArtifactPath {
 		t.Fatalf("result run = %q artifacts %q, want resumed %q artifacts %q", result.Run.RunID, result.Artifacts.Dir, resume.RunID, resume.ArtifactPath)
 	}
@@ -753,6 +756,9 @@ func TestReviewPipelineAcceptanceHarnessResumesFailedDurableTask(t *testing.T) {
 	}, req)
 	if err != nil {
 		t.Fatalf("second DryRun: %v", err)
+	}
+	if result.Run.Outcome == nil || *result.Run.Outcome != ledger.OutcomeDryRun {
+		t.Fatalf("completed non-empty retry returned stale outcome %v", result.Run.Outcome)
 	}
 	if result.Run.RunID != run.RunID || result.Artifacts.Dir != run.ArtifactPath {
 		t.Fatalf("result run/artifacts = %q %q, want %q %q", result.Run.RunID, result.Artifacts.Dir, run.RunID, run.ArtifactPath)

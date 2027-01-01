@@ -255,7 +255,7 @@ The following flags are intentionally not durable init configuration.
 | Global/root | `--profile` | Required by every command that uses an account or credential, including `cr init`, where it names the profile to create or replace. It is not itself a durable field. |
 | `cr review` execution mode | `--dry-run`, `--no-post`, `--rerun`, `--retry-posts` | Per-run execution behavior, not profile policy. |
 | `cr review` report identity diagnostic | `--identity-shadow`, `--identity-shadow-config` | Explicit default-off diagnostic opt-in and standalone config path. The YAML path is not stored by init or profiles and is read only with the boolean opt-in. |
-| `cr review` output/audit | `--json` | Presentation and diagnostic controls. |
+| `cr review` and `cr preflight` output/audit | `--json`, `--include-decision-context` | Decision context requires `--json` and only adds report metadata. Neither flag belongs in init or profile configuration. |
 | `cr review` PR/run targeting | `--review-base-sha`, `--review-head-sha`, `--session` | Per-run targeting or session reuse. |
 | `cr review` local resources | `--agents-dir`, `--max-agents`, `--max-concurrency` | Per-run resource and test controls. Durable trusted sources use `agent_sources`. |
 | `cr review` dry-run model overrides | `--selection-model`, `--selection-effort`, `--selection-prompt`, `--reviewer-model`, `--reviewer-model-tier`, `--reviewer-effort` | Dry-run override surface for experiments. Durable reviewer baseline is `llm.reviewer_model_tier`; durable tier-to-model mapping is `llm.model_map`. |

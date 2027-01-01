@@ -59,7 +59,8 @@ func LaunchProcess(ctx context.Context, command string, args []string, dir strin
 	cmd.Cancel = func() error { return procGroup.kill(cmd) }
 	// Backstop for cmd.Wait if the pipes are held open by a worker that escaped
 	// the group after the process exits.
-	cmd.WaitDelay = subprocessWaitDelay
+	delay := subprocessWaitDelay
+	cmd.WaitDelay = delay
 
 	var stdin io.WriteCloser
 	if withStdin {
@@ -120,7 +121,7 @@ func LaunchProcess(ctx context.Context, command string, args []string, dir strin
 	// closed so any pending read unblocks and the task fails instead of wedging.
 	go func() {
 		<-procCtx.Done()
-		time.Sleep(subprocessWaitDelay)
+		time.Sleep(delay)
 		_ = stdout.Close()
 		_ = stderr.Close()
 	}()

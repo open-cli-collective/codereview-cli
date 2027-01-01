@@ -270,7 +270,7 @@ func TestEvaluateActivePostingIdentityApprovalExitsBeforeOverrideReads(t *testin
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
-	if result.Status != StatusEarlyExit || result.Decision.Kind != gate.DecisionEarlyExit {
+	if result.Status != StatusEarlyExit || result.Decision.Kind != gate.DecisionEarlyExit || result.Decision.Outcome != gate.PROutcomeApproved {
 		t.Fatalf("Evaluate = %#v, want approved early exit", result)
 	}
 	if provider.reviews != 1 || provider.issueComments != 0 || provider.threads != 0 {

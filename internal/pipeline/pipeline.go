@@ -830,8 +830,8 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 		outcome := mode.completeAs
 		if incompletePreflight {
 			outcome = ledger.OutcomeIncomplete
-			result.Run.Outcome = &outcome
 		}
+		result.Run.Outcome = &outcome
 		if err := opts.Store.CompleteRun(ctx, run.RunID, outcome, opts.now()); err != nil {
 			return Result{}, err
 		}

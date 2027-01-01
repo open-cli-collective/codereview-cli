@@ -81,6 +81,7 @@ func TestEveryCommandIsProfileFreeOrRequiresProfile(t *testing.T) {
 		"config credential-store get", "config credential-store list", "config path", "config resolve-profile",
 		"config retention get", "config retention reset", "config retention set", "config route list",
 		"data prune", "data purge", "data show",
+		"preview",
 		"profiles add", "profiles list", "profiles remove", "profiles rename",
 		"sessions delete", "sessions list", "sessions show",
 		"version",
