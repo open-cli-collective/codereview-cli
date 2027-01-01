@@ -64,3 +64,21 @@ func TestPreviewRejectsConflictingOrMalformedReports(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewMissingFindingData(t *testing.T) {
+	statedirtest.Hermetic(t)
+	const clean = `{"run":{"post_mode":"dry_run","head_sha":"abcdef0","outcome":"dry_run"},"summary":{"reviewers":[{"name":"checker","findings":0}]},"actions":[{"id":"s","kind":"submit_review","status":"planned_only","required":true,"payload":{"event":"approve"}}],"findings":null,"fail_on_triggered":false}`
+	if code, _, errOut := runCR(clean, "preview", "-"); code != 0 {
+		t.Fatalf("explicit empty report: %s", errOut)
+	}
+	for _, bad := range []string{
+		strings.Replace(clean, `"findings":null,`, "", 1),
+		strings.Replace(clean, `,"findings":0`, "", 1),
+		strings.Replace(clean, `"findings":0`, `"findings":null`, 1),
+		strings.Replace(clean, `"approve"`, `"request_changes"`, 1),
+	} {
+		if code, out, _ := runCR(bad, "preview", "-"); code != exitcode.UsageError || out != "" {
+			t.Fatalf("got %d %q", code, out)
+		}
+	}
+}

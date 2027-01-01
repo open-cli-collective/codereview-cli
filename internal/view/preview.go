@@ -1,6 +1,7 @@
 package view
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -43,12 +44,20 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result) {
 // Read only recorded decisions. In particular, never open artifact paths in a
 // report or interpret comment bodies, reviewer names or log messages as policy.
 type savedReview struct {
-	Context       *DecisionContext             `json:"decision_context"`
-	PriorApproval bool                         `json:"prior_approval"`
-	Run           *ReviewRun                   `json:"run"`
-	Summary       *ReviewSummary               `json:"summary"`
-	Findings      []reviewplan.DecisionFinding `json:"findings"`
-	Actions       []struct {
+	Context       *DecisionContext `json:"decision_context"`
+	PriorApproval bool             `json:"prior_approval"`
+	Run           *ReviewRun       `json:"run"`
+	Summary       *struct {
+		Run       ReviewRunSummary `json:"run"`
+		Reviewers []struct {
+			Name     string `json:"name"`
+			Findings *int   `json:"findings"`
+			Ran      *bool  `json:"ran"`
+		} `json:"reviewers"`
+	} `json:"summary"`
+	RawFindings jsontext.Value               `json:"findings"`
+	Findings    []reviewplan.DecisionFinding `json:"-"`
+	Actions     []struct {
 		ID        string                      `json:"id"`
 		Kind      plannedactions.ActionKind   `json:"kind"`
 		Status    plannedactions.ActionStatus `json:"status"`
@@ -88,6 +97,10 @@ func DecodePreview(data []byte) (reviewplan.DecisionPreview, error) {
 	var p reviewplan.DecisionPreview
 	var err error
 	if r.Run.PostMode == "dry_run" {
+		// Empty reports explicitly encode findings as null. Missing data is ambiguous.
+		if len(r.RawFindings) == 0 || json.Unmarshal(r.RawFindings, &r.Findings) != nil {
+			return reviewplan.DecisionPreview{}, errors.New("missing or invalid findings")
+		}
 		p, err = r.dryPreview()
 	} else {
 		p, err = r.gatePreview()
@@ -102,7 +115,7 @@ func DecodePreview(data []byte) (reviewplan.DecisionPreview, error) {
 
 func (r savedReview) gatePreview() (reviewplan.DecisionPreview, error) {
 	var empty reviewplan.DecisionPreview
-	if r.Context != nil || r.Summary != nil || len(r.Findings) != 0 || len(r.Actions) != 0 || r.Outbox == nil || (r.Run.PostMode != "" && r.Run.PostMode != "live") {
+	if r.Context != nil || r.Summary != nil || len(r.RawFindings) != 0 || len(r.Actions) != 0 || r.Outbox == nil || (r.Run.PostMode != "" && r.Run.PostMode != "live") {
 		return empty, errors.New("expected a dry run or a recorded review gate")
 	}
 	box := r.Outbox
@@ -187,11 +200,11 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	kept := 0
 	reviewers := make(map[string]bool)
 	for _, row := range r.Summary.Reviewers {
-		if strings.TrimSpace(row.Name) == "" || reviewers[row.Name] || row.Findings < 0 || row.Findings > len(r.Findings)-kept {
+		if strings.TrimSpace(row.Name) == "" || reviewers[row.Name] || row.Findings == nil || *row.Findings < 0 || *row.Findings > len(r.Findings)-kept {
 			return empty, errors.New("invalid reviewer finding count")
 		}
 		reviewers[row.Name] = true
-		kept += row.Findings
+		kept += *row.Findings
 		if row.Ran != nil && !*row.Ran {
 			run.ReviewerFailures = append(run.ReviewerFailures, reviewplan.ReviewerFailureSummary{AgentID: row.Name})
 		}
@@ -253,7 +266,12 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	if r.Context != nil && r.Context.GuidanceUnavailable != guidance {
 		return empty, errors.New("review event conflicts with repository guidance state")
 	}
-	gap := (r.Context != nil && r.Context.Incomplete) || r.Run.Outcome == "incomplete" || guidance
+	// A resumed legacy dry run can retain a stale incomplete outcome. The
+	// no-diff action is conclusive because that plan never runs reviewers.
+	if r.Context == nil && outcome == reviewplan.OutcomeNothingToReview && r.Run.Outcome == "incomplete" {
+		r.Run.Outcome = "dry_run"
+	}
+	gap := (r.Context != nil && r.Context.Incomplete) || r.Run.Outcome == "incomplete"
 	p, err := reviewplan.ExplainDecision(outcome, retained, run, gap)
 	if err == nil && r.Context != nil && p.Incomplete != r.Context.Incomplete {
 		return empty, errors.New("inspection state conflicts with decision context")

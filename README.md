@@ -1668,10 +1668,13 @@ cr preview --json - < report.json
 ```
 
 To save a new report, run a separate preflight. This step runs your configured
-reviewers and can contact the host.
+reviewers and can contact the host. Treat the full report as private. Use
+a fresh owner-only file to store finding bodies and rollup text.
 
 ```sh
-cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > report.json
+report=$(mktemp) || exit 1
+cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > "$report"
+cr preview "$report"
 ```
 
 Preview also accepts `review --dry-run --json` reports. Add
@@ -1693,8 +1696,21 @@ or `evidence` maps to `repair` or `supply_evidence`. Standard reports do not yet
 include this optional field. Missing and unknown kinds stay `unclassified`.
 Preview never infers intent from prose. Minor findings and nits are advisory.
 
+Version 1 uses the following values.
+
+| Field | Values |
+|---|---|
+| `outcome` for plans | `approved`, `comment`, `request_changes`, `nothing_to_review` |
+| `outcome` for gates | `early_exit`, `approval_override_executed` |
+| `next[].action` for plans | `repair`, `supply_evidence`, `unclassified`, `investigate_inspection`, `advisory`, `no_findings`, `no_diff` |
+| `next[].action` for gates | `already_approved`, `prior_review`, `approval_override` |
+
 A recorded `--fail-on` hit or incomplete preflight prints the explanation and
-exits 1. Invalid, inconsistent or ambiguous reports exit 2 without a preview.
+exits 1. A regular dry run with incomplete coverage can exit 0. Scripts that
+require full coverage should check `incomplete` in the JSON. A legacy empty-diff
+action takes precedence over a stale incomplete status from a resumed run.
+Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
+includes a change request without findings or recorded inspection gaps.
 Preview explains the saved event and does not check the current PR state.
 
 ### `cr preflight`

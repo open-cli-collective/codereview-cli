@@ -76,7 +76,6 @@ func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
 		{"blocked", reviewplan.Request{Findings: []review.Finding{blocking}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventApprove}}, "request_changes", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"b"}}}, true, false},
 		{"mixed", reviewplan.Request{Findings: []review.Finding{blocking, minor}, RunSummary: failure}, "request_changes", []reviewplan.NextStep{inspect, {Action: "unclassified", FindingIDs: []string{"b"}}, optional}, true, true},
 		{"failed preflight", reviewplan.Request{Preflight: true, RunSummary: failure}, "comment", []reviewplan.NextStep{inspect}, false, true},
-		{"guidance", reviewplan.Request{RepoGuidanceUnavailable: true}, "request_changes", []reviewplan.NextStep{{Action: "investigate_inspection"}}, false, true},
 		{"coverage", reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "partial", Status: "incomplete_skipped"}}}}, "comment", []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"partial"}}}, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -266,5 +265,31 @@ func TestPreviewAbbreviatedRevisionsAndGuidance(t *testing.T) {
 	raw = bytes.ReplaceAll(raw, []byte("guidance_unavailable"), []byte("unknown"))
 	if _, err := DecodePreview(raw); err == nil {
 		t.Fatal("accepted unsupported change request")
+	}
+}
+
+func TestPreviewRequiresIndependentInspectionEvidence(t *testing.T) {
+	for _, req := range []reviewplan.Request{{}, {RepoGuidanceUnavailable: true}} {
+		raw := dryReport(t, req, false)
+		raw = bytes.ReplaceAll(raw, []byte(`"approve"`), []byte(`"request_changes"`))
+		if _, err := DecodePreview(raw); err == nil {
+			t.Fatal("accepted unexplained change request")
+		}
+	}
+}
+func TestPreviewResumedEmptyDiff(t *testing.T) {
+	raw := dryReport(t, reviewplan.Request{NoDiff: true}, false)
+	var report ReviewDryRun
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	report.Run.Outcome = "incomplete"
+	b, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePreview(b)
+	if err != nil || got.SourceOutcome != "dry_run" || got.Incomplete || got.Outcome != "nothing_to_review" {
+		t.Fatalf("%#v %v", got, err)
 	}
 }
