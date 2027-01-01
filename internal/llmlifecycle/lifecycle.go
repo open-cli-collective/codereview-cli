@@ -275,6 +275,11 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 	if err := validateRequest(req, decode); err != nil {
 		return result, err
 	}
+	// Resolve first-use case aliases to the same directory before locking.
+	// MkdirAll does not write when a read-only cache already exists.
+	if err := os.MkdirAll(req.Paths.LLMTasksDir, 0o700); err != nil {
+		return result, err
+	}
 	lock, err := acquireTaskLock(req.Paths, req.TaskID)
 	if err != nil {
 		return result, err

@@ -3412,7 +3412,6 @@ func (opts Options) buildRunSummary(req Request, inputs planRunInputs) (reviewpl
 // several provider sessions, so they are deliberately not a sessionDraft: there
 // is no single session they could be written back to.
 type workstreamTotals struct {
-	requestHistories    []*llm.RequestCostEvidence
 	blockLegacyEstimate bool
 	unknownRequestCost  bool
 	model               string
@@ -3424,7 +3423,6 @@ type workstreamTotals struct {
 
 func draftWorkstreamTotals(draft sessionDraft) workstreamTotals {
 	return workstreamTotals{
-		requestHistories:    []*llm.RequestCostEvidence{llm.CloneRequestCostEvidence(draft.Response.RequestCostEvidence)},
 		blockLegacyEstimate: draft.Adapter == "openai_api" || draft.Adapter == "codex_cli",
 		unknownRequestCost:  draft.Adapter == "openai_api",
 		model:               draft.Model,
@@ -3454,7 +3452,6 @@ func combineReviewerWorkstreamTotals(drafts []sessionDraft) workstreamTotals {
 	anySpeed := false
 	for _, draft := range drafts {
 		provenance := draftWorkstreamTotals(draft)
-		combined.requestHistories = append(combined.requestHistories, provenance.requestHistories...)
 		combined.blockLegacyEstimate = combined.blockLegacyEstimate || provenance.blockLegacyEstimate
 		combined.unknownRequestCost = combined.unknownRequestCost || provenance.unknownRequestCost
 		combined.durationMS += draft.Response.DurationMS

@@ -145,8 +145,10 @@ fresh run. Existing `failed_blocking` thread tasks still retry on resume, and
 matching successful analyses remain cached. Public diagnostics do not echo
 rejected model values or provider error text; detailed errors remain in the local
 task artifacts. Cancellation, provider failures without execution evidence,
-stale or corrupt artifacts, and persistence or checkpoint errors remain
-blocking. Response-only `cr respond` retains its blocking thread-analysis
+stale or corrupt artifacts, and failures to persist task output or a required
+pre-dispatch checkpoint remain blocking. A [final request-cost checkpoint
+failure](#request-cost-observations-collection-only) preserves the validated
+task result and records an accounting gap. Response-only `cr respond` retains its blocking thread-analysis
 behavior.
 
 The synthesis prompt includes bounded failure counts and examples plus a digest
@@ -559,7 +561,8 @@ A change to those bytes requires a new envelope version and digest domain.
 Updating golden files alone would invalidate existing checkpoints.
 
 The resolved absolute path of `llm-tasks` determines artifact scope and lock
-identity. A symlink to the same directory preserves both. Moving
+identity. Symlinks and case aliases on a case-insensitive macOS volume
+preserve both. Moving
 or restoring a tree at a different path can leave validated output reusable
 while its request history fails the scope check. Copying the checkpoint with
 the task does not preserve its original location.

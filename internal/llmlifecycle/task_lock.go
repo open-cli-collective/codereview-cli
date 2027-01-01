@@ -65,7 +65,7 @@ func resolvedTaskRoot(paths Paths) (string, error) {
 	// exists. Creating the missing suffix must not change the lock key.
 	var suffix string
 	for {
-		resolved, err := filepath.EvalSymlinks(root)
+		resolved, err := existingTaskRoot(root)
 		if err == nil {
 			root = filepath.Join(resolved, suffix)
 			break

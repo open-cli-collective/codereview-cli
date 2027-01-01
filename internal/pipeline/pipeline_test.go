@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
@@ -8846,6 +8847,7 @@ func testProfile(agentSource string) config.Profile {
 
 func openPipelineStore(t *testing.T) *ledger.Store {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	store, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "ledger.db"))
 	if err != nil {
 		t.Fatalf("ledger.Open: %v", err)

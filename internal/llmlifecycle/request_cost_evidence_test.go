@@ -1143,3 +1143,89 @@ func TestRequestCostAliasResetRetainsOriginalAttempts(t *testing.T) {
 		requireCostAttempts(t, c.Evidence, "A", "B")
 	}
 }
+
+func TestRequestCostBindingRequiresExplicitRunID(t *testing.T) {
+	statedirtest.Hermetic(t)
+	for _, value := range []string{"missing", "null", "empty"} {
+		t.Run(value, func(t *testing.T) {
+			paths := Paths{LLMTasksDir: t.TempDir()}
+			scope, err := artifactCostScope(paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := map[string]any{"version": 1, "artifact_scope": scope, "task_id": "task", "sequence": 1, "digest": strings.Repeat("a", 64)}
+			switch value {
+			case "null":
+				binding["run_id"] = nil
+			case "empty":
+				binding["run_id"] = ""
+			}
+			data, err := json.Marshal(map[string]any{"task_id": "task", "input_fingerprint": "old", "request_cost_checkpoint": binding})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := paths.Metadata("task")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			meta, ok, err := ReadMetadata(paths, "task")
+			if err != nil || !ok || (meta.RequestCostCheckpoint != nil) != (value == "empty") {
+				t.Fatalf("binding=%#v err=%v", meta.RequestCostCheckpoint, err)
+			}
+			if err := os.WriteFile(filepath.Join(paths.LLMTasksDir, costHistoryDir), []byte("unavailable"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ResetIfInputFingerprintChanged(paths, "task", "new"); (err != nil) != (value == "empty") {
+				t.Fatalf("reset error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRequestCostRootCaseMatchesFilesystem(t *testing.T) {
+	statedirtest.Hermetic(t)
+	parent := t.TempDir()
+	first := Paths{LLMTasksDir: filepath.Join(parent, "Example")}
+	second := Paths{LLMTasksDir: filepath.Join(parent, "example")}
+	for _, paths := range []Paths{first, second} {
+		if err := os.MkdirAll(paths.LLMTasksDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := os.Stat(first.LLMTasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(second.LLMTasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := os.SameFile(a, b)
+	t.Logf("case aliases on this volume: %t", same)
+	one, err := artifactCostScope(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := artifactCostScope(second)
+	if err != nil || (one == two) != same {
+		t.Fatalf("scope identity disagrees with filesystem: %v", err)
+	}
+	lock, err := acquireTaskLock(first, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	other, err := acquireTaskLock(second, "task")
+	if err == nil {
+		_ = other.Release()
+	}
+	if same && !errors.Is(err, runlock.ErrHeld) || !same && err != nil {
+		t.Fatalf("case alias=%t lock err=%v", same, err)
+	}
+}

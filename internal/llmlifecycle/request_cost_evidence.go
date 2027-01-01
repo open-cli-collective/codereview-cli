@@ -603,8 +603,8 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 	meta.RequestCostEvidence = llm.DecodeRequestCostEvidence(raw.Cost)
 	meta.RequestCostCheckpoint = nil
 	if len(raw.Binding) > 0 && string(raw.Binding) != "null" {
-		var b RequestCostCheckpointBinding
-		if len(raw.Binding) > llm.RequestCostReservedBytes || !llm.RequestCostJSONValid(raw.Binding) || json.Unmarshal(raw.Binding, &b) != nil || b.Version != 1 || !isCostDigest(b.Digest) || !llm.SafeCostString(b.TaskID, 256) || !isCostDigest(b.ArtifactScope) || (b.RunID != "" && !llm.SafeCostString(b.RunID, 256)) {
+		b := decodeCostBinding(raw.Binding)
+		if b == nil {
 			if meta.RequestCostEvidence == nil {
 				meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapInvalid)
 			} else {
@@ -612,7 +612,7 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 				meta.RequestCostEvidence.AttemptCountExact = false
 			}
 		} else {
-			meta.RequestCostCheckpoint = &b
+			meta.RequestCostCheckpoint = b
 		}
 	}
 	if duplicateMetadataCostFields(data) {
@@ -621,6 +621,24 @@ func decodeMetadata(data []byte, meta *Metadata) error {
 		meta.requestCostScopeValid = false
 	}
 	return nil
+}
+
+func decodeCostBinding(raw json.RawMessage) *RequestCostCheckpointBinding {
+	// An explicit empty string identifies a no-run task. An absent or
+	// null run ID cannot establish that scope.
+	var wire struct {
+		RequestCostCheckpointBinding
+		RunID *string `json:"run_id"`
+	}
+	if len(raw) > llm.RequestCostReservedBytes || !llm.RequestCostJSONValid(raw) || json.Unmarshal(raw, &wire) != nil || wire.RunID == nil {
+		return nil
+	}
+	b := wire.RequestCostCheckpointBinding
+	b.RunID = *wire.RunID
+	if b.Version != 1 || !isCostDigest(b.Digest) || !llm.SafeCostString(b.TaskID, 256) || !isCostDigest(b.ArtifactScope) || (b.RunID != "" && !llm.SafeCostString(b.RunID, 256)) {
+		return nil
+	}
+	return &b
 }
 
 func duplicateMetadataCostFields(data []byte) bool {

@@ -49,12 +49,8 @@ func TestRequestCostPrimaryRepairHistoriesStayDetachedAndUnpriced(t *testing.T) 
 		{Adapter: "openai_api", Model: "second-model", Response: llm.Response{RequestCostEvidence: two}},
 	}
 	totals := combineReviewerWorkstreamTotals(drafts)
-	if len(totals.requestHistories) != 2 || totals.requestHistories[0].TaskID != "primary" || totals.requestHistories[1].TaskID != "repair" {
-		t.Fatal("task identities merged")
-	}
-	one.Attempts[0].GenerationID = "mutated"
-	if totals.requestHistories[0].Attempts[0].GenerationID != "one" {
-		t.Fatal("workstream history aliases source")
+	if drafts[0].Response.RequestCostEvidence.TaskID != "primary" || drafts[1].Response.RequestCostEvidence.TaskID != "repair" {
+		t.Fatal("summary changed task histories")
 	}
 	got := workstreamUsageFromTotalsForCatalog("reviewer", totals, nil)
 	if got.CostUSD != nil || got.CostEstimated {
