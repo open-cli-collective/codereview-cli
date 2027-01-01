@@ -412,7 +412,13 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			b := meta.RequestCostCheckpoint
 			// A verified snapshot owns its sequence. Compare a parallel copy
 			// without importing observations, even if its digest disagrees.
-			sameSequence := b != nil && c.Digest != "" && b.Sequence == c.Sequence
+			sameHistory := b != nil && b.Version == 1 && b.ArtifactScope == c.ArtifactScope && b.RunID == c.RunID && b.TaskID == c.TaskID
+			verified := c.Digest != ""
+			if sameHistory && !verified {
+				// A lost sidecar leaves a sequence floor, not a verified digest.
+				c.Sequence = b.Sequence
+			}
+			sameSequence := sameHistory && verified && b.Sequence == c.Sequence
 			if meta.requestCostScopeValid && sameSequence && meta.RequestCostEvidence != nil {
 				left, _ := llm.RequestCostEvidenceDigest(c.Evidence)
 				right, _ := llm.RequestCostEvidenceDigest(meta.RequestCostEvidence)
@@ -429,7 +435,7 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			}
 			if meta.RequestCostEvidence != nil && b == nil {
 				costGap(c, llm.CostGapCheckpoint)
-			} else if b != nil && ((meta.RequestCostEvidence != nil && !meta.requestCostScopeValid) || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || (c.Digest != "" && (b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)))) {
+			} else if b != nil && ((meta.RequestCostEvidence != nil && !meta.requestCostScopeValid) || !sameHistory || (verified && b.Sequence > c.Sequence) || (sameSequence && b.Digest != c.Digest)) {
 				costGap(c, llm.CostGapConflict)
 			}
 		}

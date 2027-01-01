@@ -529,7 +529,9 @@ that lock too. Processes sharing the CLI data root coordinate through
 abandoned lock files for standard runs under the exclusive run claim. The lock
 area must be writable. A cache hit needs no writes inside `llm-tasks`.
 Standalone `llm-tasks` roots outside the run layout use the caller's writable
-`.task-locks/` directory beside `llm-tasks/` instead. The task metadata scan
+`.task-locks/` directory beside `llm-tasks/` instead. Outside that layout,
+other resolved task-root names require writable `locks/tasks/` under the
+CLI data root. The task metadata scan
 excludes reserved directories.
 The bounded sidecar lives at
 `llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed

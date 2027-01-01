@@ -1389,31 +1389,45 @@ func TestRequestCostResetRefusesTwoRecoverableRuns(t *testing.T) {
 }
 
 func TestRequestCostLedgerFailureLeavesAgreeingOlderMetadata(t *testing.T) {
-	a := newLifecycleCostAdapter()
-	store := newLifecycleStore()
-	req := lifecycleRequest(t, store, a)
-	for _, id := range []string{"A", "B"} {
-		a.Queue(llm.FakeResult{Response: lifecycleCostResponse(id, "invalid")})
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			a := newLifecycleCostAdapter()
+			store := newLifecycleStore()
+			req := lifecycleRequest(t, store, a)
+			for _, id := range []string{"A", "B"} {
+				a.Queue(llm.FakeResult{Response: lifecycleCostResponse(id, "invalid")})
+			}
+			if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil {
+				t.Fatal("invalid output succeeded")
+			}
+			if missing {
+				path, err := req.Paths.RequestCostCheckpoint(req.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store.insertErr = errors.New("ledger failure")
+			a.Queue(llm.FakeResult{SessionID: "reported", Response: lifecycleCostResponse("C", `{"ok":true}`)})
+			if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); !errors.Is(err, store.insertErr) {
+				t.Fatalf("ledger error: %v", err)
+			}
+			store.insertErr = nil
+			a.Queue(llm.FakeResult{SessionID: "new", Response: lifecycleCostResponse("D", `{"ok":true}`)})
+			got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := got.Draft.Response.RequestCostEvidence
+			requireCostAttempts(t, e, "A", "B", "C", "D")
+			if slices.Contains(e.Gaps, llm.CostGapConflict) {
+				t.Fatal("older matching metadata misclassified as conflict")
+			}
+		})
 	}
-	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil {
-		t.Fatal("invalid output succeeded")
-	}
-	store.insertErr = errors.New("ledger failure")
-	a.Queue(llm.FakeResult{SessionID: "reported", Response: lifecycleCostResponse("C", `{"ok":true}`)})
-	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); !errors.Is(err, store.insertErr) {
-		t.Fatalf("ledger error: %v", err)
-	}
-	store.insertErr = nil
-	a.Queue(llm.FakeResult{SessionID: "new", Response: lifecycleCostResponse("D", `{"ok":true}`)})
-	got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := got.Draft.Response.RequestCostEvidence
-	requireCostAttempts(t, e, "A", "B", "C", "D")
-	if slices.Contains(e.Gaps, llm.CostGapConflict) {
-		t.Fatal("older matching metadata misclassified as conflict")
-	}
+
 }
 
 func TestRequestCostForeignRetryWithoutSidecar(t *testing.T) {
@@ -1605,9 +1619,9 @@ func TestRequestCostInvalidAttemptDoesNotForceResetWrite(t *testing.T) {
 
 }
 
-func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
-	for _, differentDigest := range []bool{false, true} {
-		t.Run(fmt.Sprint(differentDigest), func(t *testing.T) {
+func TestRequestCostSequenceAuthorityRequiresMatchingScope(t *testing.T) {
+	for _, variant := range []string{"same", "digest", "task", "run", "root"} {
+		t.Run(variant, func(t *testing.T) {
 			a := newLifecycleCostAdapter()
 			req := lifecycleRequest(t, newLifecycleStore(), a)
 			a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
@@ -1622,7 +1636,19 @@ func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
 			extra.GenerationID = "other"
 			meta.RequestCostEvidence.Attempts = append(meta.RequestCostEvidence.Attempts, extra)
 			meta.RequestCostEvidence.AttemptsObserved++
-			if differentDigest {
+			want := []string{"A"}
+			switch variant {
+			case "run", "task", "root":
+				want = append(want, "B")
+				switch variant {
+				case "run":
+					meta.RequestCostCheckpoint.RunID = "foreign"
+				case "task":
+					meta.RequestCostCheckpoint.TaskID = "foreign"
+				case "root":
+					meta.RequestCostCheckpoint.ArtifactScope = strings.Repeat("b", 64)
+				}
+			case "digest":
 				meta.RequestCostCheckpoint.Digest = strings.Repeat("d", 64)
 			}
 			if err := WriteMetadata(req.Paths, meta); err != nil {
@@ -1632,7 +1658,7 @@ func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
 			if err != nil || !ok || !cached.Value.OK {
 				t.Fatalf("cache: %v", err)
 			}
-			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, want...)
 			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapConflict) {
 				t.Fatal("conflict missing on load")
 			}
@@ -1643,7 +1669,7 @@ func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
 			if gap != "" || c == nil || !slices.Contains(c.Evidence.Gaps, llm.CostGapConflict) {
 				t.Fatal("conflict not preserved")
 			}
-			requireCostAttempts(t, c.Evidence, "A")
+			requireCostAttempts(t, c.Evidence, want...)
 		})
 	}
 
