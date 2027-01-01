@@ -59,7 +59,7 @@ func ExplainDecision(outcome Outcome, findings []DecisionFinding, run RunSummary
 	for _, c := range run.ReviewerCoverage {
 		if !coverageStatusComplete(c.Status) {
 			addReviewer(c.AgentID)
-		} else if len(c.SkippedFiles) > 0 || len(c.MissingFiles) > 0 {
+		} else if len(c.SkippedFiles) > 0 || len(c.MissingFiles) > 0 || len(uninspectedFiles([]ReviewerCoverageSummary{c})) > 0 {
 			return DecisionPreview{}, errors.New("complete reviewer coverage includes skipped or missing files")
 		}
 	}

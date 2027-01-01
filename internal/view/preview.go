@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 
 	"strings"
 
@@ -18,11 +19,30 @@ import (
 
 // DecisionContext records the information that a summary count alone cannot recover.
 type DecisionContext struct {
-	Command             string   `json:"command"`
-	GuidanceUnavailable bool     `json:"guidance_unavailable,omitempty"`
-	FailedReviewers     []string `json:"failed_reviewers,omitempty"`
-	RetainedIDs         []string `json:"retained_finding_ids"`
-	Incomplete          *bool    `json:"incomplete"`
+	Coverage            []coverageRecord `json:"coverage,omitempty"`
+	FailedThreads       []string         `json:"failed_threads,omitempty"`
+	Command             string           `json:"command"`
+	GuidanceUnavailable bool             `json:"guidance_unavailable,omitempty"`
+	FailedReviewers     []string         `json:"failed_reviewers,omitempty"`
+	RetainedIDs         []string         `json:"retained_finding_ids"`
+	Incomplete          *bool            `json:"incomplete"`
+}
+
+type coverageRecord struct {
+	AgentID string `json:"agent_id"`
+	Status  string `json:"status"`
+}
+
+func inspectionRecords(summary ReviewRunSummary) ([]coverageRecord, []string) {
+	var coverage []coverageRecord
+	for _, c := range summary.ReviewerCoverage {
+		coverage = append(coverage, coverageRecord{AgentID: c.AgentID, Status: c.Status})
+	}
+	var threads []string
+	for _, failure := range summary.ThreadAnalysisFailures {
+		threads = append(threads, failure.ThreadID)
+	}
+	return coverage, threads
 }
 
 // IncludeDecisionContext adds the accepted rollup partition to opt-in JSON only.
@@ -42,6 +62,7 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result, preflight 
 		}
 	}
 	r.DecisionContext = &DecisionContext{Command: command, GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: new(result.Plan.Incomplete)}
+	r.DecisionContext.Coverage, r.DecisionContext.FailedThreads = inspectionRecords(r.Summary.Run)
 	for _, f := range result.Plan.Summary.Run.ReviewerFailures {
 		r.DecisionContext.FailedReviewers = append(r.DecisionContext.FailedReviewers, f.AgentID)
 	}
@@ -204,7 +225,7 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		if strings.TrimSpace(c.AgentID) == "" || strings.TrimSpace(c.Status) == "" {
 			return empty, errors.New("missing reviewer coverage metadata")
 		}
-		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status, SkippedFiles: c.SkippedFiles, MissingFiles: c.MissingFiles})
+		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status, Scope: c.Scope, InspectedFiles: c.InspectedFiles, RelocationReviewedFiles: c.RelocationReviewedFiles, SkippedFiles: c.SkippedFiles, MissingFiles: c.MissingFiles})
 	}
 	failed := make(map[string]bool)
 	if r.Context != nil {
@@ -295,6 +316,10 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	}
 	if r.Context != nil {
 		c := r.Context
+		coverage, threads := inspectionRecords(r.Summary.Run)
+		if !slices.Equal(coverage, c.Coverage) || !slices.Equal(threads, c.FailedThreads) {
+			return empty, errors.New("inspection records conflict with decision context")
+		}
 		if c.Command != "review" && c.Command != "preflight" {
 			return empty, errors.New("missing or unknown review command")
 		}

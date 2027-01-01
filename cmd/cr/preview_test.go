@@ -40,7 +40,7 @@ func TestPreviewOffline(t *testing.T) {
 	partial := strings.Replace(previewFixture, `"outcome":"dry_run"`, `"outcome":"incomplete"`, 1)
 	partial = strings.Replace(partial, `"run":{}`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"incomplete_failed"}]}`, 1)
 	partial = strings.Replace(partial, `"command":"review"`, `"command":"preflight"`, 1)
-	partial = strings.Replace(partial, `"incomplete":false`, `"incomplete":true`, 1)
+	partial = strings.Replace(partial, `"incomplete":false`, `"coverage":[{"agent_id":"checker","status":"incomplete_failed"}],"incomplete":true`, 1)
 	code, out, _ = runCR(partial, "preview", "-")
 	if code != exitcode.Failure || !strings.Contains(out, "Investigate incomplete inspection") {
 		t.Fatalf("%d, %q", code, out)
@@ -76,7 +76,14 @@ func TestPreviewMissingFindingData(t *testing.T) {
 	if code, _, errOut := runCR(clean, "preview", "-"); code != 0 {
 		t.Fatalf("explicit empty report: %s", errOut)
 	}
+	for _, field := range []string{"inspected_files", "relocation_reviewed_files"} {
+		valid := strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_broad","scope":["x"],"`+field+`":["x"]}]},"reviewers":`, 1)
+		if code, _, errOut := runCR(valid, "preview", "-"); code != 0 {
+			t.Fatalf("valid inspection: %s", errOut)
+		}
+	}
 	for _, bad := range []string{
+		strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_broad","scope":["x"]}]},"reviewers":`, 1),
 		strings.Replace(clean, `"fail_on_triggered":false`, `"fail_on_triggered":true`, 1),
 		strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_broad","skipped_files":["x"]}]},"reviewers":`, 1),
 		strings.Replace(clean, `"reviewers":`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"complete_constrained","missing_files":["x"]}]},"reviewers":`, 1),

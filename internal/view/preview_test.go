@@ -452,3 +452,33 @@ func TestPreviewCompleteRowsCannotRuleOutLostUnassignedScope(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewRejectsOneLostGapAmongSeveral(t *testing.T) {
+	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{
+		ReviewerFailures:       []reviewplan.ReviewerFailureSummary{{AgentID: "failed"}},
+		ReviewerCoverage:       []reviewplan.ReviewerCoverageSummary{{AgentID: "failed", Status: "incomplete_failed"}, {AgentID: "unassigned", Status: "incomplete_unassigned"}},
+		ThreadAnalysisFailures: []reviewplan.ThreadAnalysisFailureSummary{{ThreadID: "thread"}},
+	}}
+	raw := dryReport(t, req, false, true)
+	if got, err := DecodePreview(raw); err != nil || !got.Incomplete {
+		t.Fatalf("%#v %v", got, err)
+	}
+	for _, dropThread := range []bool{true, false} {
+		var report ReviewDryRun
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatal(err)
+		}
+		if dropThread {
+			report.Summary.Run.ThreadAnalysisFailures = nil
+		} else {
+			report.Summary.Run.ReviewerCoverage = report.Summary.Run.ReviewerCoverage[:1]
+		}
+		data, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodePreview(data); err == nil {
+			t.Fatal("accepted a lost gap")
+		}
+	}
+}
