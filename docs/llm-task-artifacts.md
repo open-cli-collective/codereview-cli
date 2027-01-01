@@ -526,8 +526,8 @@ The lifecycle holds the same fail-fast advisory task lock across cache checking,
 checkpoint updates, invocation and metadata, including no-run mode. Reset uses
 that lock too. Processes sharing the CLI data root coordinate through
 `locks/tasks/` using the resolved artifact directory and task ID. The lock
-area must be writable, but a cache hit needs no writes to the artifact tree.
-Standalone selection outside the run layout uses the caller's writable
+area must be writable. A cache hit needs no writes inside `llm-tasks`.
+Standalone `llm-tasks` roots outside the run layout use the caller's writable
 `.task-locks/` directory beside `llm-tasks/` instead. The task metadata scan
 excludes reserved directories.
 The bounded sidecar lives at

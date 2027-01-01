@@ -951,6 +951,9 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 				t.Fatalf("cache reuse=%t dispatches=%d rows=%d err=%v", cached.Cached, len(a.Requests()), len(store.inserted), err)
 			}
 			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+			if slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapConflict) {
+				t.Fatal("unbound cache marked conflicting")
+			}
 			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
 				t.Fatal("cache lost checkpoint gap")
 			}
@@ -968,6 +971,9 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 				t.Fatalf("incorrect generation counts after recovery: %#v %q", reloaded, issue)
 			}
 			requireCostAttempts(t, reloaded.Evidence, "A", "B")
+			if slices.Contains(reloaded.Evidence.Gaps, llm.CostGapConflict) {
+				t.Fatal("reset introduced conflict")
+			}
 		})
 	}
 }
@@ -1365,5 +1371,74 @@ func TestRequestCostLedgerFailureLeavesAgreeingOlderMetadata(t *testing.T) {
 	requireCostAttempts(t, e, "A", "B", "C", "D")
 	if slices.Contains(e.Gaps, llm.CostGapConflict) {
 		t.Fatal("older matching metadata misclassified as conflict")
+	}
+}
+
+func TestRequestCostForeignRetryWithoutSidecar(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	for _, id := range []string{"A", "B"} {
+		a.Queue(llm.FakeResult{Response: lifecycleCostResponse(id, "invalid")})
+	}
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil {
+		t.Fatal("invalid output succeeded")
+	}
+	p, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	req.RunID = "other"
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil || len(a.Requests()) != 2 {
+		t.Fatal("foreign run retried")
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("pending marker written")
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal("metadata lost")
+	}
+	requireCostAttempts(t, meta.RequestCostEvidence, "A", "B")
+}
+
+func TestRequestCostStandardRunAliasContends(t *testing.T) {
+	statedirtest.Hermetic(t)
+	dir := t.TempDir()
+	run := filepath.Join(dir, "runs", "pr", "head", "base", "scope", "run-1")
+	root := filepath.Join(run, "llm-tasks")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(run, alias); err != nil {
+		t.Skip(err)
+	}
+	owner, err := acquireTaskLock(Paths{LLMTasksDir: root}, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Release() }()
+	if err := ResetIfInputFingerprintChanged(Paths{LLMTasksDir: filepath.Join(alias, "llm-tasks")}, "task", "new"); !errors.Is(err, runlock.ErrHeld) {
+		t.Fatalf("alias reset: %v", err)
+	}
+}
+
+func TestRequestCostMissingRootReadAndResetDoNotLock(t *testing.T) {
+	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
+	parent := filepath.Dir(req.Paths.LLMTasksDir)
+	req.Paths.LLMTasksDir = filepath.Join(parent, "Example")
+	owner, err := acquireTaskLock(req.Paths, req.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Release() }()
+	if _, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload); err != nil || ok {
+		t.Fatalf("load: %v %t", err, ok)
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(parent, "example"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }

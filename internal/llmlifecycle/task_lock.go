@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/open-cli-collective/codereview-cli/internal/runartifact"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
-// Task coordination must work on read-only artifact snapshots. Keep the
-// exclusive lock in the CLI data directory, separate from accounting data.
+// Task coordination must work on read-only artifact snapshots. Keep lock
+// files outside the task directory and separate from accounting data.
 type taskLock struct {
 	lock *runlock.Lock
 	path string
@@ -24,17 +25,22 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	if _, err := paths.TaskDir(taskID); err != nil {
 		return nil, err
 	}
-	lockDir := paths.TaskLockDir
-	if lockDir == "" {
+	root, err := resolvedTaskRoot(paths)
+	if err != nil {
+		return nil, err
+	}
+	// Choose the lock location only after resolving aliases. A standalone
+	// artifact directory supplies its own writable sibling outside llm-tasks.
+	artifactDir := filepath.Dir(root)
+	lockDir := filepath.Join(artifactDir, taskLocksDir)
+	if ws := runartifact.FromDir(artifactDir).WorkspacesRoot; ws != "" {
+		lockDir = filepath.Join(statepaths.NewLayout(filepath.Dir(ws), "").LocksRoot(), "tasks")
+	} else if filepath.Base(root) != "llm-tasks" {
 		dataRoot, err := statepaths.DataRoot()
 		if err != nil {
 			return nil, err
 		}
 		lockDir = filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks")
-	}
-	root, err := resolvedTaskRoot(paths)
-	if err != nil {
-		return nil, err
 	}
 	id := sha256.Sum256([]byte(root + "\x00" + strings.TrimSpace(taskID)))
 	path := filepath.Join(lockDir, hex.EncodeToString(id[:])+".lock")
@@ -81,4 +87,17 @@ func resolvedTaskRoot(paths Paths) (string, error) {
 		root = filepath.Dir(root)
 	}
 	return root, nil
+}
+
+// Never take a provisional read/reset lock for a missing root. A concurrent
+// writer may create it with another spelling on a case-insensitive volume.
+func taskRootExists(paths Paths, taskID string) (bool, error) {
+	if _, err := paths.TaskDir(taskID); err != nil {
+		return false, err
+	}
+	_, err := os.Stat(paths.LLMTasksDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }

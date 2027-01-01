@@ -426,7 +426,9 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 					costGap(c, gap)
 				}
 			}
-			if meta.RequestCostEvidence != nil && (!meta.requestCostScopeValid || b == nil || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
+			if meta.RequestCostEvidence != nil && b == nil {
+				costGap(c, llm.CostGapCheckpoint)
+			} else if meta.RequestCostEvidence != nil && (!meta.requestCostScopeValid || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
 				costGap(c, llm.CostGapConflict)
 			}
 		}
@@ -509,6 +511,13 @@ func beginCostGeneration(req Request, id string) (*costCheckpoint, error) {
 	}
 	var observed *Metadata
 	if ok {
+		scope, err := artifactCostScope(req.Paths)
+		if err != nil {
+			return nil, err
+		}
+		if recoverableTaskObservations(meta, scope, strings.TrimSpace(req.TaskID)) && meta.RequestCostEvidence.RunID != req.RunID {
+			return nil, errors.New("llmlifecycle: refusing to replace task observations from another run")
+		}
 		observed = &meta
 	}
 	c, err := reconcileCostCheckpoint(req.Paths, req.TaskID, req.RunID, observed, false)

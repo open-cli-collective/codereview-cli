@@ -40,7 +40,6 @@ const (
 // Paths identifies the artifact root for durable LLM tasks.
 type Paths struct {
 	LLMTasksDir string
-	TaskLockDir string
 }
 
 // TaskDir returns the encoded artifact directory for a task.
@@ -420,6 +419,9 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 
 // LoadStructured loads a reusable task result without calling the provider.
 func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (result Result[T], loaded bool, resultErr error) {
+	if exists, err := taskRootExists(req.Paths, req.TaskID); err != nil || !exists {
+		return result, false, err
+	}
 	lock, err := acquireTaskLock(req.Paths, req.TaskID)
 	if err != nil {
 		return result, false, err
@@ -693,6 +695,9 @@ func readMetadata(paths Paths, taskID, readError, decodeError string) (Metadata,
 
 // ResetIfInputFingerprintChanged removes stale task artifacts when inputs change.
 func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (resultErr error) {
+	if exists, err := taskRootExists(paths, taskID); err != nil || !exists {
+		return err
+	}
 	lock, err := acquireTaskLock(paths, taskID)
 	if err != nil {
 		return err
