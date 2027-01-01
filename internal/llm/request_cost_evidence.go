@@ -421,10 +421,11 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 		rawCount := uint64(len(wire.Attempts))
 		consistent := e.AttemptsObserved == SaturatingCostAdd(rawCount, e.DroppedAttempts) && (e.DroppedAttempts == 0 || e.Truncated)
 		switch {
-		case !consistent:
+		case !consistent || (e.Truncated && e.DroppedAttempts == 0):
 			e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
 			e.AttemptsObserved = retained
 			e.DroppedAttempts = 0
+			e.Truncated = false
 		case rawCount > retained:
 			// Only count rejected slots when independently supported by surviving
 			// history. A lone malformed entry must not force checkpoint creation.

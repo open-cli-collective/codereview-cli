@@ -801,7 +801,11 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 		SelectionEffortOverride: req.SelectionEffortOverride,
 		Artifacts:               prepared.artifacts,
 	}); err != nil {
-		return Result{}, pipelineTaskError(err)
+		taskErr := pipelineTaskError(err)
+		if errors.Is(taskErr, errLLMTaskFailedBlocking) {
+			failureOutcome = ledger.OutcomeIncomplete
+		}
+		return Result{}, taskErr
 	}
 	if err := writeReviewerInputArtifacts(prepared.artifacts, prepared.rawDiff); err != nil {
 		return Result{}, err

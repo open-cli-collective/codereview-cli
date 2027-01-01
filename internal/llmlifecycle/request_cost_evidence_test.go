@@ -2152,3 +2152,39 @@ func TestRequestCostMetadataLossOverlapsVerifiedSuffix(t *testing.T) {
 	}
 	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A", "B", "C")
 }
+
+func TestRequestCostInconsistentTruncationAllowsLaterAttempts(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	meta.RequestCostEvidence.Truncated = true
+	meta.RequestCostEvidence.DroppedAttempts = 4
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	req.InputFingerprint = "after"
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, req.InputFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("B", `{"ok":true}`)})
+	result, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := result.Draft.Response.RequestCostEvidence
+	requireCostAttempts(t, e, "A", "B")
+	if e.Truncated || !slices.Contains(e.Gaps, llm.CostGapInvalid) {
+		t.Fatal("invalid truncation survived recovery")
+	}
+}

@@ -23,6 +23,14 @@ type taskLock struct {
 }
 
 func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
+	lock, err := tryTaskLock(paths, taskID)
+	if err != nil {
+		return nil, &TaskError{status: StatusFailedBlocking, err: err}
+	}
+	return lock, nil
+}
+
+func tryTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	if _, err := paths.TaskDir(taskID); err != nil {
 		return nil, err
 	}

@@ -2,12 +2,15 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
@@ -117,39 +120,63 @@ type checkpointAdapter struct{ *llm.FakeAdapter }
 func (*checkpointAdapter) RequestCostEvidenceSource() string { return "openai_responses" }
 
 func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
-	ctx := context.Background()
-	store := openPipelineStore(t)
-	defer closeStore(t, store)
-	provider, req := dryRunHarness(t)
-	layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
-	run := allocateDryRunForProvider(t, store, layout, provider, req, "run-checkpoint", fixedNow().Add(-time.Minute))
-	a := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
-	a.Queue(fakeLLMResult("summary", discussionSummaryJSON(nil, nil), 8, 2))
-	a.Queue(fakeLLMResult("selection", selectionJSON("harness:reviewer", "main.go"), 10, 2))
-	a.Queue(fakeLLMResult("reviewer", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4))
-	a.Queue(fakeLLMResult("rollup", rollupJSON("comment", []string{"finding-1"}), 30, 6))
-	opts := Options{Provider: provider, Adapter: a, Store: store, Layout: layout, Now: fixedNow, NewRunID: func() string { t.Fatal("new run"); return "" }, NewSessionRowID: sequence("session"), NewFindingID: findingSequence("finding"), NewActionID: actionSequence(), MaxConcurrency: 1}
-	path, err := lifecyclePaths(ArtifactPathsFromDir(run.ArtifactPath)).RequestCostCheckpoint(orchestratorRollupStage)
-	if err != nil {
-		t.Fatal(err)
+	for _, failure := range []string{"dossier", "rollup", "lock"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx := context.Background()
+			store := openPipelineStore(t)
+			defer closeStore(t, store)
+			provider, req := dryRunHarness(t)
+			provider.issueComments = []gitprovider.IssueComment{{ID: "issue-1", Body: "Top-level concern", Author: gitprovider.Identity{Login: "maintainer"}}}
+			layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
+			run := allocateDryRunForProvider(t, store, layout, provider, req, "run-checkpoint", fixedNow().Add(-time.Minute))
+			a := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
+			a.Queue(fakeLLMResult("summary", discussionSummaryJSON([]string{"Top-level concern"}, nil), 8, 2))
+			a.Queue(fakeLLMResult("selection", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+			a.Queue(fakeLLMResult("reviewer", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4))
+			a.Queue(fakeLLMResult("rollup", rollupJSON("comment", []string{"finding-1"}), 30, 6))
+			opts := Options{Provider: provider, Adapter: a, Store: store, Layout: layout, Now: fixedNow, NewRunID: func() string { t.Fatal("new run"); return "" }, NewSessionRowID: sequence("session"), NewFindingID: findingSequence("finding"), NewActionID: actionSequence(), MaxConcurrency: 1}
+			task := orchestratorRollupStage
+			completed := 3
+			if failure == "dossier" {
+				task = dossierSummaryTaskID
+				completed = 0
+			}
+			paths := lifecyclePaths(ArtifactPathsFromDir(run.ArtifactPath))
+			path, err := paths.RequestCostCheckpoint(task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failure == "lock" {
+				if err := os.MkdirAll(paths.LLMTasksDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				root, err := filepath.EvalSymlinks(paths.LLMTasksDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := sha256.Sum256([]byte(root + "\x00" + task))
+				path = filepath.Join(layout.RunTaskLocks(run.ArtifactPath), fmt.Sprintf("%x.lock", id))
+			}
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dryRunForTest(ctx, opts, req); !errors.Is(err, errLLMTaskFailedBlocking) {
+				t.Fatalf("first failure: %v", err)
+			}
+			stored, err := store.GetRun(ctx, run.RunID)
+			if err != nil || stored.Outcome == nil || *stored.Outcome != ledger.OutcomeIncomplete || len(a.Requests()) != completed {
+				t.Fatalf("incomplete run: %v calls=%d", err, len(a.Requests()))
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			opts.NewFindingID = findingSequence("finding")
+			opts.NewActionID = actionSequence()
+			result, err := dryRunForTest(ctx, opts, req)
+			if err != nil || result.Run.RunID != run.RunID || len(a.Requests()) != 4 {
+				t.Fatalf("resume: %v calls=%d", err, len(a.Requests()))
+			}
+		})
 	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dryRunForTest(ctx, opts, req); !errors.Is(err, errLLMTaskFailedBlocking) {
-		t.Fatalf("first failure: %v", err)
-	}
-	stored, err := store.GetRun(ctx, run.RunID)
-	if err != nil || stored.Outcome == nil || *stored.Outcome != ledger.OutcomeIncomplete || len(a.Requests()) != 3 {
-		t.Fatalf("incomplete run: %v calls=%d", err, len(a.Requests()))
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	opts.NewFindingID = findingSequence("finding")
-	opts.NewActionID = actionSequence()
-	result, err := dryRunForTest(ctx, opts, req)
-	if err != nil || result.Run.RunID != run.RunID || len(a.Requests()) != 4 {
-		t.Fatalf("resume: %v calls=%d", err, len(a.Requests()))
-	}
+
 }

@@ -531,7 +531,10 @@ As described in [Resume Rules](#resume-rules), the lifecycle holds the same fail
 checkpoint updates, invocation and metadata, including no-run mode. Reset uses
 that lock too. Processes sharing the CLI data root coordinate through
 `locks/tasks/` using the resolved artifact directory and task ID. Prune removes
-abandoned lock files for standard runs under the exclusive run claim. The lock
+abandoned lock files for standard runs under the exclusive run claim.
+For standard runs, hold the shared run activity claim before acquiring a task
+lock and throughout execution, cache loads and resets. A task lock alone
+does not guard against [retention and cleanup](architecture.md#retention-and-cleanup). The lock
 area must be writable. A cache hit needs no writes inside `llm-tasks`.
 Outside the standard run layout, every task root uses the writable
 `.task-locks/` directory beside its resolved root, independent of caller
