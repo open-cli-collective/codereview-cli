@@ -1594,41 +1594,55 @@ func TestRequestCostInvalidAttemptDoesNotForceResetWrite(t *testing.T) {
 }
 
 func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
-	a := newLifecycleCostAdapter()
-	req := lifecycleRequest(t, newLifecycleStore(), a)
-	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
-	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
-		t.Fatal(err)
+	for _, differentDigest := range []bool{false, true} {
+		t.Run(fmt.Sprint(differentDigest), func(t *testing.T) {
+			a := newLifecycleCostAdapter()
+			req := lifecycleRequest(t, newLifecycleStore(), a)
+			a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+			if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+				t.Fatal(err)
+			}
+			meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+			if err != nil || !ok {
+				t.Fatal("missing metadata")
+			}
+			extra := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
+			extra.GenerationID = "other"
+			meta.RequestCostEvidence.Attempts = append(meta.RequestCostEvidence.Attempts, extra)
+			meta.RequestCostEvidence.AttemptsObserved++
+			if differentDigest {
+				meta.RequestCostCheckpoint.Digest = strings.Repeat("d", 64)
+			}
+			if err := WriteMetadata(req.Paths, meta); err != nil {
+				t.Fatal(err)
+			}
+			cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil || !ok || !cached.Value.OK {
+				t.Fatalf("cache: %v", err)
+			}
+			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapConflict) {
+				t.Fatal("conflict missing on load")
+			}
+			if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "after"); err != nil {
+				t.Fatal(err)
+			}
+			c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+			if gap != "" || c == nil || !slices.Contains(c.Evidence.Gaps, llm.CostGapConflict) {
+				t.Fatal("conflict not preserved")
+			}
+			requireCostAttempts(t, c.Evidence, "A")
+		})
 	}
-	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
-	if err != nil || !ok {
-		t.Fatal("missing metadata")
-	}
-	extra := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
-	extra.GenerationID = "other"
-	meta.RequestCostEvidence.Attempts = append(meta.RequestCostEvidence.Attempts, extra)
-	meta.RequestCostEvidence.AttemptsObserved++
-	if err := WriteMetadata(req.Paths, meta); err != nil {
-		t.Fatal(err)
-	}
-	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
-	if err != nil || !ok || !cached.Value.OK {
-		t.Fatalf("cache: %v", err)
-	}
-	requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
-	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "after"); err != nil {
-		t.Fatal(err)
-	}
-	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
-	if gap != "" || c == nil || !slices.Contains(c.Evidence.Gaps, llm.CostGapConflict) {
-		t.Fatal("conflict not preserved")
-	}
-	requireCostAttempts(t, c.Evidence, "A")
+
 }
 
 func TestRequestCostFinalizationReclaimsPendingBytes(t *testing.T) {
-	paths := Paths{LLMTasksDir: t.TempDir()}
-	c, err := newCostCheckpoint(paths, "task", "run")
+	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
+	req.RunID = ""
+	req.AllowNoRunCache = true
+	paths := req.Paths
+	c, err := newCostCheckpoint(paths, req.TaskID, req.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1652,12 +1666,47 @@ func TestRequestCostFinalizationReclaimsPendingBytes(t *testing.T) {
 		if !appendCostAttempt(&probe, final) {
 			probe.Pending = nil
 			if appendCostAttempt(&probe, final) {
-				if err := finishCostGeneration(paths, c, invocation); err != nil {
+				if err := writeCostCheckpoint(paths, c); err != nil {
 					t.Fatal(err)
 				}
+				path, _ := paths.RequestCostCheckpoint(req.TaskID)
+				restore := obstructCostDirectory(t, path)
+				if err := finishCostGeneration(paths, c, invocation); err == nil {
+					t.Fatal("expected failed final write")
+				}
+				restore()
 				if c.Evidence.Truncated || len(c.Evidence.Attempts) != i+2 {
 					t.Fatal("pending marker displaced final attempt")
 				}
+				meta := BaseMetadata(req, SessionDraft{})
+				meta.Status = StatusSucceeded
+				meta.RequestCostEvidence = c.Evidence
+				if err := WriteSuccess(paths, &meta, []byte(`{"ok":true}`)); err != nil {
+					t.Fatal(err)
+				}
+				check := func(e *llm.RequestCostEvidence) {
+					t.Helper()
+					if e == nil || e.Truncated || len(e.Attempts) != i+2 {
+						t.Fatal("recovered prefix truncated")
+					}
+					last := e.Attempts[i+1]
+					if last.ProviderResponseID == nil || *last.ProviderResponseID != "last" {
+						t.Fatal("last observation lost")
+					}
+				}
+				got, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+				if err != nil || !ok || !got.Value.OK {
+					t.Fatalf("cache load: %v", err)
+				}
+				check(got.Draft.Response.RequestCostEvidence)
+				if err := ResetIfInputFingerprintChanged(paths, req.TaskID, "after"); err != nil {
+					t.Fatal(err)
+				}
+				saved, gap := readCostCheckpoint(paths, req.TaskID, req.RunID, false)
+				if gap != "" || saved == nil || saved.Pending == nil {
+					t.Fatal("pending marker lost")
+				}
+				check(saved.Evidence)
 				return
 			}
 		}

@@ -273,6 +273,10 @@ func mergeCostObservations(c *costCheckpoint, other *llm.RequestCostEvidence) {
 	for _, a := range c.Evidence.Attempts {
 		index[fmt.Sprintf("%s/%d", a.GenerationID, a.Ordinal)] = a
 	}
+	// Pending state uses the reserved framing bytes. Retain the marker
+	// on disk, but give recovered attempts the same budget as finalization.
+	budget := *c
+	budget.Pending = nil
 	blocked := c.Evidence.Truncated
 	var omitted uint64
 	for _, a := range e.Attempts {
@@ -283,7 +287,7 @@ func mergeCostObservations(c *costCheckpoint, other *llm.RequestCostEvidence) {
 			}
 			continue
 		}
-		if blocked || !appendCostAttempt(c, a) {
+		if blocked || !appendCostAttempt(&budget, a) {
 			blocked = true
 			c.Evidence.Truncated = true
 			omitted = llm.SaturatingCostAdd(omitted, 1)
@@ -411,8 +415,10 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			costGap(c, llm.CostGapScope)
 		} else {
 			b := meta.RequestCostCheckpoint
-			exactBinding := b != nil && b.Digest == c.Digest && b.Sequence == c.Sequence
-			if meta.requestCostScopeValid && exactBinding && meta.RequestCostEvidence != nil {
+			// A verified snapshot owns its sequence. Compare a parallel copy
+			// without importing observations, even if its digest disagrees.
+			sameSequence := b != nil && c.Digest != "" && b.Sequence == c.Sequence
+			if meta.requestCostScopeValid && sameSequence && meta.RequestCostEvidence != nil {
 				left, _ := llm.RequestCostEvidenceDigest(c.Evidence)
 				right, _ := llm.RequestCostEvidenceDigest(meta.RequestCostEvidence)
 				if left != right {
