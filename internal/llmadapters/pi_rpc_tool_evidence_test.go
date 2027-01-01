@@ -65,6 +65,12 @@ func TestPiRPCTraceDoesNotInferMissingOrAmbiguousExecution(t *testing.T) {
 			if len(got.Calls) != 1 || got.Calls[0].Status != llm.ReviewerToolCallIncomplete || got.Calls[0].ProvenanceIssue != tt.issue {
 				t.Fatalf("calls = %#v, want incomplete with %s", got.Calls, tt.issue)
 			}
+			if tt.name == "end before start" {
+				call := got.Calls[0]
+				if !call.StartObserved || !call.EndObserved || call.Path != "" || call.Range != nil || call.Output != nil {
+					t.Fatalf("out-of-order call = %#v", call)
+				}
+			}
 		})
 	}
 }

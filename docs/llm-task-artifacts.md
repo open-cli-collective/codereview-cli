@@ -237,8 +237,11 @@ absent; an absent trace means this per-call contract is unsupported/unavailable,
 not that no calls happened. A present empty `calls` array means no supported
 execution events were observed during that invocation.
 
-Each call retains its exact bounded `call_id`, tool, observed start/end flags,
-requested byte offset/limit, and `succeeded`, `failed`, or `incomplete` outcome.
+Each call records the tool, observed start/end flags and a `succeeded`,
+`failed` or `incomplete` outcome. The trace omits `call_id` when it cannot
+retain an exact bounded identifier. An absent `requested_range` means
+the range could not be attributed. A recorded range with zero offset
+and limit selects the default read bounds.
 Success requires matching start/end call identity and an explicit non-error
 execution outcome. An unmatched end, missing end/identity/outcome, duplicate
 identity, or mismatched tool cannot establish success. A stable

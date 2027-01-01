@@ -514,7 +514,7 @@ func ValidatePayloadPath(paths Paths, taskID, field, recordedPath string) (strin
 // ValidateMetadata checks whether task metadata is reusable for the request.
 func ValidateMetadata(meta Metadata, req Request, adapter string) error {
 	if meta.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("llmlifecycle: task %q schema version = %d, want %d", req.TaskID, meta.SchemaVersion, SchemaVersion)
+		return fmt.Errorf("llmlifecycle: task %q schema version = %d, want %d. Start a new review with --rerun", req.TaskID, meta.SchemaVersion, SchemaVersion)
 	}
 	if meta.TaskID != req.TaskID {
 		return fmt.Errorf("llmlifecycle: task metadata ID %q does not match %q", meta.TaskID, req.TaskID)

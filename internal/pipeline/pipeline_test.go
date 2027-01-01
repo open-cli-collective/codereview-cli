@@ -10310,3 +10310,14 @@ func TestReviewerRuntimeConfigLeavesAgentModelIDUncapped(t *testing.T) {
 		t.Fatalf("model_id reviewer = %+v, want model sol effort high (uncapped)", got)
 	}
 }
+
+func TestMergeReviewerToolEvidenceKeepsTraceOnInvocation(t *testing.T) {
+	ok := &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusSucceeded, Trace: &llm.ReviewerToolTrace{Version: 1}}
+	failed := &llm.ReviewerToolEvidence{DiffStatus: llm.DiffToolStatusFailed, DiffDiagnostic: "failed", Trace: &llm.ReviewerToolTrace{Version: 1}}
+	for _, pair := range [][2]*llm.ReviewerToolEvidence{{nil, failed}, {failed, nil}, {failed, ok}, {ok, failed}} {
+		got := mergeReviewerToolEvidence(pair[0], pair[1])
+		if got == nil || got.DiffStatus != failed.DiffStatus || got.DiffDiagnostic != "failed" || got.Trace != nil || failed.Trace == nil || ok.Trace == nil {
+			t.Fatalf("aggregate = %#v", got)
+		}
+	}
+}

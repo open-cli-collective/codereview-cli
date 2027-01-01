@@ -45,6 +45,9 @@ func (trace *piRPCReviewerToolTrace) observe(event piRPCEvent) {
 	}
 	if index, exists := trace.byID[id]; id != "" && exists {
 		entry := &trace.entries[index]
+		if event.toolStarted {
+			entry.evidence.StartObserved = true
+		}
 		if event.toolStarted || entry.evidence.EndObserved || entry.evidence.Tool != event.toolName {
 			entry.ambiguous = true
 			entry.evidence.Status = llm.ReviewerToolCallIncomplete
