@@ -341,7 +341,7 @@ func resolveRepoPath(root, requested string) (string, error) {
 		return "", fmt.Errorf("%w: path traversal", ErrDenied)
 	}
 	for _, component := range strings.Split(clean, string(filepath.Separator)) {
-		if isVCSMetadataDir(component) {
+		if IsVCSMetadataDir(component) {
 			return "", fmt.Errorf("%w: VCS metadata is not reviewer-visible", ErrDenied)
 		}
 	}
@@ -692,7 +692,7 @@ func walkRegularFiles(ctx context.Context, rootFS fs.FS, root string, visit func
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if path != root && isVCSMetadataDir(entry.Name()) {
+		if path != root && IsVCSMetadataDir(entry.Name()) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -718,7 +718,8 @@ func walkRegularFiles(ctx context.Context, rootFS fs.FS, root string, visit func
 	})
 }
 
-func isVCSMetadataDir(name string) bool {
+// IsVCSMetadataDir reports whether a path component names version-control metadata.
+func IsVCSMetadataDir(name string) bool {
 	switch {
 	case strings.EqualFold(name, ".git"), strings.EqualFold(name, ".hg"), strings.EqualFold(name, ".svn"):
 		return true
