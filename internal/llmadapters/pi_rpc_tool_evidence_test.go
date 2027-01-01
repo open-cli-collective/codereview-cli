@@ -307,3 +307,49 @@ func observePiTraceJSON(t *testing.T, trace *piRPCReviewerToolTrace, lines ...st
 		trace.observe(event)
 	}
 }
+
+func TestPiRPCTraceRejectsReusedIDsAcrossTools(t *testing.T) {
+	for _, tool := range []string{"cr_read", "cr_diff"} {
+		for _, other := range []string{"cr_search", "cr_list"} {
+			start := piRPCEvent{toolName: tool, toolCallID: "shared", toolStarted: true, toolArgs: json.RawMessage(`{"path":"main.go","offset":4,"limit":8}`)}
+			end := piRPCEvent{toolName: tool, toolCallID: "shared", toolCompleted: true, toolOutcomeKnown: true, toolOutput: &llm.ReviewerToolOutput{Bytes: 8}}
+			collision := piRPCEvent{toolName: other, toolCallID: "shared", toolStarted: true}
+			otherEnd := piRPCEvent{toolName: other, toolCallID: "shared", toolCompleted: true}
+			conflict := start
+			conflict.toolArgs = json.RawMessage(`{"path":"other.go","view":"symlink","offset":9}`)
+			for _, events := range [][]piRPCEvent{
+				{start, collision, otherEnd, end}, {collision, otherEnd, start, end}, {start, end, collision}, {otherEnd, start, end}, {start, conflict, end},
+			} {
+				var trace piRPCReviewerToolTrace
+				for _, event := range events {
+					trace.observe(event)
+				}
+				calls := trace.snapshot().Calls
+				if len(calls) != 1 {
+					t.Fatalf("calls = %#v", calls)
+				}
+				call := calls[0]
+				if call.Tool != tool || call.Status != llm.ReviewerToolCallIncomplete || call.ProvenanceIssue != "ambiguous_call_id" || !call.StartObserved || !call.EndObserved || call.Output != nil || call.Range != nil || call.Path != "" || call.ReadView != "" {
+					t.Fatalf("%s collision with %s: %#v", tool, other, call)
+				}
+			}
+		}
+	}
+}
+
+func TestPiRPCTraceBoundsReservedIDs(t *testing.T) {
+	var trace piRPCReviewerToolTrace
+	for i := 0; i <= piRPCTraceMaxCalls; i++ {
+		trace.observe(piRPCEvent{toolName: "cr_search", toolStarted: true, toolCallID: fmt.Sprint(i)})
+	}
+	if len(trace.byID) != piRPCTraceMaxCalls || !trace.truncated || len(trace.entries) != 0 {
+		t.Fatal("search reservation budget")
+	}
+	trace.observe(piRPCEvent{toolName: "cr_read", toolCallID: "0", toolStarted: true})
+	trace.observe(piRPCEvent{toolName: "cr_read", toolCallID: fmt.Sprint(piRPCTraceMaxCalls), toolStarted: true})
+	trace.observe(piRPCEvent{toolName: "cr_read", toolCallID: fmt.Sprint(piRPCTraceMaxCalls), toolCompleted: true, toolOutcomeKnown: true})
+	got := trace.snapshot()
+	if len(got.Calls) != 1 || got.Calls[0].ProvenanceIssue != "ambiguous_call_id" || got.DroppedEvents != 3 {
+		t.Fatalf("bounded collisions: %#v", got)
+	}
+}

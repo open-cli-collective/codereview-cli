@@ -244,7 +244,10 @@ the range could not be attributed. A recorded range with zero offset
 and limit selects the default read bounds.
 Success requires matching start/end call identity and an explicit non-error
 execution outcome. An unmatched end, missing end/identity/outcome, duplicate
-identity, or mismatched tool cannot establish success. A stable
+identity, or mismatched tool cannot establish success. An ambiguous ID
+clears path, view, range and output metadata. Search and list events
+reserve their IDs for collision detection within the same 256-ID and
+64 KiB budgets. They never add calls or arguments to the saved trace. A stable
 `provenance_issue` explains missing or ambiguous observations without copying
 raw arguments, tool output, or failure text into the trace.
 

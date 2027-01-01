@@ -32,10 +32,25 @@ type piRPCReviewerToolCall struct {
 	ambiguous bool
 }
 
+func (entry *piRPCReviewerToolCall) markAmbiguous() {
+	entry.ambiguous = true
+	call := &entry.evidence
+	call.Status = llm.ReviewerToolCallIncomplete
+	call.ProvenanceIssue = "ambiguous_call_id"
+	call.Path, call.ReadView = "", ""
+	call.Range, call.Output = nil, nil
+}
+
+// Search and list reserve their IDs for collision detection only. Never
+// reclaim a reserved ID or its byte budget during an invocation. Once a
+// new identity cannot fit, a later event cannot establish it as unique.
+const piRPCReservedToolID = -1
+
 func (trace *piRPCReviewerToolTrace) observe(event piRPCEvent) {
-	if (!event.toolStarted && !event.toolCompleted) || (event.toolName != "cr_read" && event.toolName != "cr_diff") {
+	if (!event.toolStarted && !event.toolCompleted) || !isAllowedPiRPCReviewerTool(event.toolName) {
 		return
 	}
+	record := event.toolName == "cr_read" || event.toolName == "cr_diff"
 	id := event.toolCallID
 	if len(id) > piRPCTraceMaxCallIDBytes {
 		trace.truncated = true
@@ -44,17 +59,17 @@ func (trace *piRPCReviewerToolTrace) observe(event piRPCEvent) {
 	if !utf8.ValidString(id) || strings.TrimSpace(id) == "" {
 		id = ""
 	}
-	if index, exists := trace.byID[id]; id != "" && exists {
+	index, exists := trace.byID[id]
+	if exists && index != piRPCReservedToolID {
 		entry := &trace.entries[index]
-		if event.toolStarted {
-			entry.evidence.StartObserved = true
+		if entry.evidence.Tool != event.toolName {
+			entry.markAmbiguous()
+			return
 		}
-		if event.toolStarted || entry.evidence.EndObserved || entry.evidence.Tool != event.toolName {
-			entry.ambiguous = true
-			entry.evidence.Status = llm.ReviewerToolCallIncomplete
-			entry.evidence.ProvenanceIssue = "ambiguous_call_id"
-			entry.evidence.Output = nil
+		if event.toolStarted || entry.evidence.EndObserved {
+			entry.markAmbiguous()
 		}
+		entry.evidence.StartObserved = entry.evidence.StartObserved || event.toolStarted
 		if event.toolCompleted {
 			entry.evidence.EndObserved = true
 			if !entry.ambiguous {
@@ -63,18 +78,32 @@ func (trace *piRPCReviewerToolTrace) observe(event piRPCEvent) {
 		}
 		return
 	}
-	if len(trace.entries) >= piRPCTraceMaxCalls || trace.identityBytes+len(id) > piRPCTraceMaxIdentityBytes {
+	if !record && (exists || id == "") {
+		return
+	}
+	if len(trace.entries) >= piRPCTraceMaxCalls || (!exists && id != "" && (len(trace.byID) >= piRPCTraceMaxCalls || trace.identityBytes+len(id) > piRPCTraceMaxIdentityBytes)) {
 		trace.droppedEvents++
 		trace.truncated = true
+		return
+	}
+	if trace.byID == nil {
+		trace.byID = make(map[string]int)
+	}
+	if !record {
+		trace.byID[id] = piRPCReservedToolID
+		trace.identityBytes += len(id)
 		return
 	}
 	entry := piRPCReviewerToolCall{evidence: llm.ReviewerToolCallEvidence{
 		CallID: id, Tool: event.toolName, Status: llm.ReviewerToolCallIncomplete,
 		StartObserved: event.toolStarted, EndObserved: event.toolCompleted,
 	}}
-	if event.toolStarted {
+	switch {
+	case exists:
+		entry.markAmbiguous()
+	case event.toolStarted:
 		trace.addArguments(&entry.evidence, event.toolArgs)
-	} else {
+	default:
 		entry.ambiguous = true
 		entry.evidence.ProvenanceIssue = "missing_start"
 	}
@@ -82,12 +111,11 @@ func (trace *piRPCReviewerToolTrace) observe(event piRPCEvent) {
 		entry.ambiguous = true
 		entry.evidence.ProvenanceIssue = "call_id_unavailable"
 	} else {
-		if trace.byID == nil {
-			trace.byID = make(map[string]int)
-		}
 		trace.byID[id] = len(trace.entries)
 	}
-	trace.identityBytes += len(id) + len(entry.evidence.Path)
+	if !exists {
+		trace.identityBytes += len(id) + len(entry.evidence.Path)
+	}
 	trace.entries = append(trace.entries, entry)
 }
 
