@@ -363,7 +363,7 @@ func hasTaskCostHistory(paths Paths, taskID string, meta Metadata) (bool, error)
 
 func recoverableTaskObservations(meta Metadata, scope, taskID string) bool {
 	e := meta.RequestCostEvidence
-	return meta.requestCostScopeValid && e != nil && e.Version == 1 && e.Source == "openai_responses" && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == taskID && (len(e.Attempts) > 0 || e.AttemptsObserved > 0 || e.DroppedAttempts > 0)
+	return meta.requestCostScopeValid && e != nil && e.Version == 1 && e.Source == "openai_responses" && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == taskID && (len(e.Attempts) > 0 || (e.Truncated && e.DroppedAttempts > 0 && e.AttemptsObserved == e.DroppedAttempts))
 }
 
 // The same bounded metadata-plus-sidecar reconciliation is used for execution,

@@ -388,17 +388,36 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 	if len(data) > MaxRequestCostEvidenceBytes {
 		return UnknownRequestCostEvidence(CostGapOverflow)
 	}
-	var e RequestCostEvidence
-	if !RequestCostJSONValid(data) || json.Unmarshal(data, &e) != nil {
+	var wire struct {
+		RequestCostEvidence
+		Attempts []*RequestCostAttempt `json:"attempts"`
+	}
+	if !RequestCostJSONValid(data) || json.Unmarshal(data, &wire) != nil {
 		return UnknownRequestCostEvidence(CostGapInvalid)
 	}
-	if len(e.Attempts) > MaxRequestCostAttempts || len(e.Gaps) > MaxRequestCostGaps {
+	e := wire.RequestCostEvidence
+	if len(wire.Attempts) > MaxRequestCostAttempts || len(e.Gaps) > MaxRequestCostGaps {
 		return UnknownRequestCostEvidence(CostGapOverflow)
 	}
-	for _, a := range e.Attempts {
+	// Task metadata can drive reset and retry decisions. Only retained
+	// identities and consistent omission counts establish that history.
+	history := e.Scope == "task_artifact_history"
+	ordinals := map[string]uint32{}
+	for _, a := range wire.Attempts {
+		if a == nil || (history && (!SafeCostString(a.GenerationID, 256) || a.Ordinal != ordinals[a.GenerationID]+1 || a.AdapterAttempt == 0 || (a.ValidationPhase != "initial" && a.ValidationPhase != "correction"))) {
+			e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
+			continue
+		}
 		if len(a.Issues) > MaxRequestCostGaps {
 			return UnknownRequestCostEvidence(CostGapOverflow)
 		}
+		ordinals[a.GenerationID] = a.Ordinal
+		e.Attempts = append(e.Attempts, *a)
+	}
+	if history && (e.AttemptsObserved != SaturatingCostAdd(uint64(len(e.Attempts)), e.DroppedAttempts) || (e.DroppedAttempts > 0 && !e.Truncated)) {
+		e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
+		e.AttemptsObserved = uint64(len(e.Attempts))
+		e.DroppedAttempts = 0
 	}
 	return NormalizeRequestCostEvidence(&e)
 }

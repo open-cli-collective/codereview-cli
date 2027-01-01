@@ -1563,29 +1563,34 @@ func TestRequestCostBindingOnlyDetectsOlderCheckpoint(t *testing.T) {
 	}
 }
 
-func TestRequestCostNullAttemptDoesNotForceResetWrite(t *testing.T) {
-	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
-	path, err := paths.Metadata("task")
-	if err != nil {
-		t.Fatal(err)
+func TestRequestCostInvalidAttemptDoesNotForceResetWrite(t *testing.T) {
+	for _, attempt := range []string{"null", "{}", `{"generation_id":"g","ordinal":2,"validation_phase":"initial","adapter_attempt":1}`} {
+		t.Run(attempt, func(t *testing.T) {
+			paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+			path, err := paths.Metadata("task")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			scope, err := artifactCostScope(paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := fmt.Sprintf(`{"task_id":"task","input_fingerprint":"before","request_cost_evidence":{"version":1,"source":"openai_responses","scope":"task_artifact_history","artifact_scope":%q,"task_id":"task","run_id":"run","attempts":[%s]}}`, scope, attempt)
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(paths.LLMTasksDir, costHistoryDir), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	scope, err := artifactCostScope(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := fmt.Sprintf(`{"task_id":"task","input_fingerprint":"before","request_cost_evidence":{"version":1,"source":"openai_responses","scope":"task_artifact_history","artifact_scope":%q,"task_id":"task","run_id":"run","attempts":[null]}}`, scope)
-	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.LLMTasksDir, costHistoryDir), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
-		t.Fatal(err)
-	}
+
 }
 
 func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
@@ -1659,4 +1664,28 @@ func TestRequestCostFinalizationReclaimsPendingBytes(t *testing.T) {
 		c.Pending = nil
 	}
 	t.Fatal("fixture did not reach byte boundary")
+}
+
+func TestRequestCostResetKeepsOnlyRecoverableAttempts(t *testing.T) {
+	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+	c, err := newCostCheckpoint(paths, "task", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := lifecycleCostResponse("A", "").RequestCostEvidence.Attempts[0]
+	a.GenerationID = "g"
+	c.Evidence.Attempts = []llm.RequestCostAttempt{a, {}}
+	c.Evidence.AttemptsObserved = 2
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "old", RequestCostEvidence: c.Evidence}
+	if err := WriteMetadata(paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(paths, "task", "new"); err != nil {
+		t.Fatal(err)
+	}
+	got, gap := readCostCheckpoint(paths, "task", "run", false)
+	if gap != "" || got == nil || got.Evidence.AttemptsObserved != 1 || !slices.Contains(got.Evidence.Gaps, llm.CostGapInvalid) {
+		t.Fatal("invalid record counted or valid history lost")
+	}
+	requireCostAttempts(t, got.Evidence, "A")
 }
