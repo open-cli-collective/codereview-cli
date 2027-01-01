@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -66,13 +68,18 @@ type Options struct {
 	Provider outbox.LiveProvider
 	Adapter  llm.Adapter
 	Limiter  outbox.Limiter
-	Layout   statepaths.Layout
-	Acquire  AcquireFunc
+	// WriteRetry enables in-run recovery of retryable posting failures.
+	WriteRetry *outbox.WriteRetry
+	Layout     statepaths.Layout
+	Acquire    AcquireFunc
 	// AcquireShared takes the shared data-root active-runs lock held for the
 	// run's duration. Defaults to runlock.AcquireShared.
 	AcquireShared AcquireFunc
 	TaskProgress  llmlifecycle.Progress
-	Now           func() time.Time
+	// Warnings receives non-fatal warnings, such as running without the run
+	// activity lock. Nil discards them.
+	Warnings io.Writer
+	Now      func() time.Time
 
 	NewRunID       func() string
 	NewActionID    func(reviewplan.ActionKind) (string, error)
@@ -158,10 +165,11 @@ func fresh(ctx context.Context, opts Options, req Request) (res Result, err erro
 	eligible := threadcontext.PendingCRAuthoredFindingThreads(threads)
 
 	mode := postMode(req)
-	run, artifacts, err := allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+	run, artifacts, release, err := allocateOrResumeHeldRun(ctx, opts, req, pr, prKey, mode)
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
+	defer release()
 	if err := ensureArtifactDirs(artifacts); err != nil {
 		return Result{PR: pr, PRKey: prKey, Artifacts: artifacts, Threads: threads, EligibleThreads: eligible, ExitCode: exitFailed}, err
 	}
@@ -197,7 +205,7 @@ func fresh(ctx context.Context, opts Options, req Request) (res Result, err erro
 			if err != nil {
 				return result, err
 			}
-			analyses, err := threadanalysis.AnalyzeThreads(ctx, analysisOpts, eligible, func(thread threadcontext.Thread) (string, error) {
+			analyses, _, err := threadanalysis.AnalyzeThreads(ctx, analysisOpts, eligible, func(thread threadcontext.Thread) (string, error) {
 				return threadLogPath(artifacts, thread.ID), nil
 			})
 			if err != nil {
@@ -280,6 +288,7 @@ func retry(ctx context.Context, opts Options, req Request) (Result, error) {
 	if err != nil {
 		return Result{PR: pr, PRKey: prKey, ExitCode: exitFailed}, err
 	}
+	defer datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)()
 	result := Result{Run: run, PR: pr, PRKey: prKey, Artifacts: runartifact.FromDir(run.ArtifactPath), ExitCode: exitOK}
 	if err := validateRetryRun(req, pr, prKey, run); err != nil {
 		result.ExitCode = exitFailed
@@ -335,10 +344,11 @@ func completeAndRefresh(ctx context.Context, store Store, result Result, message
 func postAndRefresh(ctx context.Context, opts Options, req Request, result Result, desiredOutcome ledger.Outcome) (Result, error) {
 	run := result.Run
 	postResult, err := outbox.Post(ctx, outbox.Options{
-		Store:    opts.Store,
-		Provider: opts.Provider,
-		Limiter:  opts.Limiter,
-		Now:      opts.now,
+		Store:      opts.Store,
+		Provider:   opts.Provider,
+		Limiter:    opts.Limiter,
+		Now:        opts.now,
+		WriteRetry: opts.WriteRetry,
 	}, outbox.Request{
 		Run:             run,
 		PRRef:           req.PRRef,
@@ -674,6 +684,37 @@ func effectiveCaps(caps gitprovider.ProviderCaps, req Request) reviewplan.Provid
 	return reviewplan.ProviderCaps{
 		NativeFileLevelComments: caps.NativeFileLevelComments,
 		ThreadResolution:        caps.ThreadResolution && !req.NoResolveThreads,
+	}
+}
+
+// allocateOrResumeHeldRun returns the run to respond in with its activity
+// lock held, so retention treats it as in progress until release. A prune may
+// delete a run chosen for resume up to the moment the lock is held, so a
+// resumed run is read again under the lock and replaced by a fresh one if it
+// is gone.
+func allocateOrResumeHeldRun(ctx context.Context, opts Options, req Request, pr gitprovider.PR, prKey string, mode ledger.PostMode) (ledger.Run, runartifact.Paths, func(), error) {
+	run, artifacts, err := allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+	if err != nil {
+		return run, artifacts, func() {}, err
+	}
+	release := datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)
+	if _, err := opts.Store.GetRun(ctx, run.RunID); errors.Is(err, ledger.ErrNotFound) {
+		release()
+		run, artifacts, err = allocateOrResumeRun(ctx, opts, req, pr, prKey, mode)
+		if err != nil {
+			return run, artifacts, func() {}, err
+		}
+		release = datalifecycle.HoldRun(ctx, opts.Layout, run.RunID, opts.warn)
+	} else if err != nil {
+		release()
+		return run, artifacts, func() {}, err
+	}
+	return run, artifacts, release, nil
+}
+
+func (opts Options) warn(warning string) {
+	if opts.Warnings != nil {
+		_, _ = fmt.Fprintln(opts.Warnings, warning)
 	}
 }
 

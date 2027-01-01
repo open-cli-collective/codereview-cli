@@ -3,7 +3,6 @@ package appruntime
 
 import (
 	"context"
-	"time"
 
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
@@ -11,15 +10,18 @@ import (
 )
 
 // RetentionPolicyFromConfig maps config retention settings to runtime policy.
-func RetentionPolicyFromConfig(retention config.RetentionConfig) datalifecycle.RetentionPolicy {
-	if retention.MaxAgeDays == nil {
-		return datalifecycle.RetentionPolicy{}
+// An unset window resolves to config's default here, so the window prune
+// enforces is the one cr config shows. An invalid window is an error, so
+// retention never runs with a window other than the one configured.
+func RetentionPolicyFromConfig(retention config.RetentionConfig) (datalifecycle.RetentionPolicy, error) {
+	maxAge, keepForever, err := retention.MaxAgeValue()
+	if err != nil {
+		return datalifecycle.RetentionPolicy{}, err
 	}
-	maxAgeDays := *retention.MaxAgeDays
-	if maxAgeDays == 0 {
-		return datalifecycle.RetentionPolicy{LiveForever: true}
+	if keepForever {
+		return datalifecycle.RetentionPolicy{LiveForever: true}, nil
 	}
-	return datalifecycle.RetentionPolicy{LiveMaxAge: time.Duration(maxAgeDays) * 24 * time.Hour}
+	return datalifecycle.RetentionPolicy{LiveMaxAge: maxAge}, nil
 }
 
 // ResolveRepoRoot returns the current invocation worktree root or

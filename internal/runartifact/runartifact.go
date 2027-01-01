@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
@@ -21,12 +22,15 @@ const (
 
 	// KindReview marks artifacts for a full review run.
 	KindReview = "review"
+	// KindPreflight marks an author check that ordinary reviews cannot resume.
+	KindPreflight = "preflight"
 	// KindThreadResponse marks artifacts for a response-only thread lifecycle run.
 	KindThreadResponse = "thread_response"
 )
 
 var markerFileByKind = map[string]string{
 	KindReview:         "review-run.json",
+	KindPreflight:      "preflight-run.json",
 	KindThreadResponse: "thread-response-run.json",
 }
 
@@ -52,6 +56,10 @@ type Paths struct {
 	RelocationsJSON     string `json:"relocations_json"`
 	SymlinkMetadataJSON string `json:"symlink_metadata_json"`
 	CoverageJSON        string `json:"coverage_json"`
+	// WorkspacesRoot is the flat directory holding this run's git workspaces,
+	// or "" when the run directory is not in the standard data-root layout and
+	// workspaces stay under WorkbenchDir.
+	WorkspacesRoot string `json:"workspaces_root,omitempty"`
 }
 
 // ForRun returns the artifact paths for a generated run ID.
@@ -70,6 +78,11 @@ func ForRun(layout statepaths.Layout, ref gitprovider.PRRef, pr gitprovider.PR, 
 
 // FromDir returns the artifact path set rooted at dir.
 func FromDir(dir string) Paths {
+	workspacesRoot := workspacesRootForRunDir(dir)
+	workbenchRepoDir := filepath.Join(dir, "workbench", "repo")
+	if workspacesRoot != "" {
+		workbenchRepoDir = filepath.Join(workspaceDir(workspacesRoot, dir, WorkspaceRoleWorkbench, ""), workspaceRepoName)
+	}
 	return Paths{
 		Dir:                 dir,
 		DiffPatch:           filepath.Join(dir, "diff.patch"),
@@ -81,11 +94,12 @@ func FromDir(dir string) Paths {
 		LLMTasksDir:         filepath.Join(dir, "llm-tasks"),
 		DossierDir:          filepath.Join(dir, "dossier"),
 		WorkbenchDir:        filepath.Join(dir, "workbench"),
-		WorkbenchRepoDir:    filepath.Join(dir, "workbench", "repo"),
+		WorkbenchRepoDir:    workbenchRepoDir,
 		WorkbenchScratch:    filepath.Join(dir, "workbench", "scratch"),
 		RelocationsJSON:     filepath.Join(dir, "relocations.json"),
 		SymlinkMetadataJSON: filepath.Join(dir, "symlink-metadata.json"),
 		CoverageJSON:        filepath.Join(dir, "coverage.json"),
+		WorkspacesRoot:      workspacesRoot,
 	}
 }
 
@@ -193,6 +207,52 @@ func (p Paths) WorkbenchMetadataPath() string {
 	return filepath.Join(p.WorkbenchDir, "metadata.json")
 }
 
+// IdentityShadowAttempt returns the fixed private diagnostic child path for a
+// fresh canonical UUID attempt. It does not create the directory; the caller's
+// publisher must reserve it exclusively before writing.
+func (p Paths) IdentityShadowAttempt(attemptID string) (string, error) {
+	return p.diagnosticAttempt("identity-shadow", attemptID)
+}
+
+// JudgeAttempt returns a fresh path inside the run's judge artifact directory.
+func (p Paths) JudgeAttempt(attemptID string) (string, error) {
+	return p.diagnosticAttempt("judge", attemptID)
+}
+
+func (p Paths) diagnosticAttempt(kind, attemptID string) (string, error) {
+	id, err := uuid.Parse(attemptID)
+	if err != nil || id.String() != attemptID {
+		return "", errors.New("runartifact: identity-shadow attempt ID must be a canonical UUID")
+	}
+	if strings.TrimSpace(p.Dir) == "" {
+		return "", errors.New("runartifact: run artifact directory is required")
+	}
+	rootInfo, err := os.Lstat(p.Dir)
+	if err != nil {
+		return "", fmt.Errorf("runartifact: inspect run artifact directory: %w", err)
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return "", errors.New("runartifact: run artifact root must be a real directory")
+	}
+
+	shadowRoot := filepath.Join(p.Dir, kind)
+	if info, err := os.Lstat(shadowRoot); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", errors.New("runartifact: identity-shadow path must be a real directory")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("runartifact: inspect identity-shadow path: %w", err)
+	}
+
+	attemptPath := filepath.Join(shadowRoot, "attempt-"+attemptID)
+	if _, err := os.Lstat(attemptPath); err == nil {
+		return "", errors.New("runartifact: identity-shadow attempt path already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("runartifact: inspect identity-shadow attempt path: %w", err)
+	}
+	return attemptPath, nil
+}
+
 func dossierChildPath(dir, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -212,17 +272,32 @@ type Marker struct {
 	SchemaVersion int    `json:"schema_version"`
 	Kind          string `json:"kind"`
 	RunID         string `json:"run_id"`
+	// WithoutDiscussion records a review run that was given no PR discussion.
+	WithoutDiscussion bool `json:"without_discussion,omitempty"`
+}
+
+// MarkerOptions records run options that make one run's artifacts
+// incompatible with another run's.
+type MarkerOptions struct {
+	WithoutDiscussion bool
 }
 
 // WriteMarker persists the run-kind discriminator for an artifact root.
 func WriteMarker(artifactPath, kind, runID string) error {
+	return WriteMarkerWithOptions(artifactPath, kind, runID, MarkerOptions{})
+}
+
+// WriteMarkerWithOptions persists the run-kind discriminator and run options
+// for an artifact root.
+func WriteMarkerWithOptions(artifactPath, kind, runID string, options MarkerOptions) error {
 	if _, err := markerFile(kind); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(Marker{
-		SchemaVersion: markerSchema,
-		Kind:          kind,
-		RunID:         runID,
+		SchemaVersion:     markerSchema,
+		Kind:              kind,
+		RunID:             runID,
+		WithoutDiscussion: options.WithoutDiscussion,
 	}, "", "  ")
 	if err != nil {
 		return err

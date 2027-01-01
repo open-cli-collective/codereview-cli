@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,12 +28,15 @@ import (
 	githubprovider "github.com/open-cli-collective/codereview-cli/internal/gitprovider/github"
 	"github.com/open-cli-collective/codereview-cli/internal/gitproviders"
 	"github.com/open-cli-collective/codereview-cli/internal/gittest"
+	"github.com/open-cli-collective/codereview-cli/internal/identityshadow"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/modelcatalog"
 	"github.com/open-cli-collective/codereview-cli/internal/outbox"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
+	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/reporoot"
+	"github.com/open-cli-collective/codereview-cli/internal/reportidentitysnapshot"
 	"github.com/open-cli-collective/codereview-cli/internal/review"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewplan"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
@@ -46,21 +50,29 @@ func (noopLimiter) Wait(context.Context, string) error { return nil }
 func TestOpenCanInstantiateWithoutCobra(t *testing.T) {
 	cfg := testConfig()
 	identity := gitprovider.Identity{Login: "review-bot", ID: "bot-id"}
+	configPath := filepath.Join(t.TempDir(), "missing-shadow.yml")
+	factoryCalls := 0
+	dependencies := testDependencies(t,
+		func(config.GitConfig, credentials.Reader, gitproviders.Options) (gitprovider.GitProvider, gitprovider.Credential, error) {
+			return &gitprovider.Fake{}, gitprovider.Credential{Type: "pat", Token: "token"}, nil
+		},
+		func(context.Context, gitprovider.GitProvider, gitprovider.Credential, credentials.Reader, config.Profile) (gitprovider.Identity, error) {
+			return identity, nil
+		},
+		func(config.LLMConfig, credentials.Reader) (llm.Adapter, error) {
+			return &llm.FakeAdapter{NameValue: "fake-llm"}, nil
+		},
+	)
+	dependencies.NewIdentityShadowObserver = func(identityshadow.Options) identityshadow.Observer {
+		factoryCalls++
+		return nil
+	}
 	runtime, err := Open(context.Background(), OpenRequest{
-		Config:  cfg,
-		Profile: cfg.Profiles["home"],
-		PRRef:   testPRRef(),
-		Dependencies: testDependencies(t,
-			func(config.GitConfig, credentials.Reader, gitproviders.Options) (gitprovider.GitProvider, gitprovider.Credential, error) {
-				return &gitprovider.Fake{}, gitprovider.Credential{Type: "pat", Token: "token"}, nil
-			},
-			func(context.Context, gitprovider.GitProvider, gitprovider.Credential, credentials.Reader, config.Profile) (gitprovider.Identity, error) {
-				return identity, nil
-			},
-			func(config.LLMConfig, credentials.Reader) (llm.Adapter, error) {
-				return &llm.FakeAdapter{NameValue: "fake-llm"}, nil
-			},
-		),
+		Config:                   cfg,
+		Profile:                  cfg.Profiles["home"],
+		PRRef:                    testPRRef(),
+		IdentityShadowConfigPath: configPath,
+		Dependencies:             dependencies,
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -71,12 +83,58 @@ func TestOpenCanInstantiateWithoutCobra(t *testing.T) {
 	if runtime.Runner == nil || runtime.Responder == nil || runtime.PostingIdentity != identity {
 		t.Fatalf("runtime = %#v, want runner, responder, and posting identity", runtime)
 	}
+	runner, ok := runtime.Runner.(reviewRunner)
+	if !ok || runner.identityShadow != nil || runner.pipeline.CaptureReportIdentity || factoryCalls != 0 {
+		t.Fatalf("config-path-only runtime enabled shadow work: runner=%#v factory calls=%d", runner, factoryCalls)
+	}
+	if _, err := os.Stat(configPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inert shadow config path was opened or created: %v", err)
+	}
+}
+
+func TestOpenChecksAgentSourceFreshnessOnlyWhenRequested(t *testing.T) {
+	for _, requested := range []bool{true, false} {
+		cfg := testConfig()
+		profile := cfg.Profiles["home"]
+		profile.AgentSources = []string{"/catalog/agents"}
+		var warnings bytes.Buffer
+		var gotDirs []string
+		var gotWriter io.Writer
+		deps := testDependencies(t, nil, nil, nil)
+		deps.CheckAgentSources = func(_ context.Context, dirs []string, w io.Writer) {
+			gotDirs = dirs
+			gotWriter = w
+		}
+		runtime, err := Open(context.Background(), OpenRequest{
+			Config:                    cfg,
+			Profile:                   profile,
+			PRRef:                     testPRRef(),
+			Warnings:                  &warnings,
+			CheckAgentSourceFreshness: requested,
+			Dependencies:              deps,
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if runtime.Cleanup != nil {
+			runtime.Cleanup()
+		}
+		if requested && (!slices.Equal(gotDirs, profile.AgentSources) || gotWriter != &warnings) {
+			t.Fatalf("checked dirs/writer = %v/%v, want profile sources and request warnings", gotDirs, gotWriter)
+		}
+		if !requested && gotDirs != nil {
+			t.Fatalf("checked dirs = %v, want no check when not requested", gotDirs)
+		}
+	}
 }
 
 func TestOpenRunsPipelineWithOneCatalogSnapshot(t *testing.T) {
 	catalog, catalogDir := runtimeCatalogFixture(t)
 	repoDir, baseSHA, headSHA := runtimeGitFixture(t)
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "system-temp"))
+	hookCapture := filepath.Join(t.TempDir(), "hooks.jsonl")
+	t.Setenv("GO_WANT_APP_HOOK_HELPER", "1")
+	t.Setenv("APP_HOOK_CAPTURE", hookCapture)
 	agentDir := runtimeAgentFixture(t, repoDir)
 	ref := testPRRef()
 	pr := testPR()
@@ -124,6 +182,7 @@ func TestOpenRunsPipelineWithOneCatalogSnapshot(t *testing.T) {
 	cfg := testConfig()
 	profile := cfg.Profiles["home"]
 	profile.AgentSources = []string{agentDir}
+	profile.Hooks = hookEntries([]string{"run.completed"})
 	profile.LLM = config.LLMConfig{
 		Provider:   config.LLMProviderOpenAI,
 		Auth:       config.LLMAuthAPIKey,
@@ -146,6 +205,36 @@ func TestOpenRunsPipelineWithOneCatalogSnapshot(t *testing.T) {
 			return adapter, nil
 		},
 	)
+	shadowConfigPath := filepath.Join(t.TempDir(), "not-read-shadow.yml")
+	var shadowOptions identityshadow.Options
+	shadowObserved := false
+	shadowAttemptDir := ""
+	deps.NewIdentityShadowObserver = func(options identityshadow.Options) identityshadow.Observer {
+		shadowOptions = options
+		return identityShadowObserverFunc(func(ctx context.Context, snapshot reportidentitysnapshot.Snapshot, attemptDir string) {
+			shadowObserved = true
+			shadowAttemptDir = attemptDir
+			if ctx == nil || options.ConfigPath != shadowConfigPath || options.ResolveSystemOneKey == nil {
+				t.Errorf("observer options/context are incomplete: config=%q resolver=%t ctx=%v", options.ConfigPath, options.ResolveSystemOneKey != nil, ctx)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				data, readErr := os.ReadFile(hookCapture) // #nosec G304 -- hook capture is under t.TempDir.
+				if readErr == nil && strings.Contains(string(data), `"event":"run.completed"`) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			data, readErr := os.ReadFile(hookCapture) // #nosec G304 -- hook capture is under t.TempDir.
+			if readErr != nil || !strings.Contains(string(data), `"event":"run.completed"`) {
+				t.Errorf("run.completed hook was not dispatched before observer: read=%v payload=%s", readErr, data)
+			}
+			if snapshot.Source.RunID == "" || attemptDir == "" {
+				t.Errorf("observer received incomplete snapshot/path: run=%q path=%q", snapshot.Source.RunID, attemptDir)
+			}
+			snapshot.Source.RunID = "observer mutation"
+		})
+	}
 	deps.ResolveRepoRoot = func(context.Context) (string, error) { return repoDir, nil }
 	deps.NewGitCommand = func(_ string, _ gitexec.TokenSource, _ string) (func(context.Context, string, ...string) ([]byte, error), error) {
 		return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -165,11 +254,13 @@ func TestOpenRunsPipelineWithOneCatalogSnapshot(t *testing.T) {
 	}
 
 	runtime, err := Open(context.Background(), OpenRequest{
-		Config:       cfg,
-		Profile:      profile,
-		ProfileName:  "home",
-		PRRef:        ref,
-		Dependencies: deps,
+		Config:                   cfg,
+		Profile:                  profile,
+		ProfileName:              "home",
+		PRRef:                    ref,
+		IdentityShadow:           true,
+		IdentityShadowConfigPath: shadowConfigPath,
+		Dependencies:             deps,
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -194,6 +285,15 @@ func TestOpenRunsPipelineWithOneCatalogSnapshot(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
+	}
+	if result.ReportIdentity == nil || !shadowObserved || shadowOptions.ConfigPath != shadowConfigPath {
+		t.Fatalf("opt-in snapshot/observer state: snapshot=%#v observed=%t options=%#v", result.ReportIdentity, shadowObserved, shadowOptions)
+	}
+	if filepath.Dir(filepath.Dir(shadowAttemptDir)) != result.Artifacts.Dir {
+		t.Fatalf("shadow attempt path = %q, want beneath run artifact %q", shadowAttemptDir, result.Artifacts.Dir)
+	}
+	if result.ReportIdentity.Source.RunID == "observer mutation" {
+		t.Fatal("observer mutation changed the returned authoritative snapshot")
 	}
 
 	requests := adapter.Requests()
@@ -1114,10 +1214,10 @@ func TestNewAdapterCreatesSupportedCLIAdapters(t *testing.T) {
 func TestAdapterConstructorsCoverLLMRuntimeSpecs(t *testing.T) {
 	want := make(map[config.LLMAdapter]struct{}, len(config.LLMRuntimeSpecs()))
 	wantFastModels := map[config.LLMAdapter][]string{
-		config.LLMAdapterClaudeCLI:    {"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"},
-		config.LLMAdapterAnthropicAPI: {"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"},
-		config.LLMAdapterOpenAIAPI:    {"gpt-5.6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"},
-		config.LLMAdapterCodexCLI:     {"gpt-5.4", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"},
+		config.LLMAdapterClaudeCLI:    {"claude-fable-5-2", "claude-opus-5-5"},
+		config.LLMAdapterAnthropicAPI: {"claude-fable-5-2", "claude-opus-5-5"},
+		config.LLMAdapterOpenAIAPI:    {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"},
+		config.LLMAdapterCodexCLI:     {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"},
 	}
 	for _, spec := range config.LLMRuntimeSpecs() {
 		if _, duplicate := want[spec.Adapter]; duplicate {
@@ -1175,8 +1275,8 @@ func runtimeCatalogFixture(t *testing.T) (*modelcatalog.Catalog, string) {
 		files[name] = body
 	}
 	files["models.csv"] = append(files["models.csv"], []byte("openai-api-key,custom-review-model,low|medium,Y,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
-	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.1-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
-	files["pricing.csv"] = append(files["pricing.csv"], []byte("custom-review-model,standard,all,3,7,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03,,,,,\ncustom-review-model,fast,all,4,8,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03,,,,,\n")...)
+	files["defaults.csv"] = []byte(strings.Replace(string(files["defaults.csv"]), "openai-api-key,medium,gpt-6.2-sol,low,", "openai-api-key,medium,custom-review-model,medium,", 1))
+	files["pricing.csv"] = append(files["pricing.csv"], []byte("custom-review-model,standard,all,3,7,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03\ncustom-review-model,fast,all,4,8,1,0.5,,,https://example.invalid/custom-review-model,2026-10-03\n")...)
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(source, name), body, 0o600); err != nil { // #nosec G703 -- source is under t.TempDir.
 			t.Fatalf("write catalog %s: %v", name, err)
@@ -1391,5 +1491,82 @@ func pipelineRequest(ref gitprovider.PRRef, pr gitprovider.PR, profile config.Pr
 		ProfileName:     "home",
 		Profile:         profile,
 		PostingIdentity: identity,
+	}
+}
+
+func TestOpenReportsGitHubRetriesThroughProgressAndEnablesWriteRecovery(t *testing.T) {
+	provider := &gitprovider.Fake{}
+	identity := gitprovider.Identity{Login: "review-bot", ID: "bot-id"}
+	var captured []gitproviders.Options
+	deps := testDependencies(t,
+		func(_ config.GitConfig, _ credentials.Reader, opts gitproviders.Options) (gitprovider.GitProvider, gitprovider.Credential, error) {
+			captured = append(captured, opts)
+			return provider, gitprovider.Credential{Type: "pat", Token: "token"}, nil
+		},
+		func(context.Context, gitprovider.GitProvider, gitprovider.Credential, credentials.Reader, config.Profile) (gitprovider.Identity, error) {
+			return identity, nil
+		},
+		func(config.LLMConfig, credentials.Reader) (llm.Adapter, error) {
+			return &llm.FakeAdapter{}, nil
+		},
+	)
+	cfg := testConfig()
+	var out bytes.Buffer
+	runtime, err := Open(context.Background(), OpenRequest{
+		Config:       cfg,
+		Profile:      cfg.Profiles["home"],
+		ProfileName:  "home",
+		Command:      "review",
+		Progress:     progress.New(&out, false, nil),
+		PRRef:        gitprovider.PRRef{Host: "github.com", Owner: "o", Repo: "r", Number: 1},
+		Dependencies: deps,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer runtime.Cleanup()
+
+	if len(captured) != 2 {
+		t.Fatalf("providers built = %d, want read and posting", len(captured))
+	}
+	for i, opts := range captured {
+		if opts.GitHub.Retry.OnRetry == nil {
+			t.Fatalf("provider %d has no retry observer", i)
+		}
+	}
+	captured[0].GitHub.Retry.OnRetry(githubprovider.RetryEvent{Op: gitprovider.OperationGetPR, Attempt: 2, MaxAttempts: 6, Delay: 3 * time.Second, Reason: "github: status 502"})
+	line := out.String()
+	for _, want := range []string{`event=info`, `command="review"`, `op="retry_read"`, `target="GetPR"`, `attempt="2"`, `max_attempts="6"`, `delay_ms="3000"`, `error="github: status 502"`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("progress = %q, want %q", line, want)
+		}
+	}
+
+	runner, ok := runtime.Runner.(reviewRunner)
+	if !ok {
+		t.Fatalf("runner = %T", runtime.Runner)
+	}
+	if runner.live.WriteRetry == nil || runner.respond.WriteRetry == nil {
+		t.Fatalf("write recovery live = %v respond = %v, want both enabled", runner.live.WriteRetry, runner.respond.WriteRetry)
+	}
+	out.Reset()
+	runner.live.WriteRetry.OnEvent(outbox.WriteRetryEvent{Phase: outbox.WriteRetryWaiting, ActionID: "action-1", Kind: ledger.PlannedActionSubmitReview, Attempt: 1, MaxAttempts: 3, Delay: 12 * time.Second, Reason: "github: status 504"})
+	for _, want := range []string{`op="retry_post"`, `target="submit_review"`, `phase="waiting"`, `action="action-1"`, `delay_ms="12000"`, `error="github: status 504"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("progress = %q, want %q", out.String(), want)
+		}
+	}
+}
+
+func TestGitFetchRetryProgress(t *testing.T) {
+	var out bytes.Buffer
+	gitFetchRetryProgress(progress.New(&out, false, nil), "review")(gitexec.RetryEvent{Attempt: 1, MaxAttempts: 4, Delay: time.Second, Reason: "git fetch https://x/y: returned error: 502"})
+	for _, want := range []string{`op="retry_fetch"`, `attempt="1"`, `delay_ms="1000"`, `[path]`, `returned error: 502`} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("progress = %q, want %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "https://x/y") {
+		t.Fatalf("progress = %q, want the path redacted", out.String())
 	}
 }

@@ -3,13 +3,10 @@ package mecmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 
-	"github.com/open-cli-collective/cli-common/credstore"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmderr"
@@ -39,12 +36,9 @@ func RegisterWithFactory(rootCmd *cobra.Command, opts *root.Options, factory Ide
 	var all bool
 	cmd := &cobra.Command{
 		Use:   "me",
-		Short: "Resolve and cache the active git-host identity",
+		Short: "Resolve and cache the profile's git-host identity",
 		Args:  exitcode.NoArgs("me takes no arguments"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if all && opts.Profile != "" {
-				return exitcode.Usage(fmt.Errorf("me --all cannot be combined with --profile"))
-			}
 			result, err := runMe(cmd.Context(), cmd, opts, factory, all)
 			if err != nil {
 				return err
@@ -55,7 +49,7 @@ func RegisterWithFactory(rootCmd *cobra.Command, opts *root.Options, factory Ide
 		},
 	}
 	root.AddJSONFlag(cmd, &jsonOutput)
-	cmd.Flags().BoolVar(&all, "all", false, "Refresh every configured profile")
+	cmd.Flags().BoolVar(&all, "all", false, "Refresh both the repository and the reviewer identity of the profile")
 	rootCmd.AddCommand(cmd)
 }
 
@@ -72,7 +66,7 @@ func runMeWithSaver(ctx context.Context, cmd *cobra.Command, opts *root.Options,
 	if err != nil {
 		return view.MeResult{}, cmderr.Config(err)
 	}
-	if err := prevalidateIdentityProfiles(cfg, opts.Profile, all); err != nil {
+	if err := prevalidateIdentityProfile(cfg, opts.Profile, all); err != nil {
 		return view.MeResult{}, mapRunError(err)
 	}
 	resolver, cleanup, err := factory(cmd, opts, cfg)
@@ -87,7 +81,7 @@ func runMeWithSaver(ctx context.Context, cmd *cobra.Command, opts *root.Options,
 	var results []identity.ProfileResult
 	var changed bool
 	if all {
-		updated, results, changed, err = identity.RefreshAll(ctx, cfg, resolver)
+		updated, results, changed, err = identity.RefreshAll(ctx, cfg, opts.Profile, resolver)
 	} else {
 		updated, results, changed, err = identity.Refresh(ctx, cfg, opts.Profile, resolver)
 	}
@@ -102,25 +96,15 @@ func runMeWithSaver(ctx context.Context, cmd *cobra.Command, opts *root.Options,
 	return view.NewMeResult(results), nil
 }
 
-func prevalidateIdentityProfiles(cfg config.File, profileName string, all bool) error {
-	if !all {
-		name, profile, err := config.ResolveProfile(cfg, profileName)
-		if err != nil {
-			return err
-		}
-		return prevalidatePostingIdentityProfile(name, profile)
+func prevalidateIdentityProfile(cfg config.File, profileName string, all bool) error {
+	name, profile, err := config.ResolveProfile(cfg, profileName)
+	if err != nil {
+		return err
 	}
-	names := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		names = append(names, name)
+	if all {
+		return prevalidateAllIdentityProfile(name, profile)
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := prevalidateAllIdentityProfile(name, cfg.Profiles[name]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return prevalidatePostingIdentityProfile(name, profile)
 }
 
 func prevalidatePostingIdentityProfile(name string, profile config.Profile) error {
@@ -159,36 +143,7 @@ func prevalidateAllIdentityProfile(name string, profile config.Profile) error {
 }
 
 func mapRunError(err error) error {
-	switch {
-	case errors.Is(err, config.ErrInvalid),
-		errors.Is(err, config.ErrNotConfigured),
-		errors.Is(err, config.ErrProfileNotFound),
-		errors.Is(err, config.ErrSecretsStoreNotFound),
-		errors.Is(err, config.ErrUnsupported):
-		return cmderr.Config(err)
-	case errors.Is(err, gitprovider.ErrAuth),
-		errors.Is(err, gitprovider.ErrPermission),
-		errors.Is(err, gitprovider.ErrRetryable),
-		errors.Is(err, gitprovider.ErrNotFound),
-		errors.Is(err, gitprovider.ErrConflict),
-		errors.Is(err, gitprovider.ErrStaleSHA):
-		return cmderr.Provider(err)
-	// Keep this list in sync with cmderr.Credential. The explicit guard avoids
-	// accidentally classifying arbitrary errors as credential-domain failures.
-	case errors.Is(err, credentials.ErrInvalidBackendSelection),
-		errors.Is(err, credentials.ErrWrongService),
-		errors.Is(err, credstore.ErrRefEmpty),
-		errors.Is(err, credstore.ErrRefSegmentCount),
-		errors.Is(err, credstore.ErrRefInvalidChar),
-		errors.Is(err, credstore.ErrKeyNotAllowed),
-		errors.Is(err, credstore.ErrExists),
-		errors.Is(err, credstore.ErrFilePassphraseRequired),
-		errors.Is(err, credstore.ErrSecretServiceFailClosed),
-		errors.Is(err, credstore.ErrStoreClosed),
-		errors.Is(err, credstore.ErrBackendNotImplemented):
-		return cmderr.Credential(err)
-	}
-	return err
+	return cmderr.Classify(err)
 }
 
 func newProviderResolver(cmd *cobra.Command, opts *root.Options, cfg config.File) (identity.Resolver, func(), error) {

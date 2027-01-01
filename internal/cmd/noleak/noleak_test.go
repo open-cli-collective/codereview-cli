@@ -31,6 +31,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/credentialcmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/datacmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/initcmd"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/invitescmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/mecmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/reviewcmd"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
@@ -44,6 +45,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/identity"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llmadapters"
+	"github.com/open-cli-collective/codereview-cli/internal/outbox"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewrun"
 	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
@@ -64,6 +66,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			args: func(h *auditHarness) []string {
 				return []string{
 					"--backend", string(credstore.BackendFile),
+					"--profile", "default",
 					"init",
 					"--non-interactive",
 					"--git-token-from-env", "CR_NOLEAK_GIT",
@@ -81,7 +84,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential text",
 			prepare: saveConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT", "--overwrite"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT", "--overwrite"}
 			},
 			env: secretEnv,
 		},
@@ -89,7 +92,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential json",
 			prepare: saveConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-reviewer", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_REVIEWER", "--overwrite", "--json"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-reviewer", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_REVIEWER", "--overwrite", "--json"}
 			},
 			env: secretEnv,
 		},
@@ -97,7 +100,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set github app private key json",
 			prepare: saveGitHubAppReviewerConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppPrivateKeyKey, "--from-env", "CR_NOLEAK_APP_PRIVATE_KEY", "--overwrite", "--json"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppPrivateKeyKey, "--from-env", "CR_NOLEAK_APP_PRIVATE_KEY", "--overwrite", "--json"}
 			},
 			env: secretEnv,
 		},
@@ -105,7 +108,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set github app installation id text",
 			prepare: saveGitHubAppReviewerConfigOnly,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppInstallationIDKey, "--from-env", "CR_NOLEAK_APP_INSTALLATION_ID", "--overwrite"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default-app", "--key", credentials.GitHubAppInstallationIDKey, "--from-env", "CR_NOLEAK_APP_INSTALLATION_ID", "--overwrite"}
 			},
 			env:     secretEnv,
 			wantErr: true,
@@ -114,7 +117,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "set credential duplicate failure",
 			prepare: seedConfiguredCredentials,
 			args: func(*auditHarness) []string {
-				return []string{"set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT"}
+				return []string{"--profile", "default", "set-credential", "--store", auditCredentialStoreID, "--name", "codereview/default", "--key", credentials.GitTokenKey, "--from-env", "CR_NOLEAK_GIT"}
 			},
 			env:     secretEnv,
 			wantErr: true,
@@ -155,6 +158,32 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			args:    staticArgs("me", "--json"),
 		},
 		{
+			name:    "invites list text",
+			prepare: seedConfiguredCredentials,
+			args:    staticArgs("invites", "list"),
+		},
+		{
+			name:    "invites list json",
+			prepare: seedConfiguredCredentials,
+			args:    staticArgs("invites", "list", "--json"),
+		},
+		{
+			name:    "invites accept dry-run text",
+			prepare: seedConfiguredCredentials,
+			args:    staticArgs("invites", "accept", "--owner", "open-cli-collective", "--dry-run"),
+		},
+		{
+			name:    "invites accept json",
+			prepare: seedConfiguredCredentials,
+			args:    staticArgs("invites", "accept", "--repo", "open-cli-collective/codereview-cli", "--json"),
+		},
+		{
+			name:    "invites accept failure",
+			prepare: seedConfiguredCredentials,
+			args:    staticArgs("invites", "accept", "--repo", "open-cli-collective/denied"),
+			wantErr: true,
+		},
+		{
 			name:    "agents list json",
 			prepare: seedConfiguredCredentials,
 			args:    staticArgs("agents", "list", "--json"),
@@ -163,7 +192,7 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "agents list pr json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"agents", "list", "--json", h.prURL}
+				return []string{"--profile", "default", "agents", "list", "--json", h.prURL}
 			},
 		},
 		{
@@ -181,42 +210,42 @@ func TestCommandSurfacesDoNotLeakSeededSecrets(t *testing.T) {
 			name:    "review dry-run text",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--dry-run", h.prURL}
+				return []string{"--profile", "default", "review", "--dry-run", h.prURL}
 			},
 		},
 		{
 			name:    "review dry-run json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--dry-run", "--json", h.prURL}
+				return []string{"--profile", "default", "review", "--dry-run", "--json", h.prURL}
 			},
 		},
 		{
 			name:    "review live text",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{
 			name:    "review live json",
 			prepare: seedConfiguredCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", "--json", h.prURL}
+				return []string{"--profile", "default", "review", "--json", h.prURL}
 			},
 		},
 		{
 			name:    "review github app reviewer live",
 			prepare: seedGitHubAppReviewerCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{
 			name:    "review github app git live",
 			prepare: seedGitHubAppGitLookupCredentials,
 			args: func(h *auditHarness) []string {
-				return []string{"review", h.prURL}
+				return []string{"--profile", "default", "review", h.prURL}
 			},
 		},
 		{
@@ -310,6 +339,8 @@ type auditHarness struct {
 	workbenchRepoDir string
 	now              time.Time
 	llmCalls         atomic.Int32
+	// githubFault, when set, answers a GitHub request instead of the fixture.
+	githubFault func(http.ResponseWriter, *http.Request) bool
 
 	gitSecret                     string
 	reviewerSecret                string
@@ -480,6 +511,7 @@ func (h *auditHarness) run(args []string) (string, string, error) {
 	sessionscmd.Register(cmd, opts)
 	mecmd.RegisterWithFactory(cmd, opts, h.identityFactory)
 	agentscmd.RegisterWithFactory(cmd, opts, h.providerFactory)
+	invitescmd.RegisterWithFactory(cmd, opts, h.invitesFactory)
 	reviewcmd.RegisterWithFactory(cmd, opts, h.reviewRuntimeFactory)
 
 	err := root.Execute(cmd, args)
@@ -492,7 +524,7 @@ func auditArgsWithExplicitProfile(args []string) []string {
 	}
 	command := auditRootCommand(args)
 	switch command {
-	case "config", "me", "agents", "review":
+	case "config", "me", "agents", "review", "invites":
 		out := []string{"--profile", "default"}
 		out = append(out, args...)
 		return out
@@ -668,6 +700,7 @@ func (p noLeakRuntimeProvider) Capabilities() gitprovider.ProviderCaps {
 		NativeFileLevelComments: readCaps.NativeFileLevelComments || writeCaps.NativeFileLevelComments,
 		ThreadResolution:        readCaps.ThreadResolution || writeCaps.ThreadResolution,
 		BundleInlineOnSubmit:    readCaps.BundleInlineOnSubmit || writeCaps.BundleInlineOnSubmit,
+		WriteSettle:             writeCaps.WriteSettle,
 	}
 }
 
@@ -761,6 +794,19 @@ func (h *auditHarness) providerFactory(_ *cobra.Command, _ *root.Options, _ conf
 	return provider, func() { _ = store.Close() }, nil
 }
 
+func (h *auditHarness) invitesFactory(_ *cobra.Command, _ *root.Options, _ config.File, _ string, git config.GitConfig) (invitescmd.Provider, gitprovider.Credential, func(), error) {
+	store, err := h.openCredentialStore()
+	if err != nil {
+		return nil, gitprovider.Credential{}, nil, err
+	}
+	provider, credential, err := h.newGitHubProvider(git, store, nil)
+	if err != nil {
+		_ = store.Close()
+		return nil, gitprovider.Credential{}, nil, err
+	}
+	return provider, credential, func() { _ = store.Close() }, nil
+}
+
 func (h *auditHarness) reviewRuntimeFactory(ctx context.Context, runtimeOpts app.OpenRequest) (app.Runtime, error) {
 	profile := runtimeOpts.Profile
 	store, err := h.openCredentialStore()
@@ -828,6 +874,7 @@ func (h *auditHarness) reviewRuntimeFactory(ctx context.Context, runtimeOpts app
 			Provider:                liveProvider,
 			Planner:                 livePlanner{opts: pipelineOpts},
 			Limiter:                 noLeakLimiter{},
+			WriteRetry:              &outbox.WriteRetry{Sleep: noRetryWait},
 			Layout:                  h.layout,
 			Now:                     func() time.Time { return h.now },
 			StaleHeartbeatThreshold: 10 * time.Minute,
@@ -856,12 +903,15 @@ func (h *auditHarness) newGitHubProvider(git config.GitConfig, store credentials
 		BaseURL:            h.githubURL,
 		GraphQLURL:         h.graphQLURL,
 		InstallationLookup: lookup,
+		Retry:              githubprovider.RetryPolicy{Sleep: noRetryWait},
 	}
 	if lookup == nil {
 		opts.InstallationID = h.githubAppInstallationIDSecret
 	}
 	return githubprovider.NewFromGitConfig(git, store, opts)
 }
+
+func noRetryWait(context.Context, time.Duration) error { return nil }
 
 func gitConfigForReviewerAuth(profile config.Profile) config.GitConfig {
 	if profile.ReviewerCredentials == nil {
@@ -942,6 +992,9 @@ func (h *auditHarness) openLedger(t *testing.T) *ledger.Store {
 }
 
 func (h *auditHarness) handleGitHub(w http.ResponseWriter, r *http.Request) {
+	if h.githubFault != nil && h.githubFault(w, r) {
+		return
+	}
 	if r.URL.EscapedPath() == "/graphql" {
 		h.handleGitHubGraphQL(w, r)
 		return
@@ -982,6 +1035,34 @@ func (h *auditHarness) handleGitHub(w http.ResponseWriter, r *http.Request) {
 			id = 1005
 		}
 		writeHTTPJSON(h.t, w, map[string]any{"login": login, "id": id, "name": login})
+	case r.Method == http.MethodGet && r.URL.EscapedPath() == "/user/repository_invitations":
+		if !h.requireBearer(w, r, h.reviewerSecret) {
+			return
+		}
+		invitation := func(id int, repo string) map[string]any {
+			return map[string]any{
+				"id":          id,
+				"repository":  map[string]any{"name": repo, "owner": map[string]any{"login": h.prRef.Owner, "id": 1004}},
+				"invitee":     map[string]any{"login": "reviewer-user", "id": 1002},
+				"inviter":     map[string]any{"login": "author-user", "id": 1003},
+				"permissions": "write",
+				"created_at":  h.now.Format(time.RFC3339),
+				"html_url":    fmt.Sprintf("https://%s/%s/%s/invitations", h.prRef.Host, h.prRef.Owner, repo),
+			}
+		}
+		writeHTTPJSON(h.t, w, []map[string]any{invitation(401, h.prRef.Repo), invitation(402, "denied")})
+	case r.Method == http.MethodPatch && r.URL.EscapedPath() == "/user/repository_invitations/401":
+		if !h.requireBearer(w, r, h.reviewerSecret) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPatch && r.URL.EscapedPath() == "/user/repository_invitations/402":
+		if !h.requireBearer(w, r, h.reviewerSecret) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"message":"credential %s may not accept", "errors":[{"resource":"RepositoryInvitation","code":"forbidden"}]}`, h.reviewerSecret)
 	case r.Method == http.MethodGet && r.URL.EscapedPath() == pullPath && r.Header.Get("Accept") == "application/vnd.github.v3.diff":
 		if !h.requireBearer(w, r, h.gitSecret, h.reviewerSecret, h.githubAppInstallationToken) {
 			return

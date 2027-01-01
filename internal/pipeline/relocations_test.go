@@ -325,6 +325,19 @@ func TestValidatePatchlessRenamesFailsClosedForMissingOrChangedPinnedBlobs(t *te
 	}
 }
 
+func TestValidatePatchlessRenamesAcceptsBinaryDiffAsChangeEvidence(t *testing.T) {
+	patch := FilePatch{OldPath: "old.png", Path: "new.png", Binary: true}
+	base := map[string]treeEntry{"old.png": relocationTreeEntry("100644", "a", "old.png")}
+	head := map[string]treeEntry{"new.png": relocationTreeEntry("100644", "b", "new.png")}
+	if err := validatePatchlessRenames([]FilePatch{patch}, nil, base, head); err != nil {
+		t.Fatalf("edited binary rename: %v", err)
+	}
+	patch.Binary = false
+	if err := validatePatchlessRenames([]FilePatch{patch}, nil, base, head); err == nil {
+		t.Fatal("edited rename without a binary marker or hunks passed")
+	}
+}
+
 func TestOrdinaryPatchlessRenameRemainsAssignedAndNotContentless(t *testing.T) {
 	patch := FilePatch{OldPath: "old.go", Path: "new.go", Added: true}
 	if got := relocationContentlessPaths([]FilePatch{patch}, nil); got[patch.Path] {

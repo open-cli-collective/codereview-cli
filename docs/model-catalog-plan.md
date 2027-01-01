@@ -66,9 +66,15 @@ its original exact 11-column header and produces no request bindings. Schema 2
 requires the exact extended header, with no leading, trailing or quoted name
 whitespace. Schema-1 historical header/cell handling is preserved. Data cells
 keep their established whitespace trimming in either schema; header whitespace
-must never erase populated bindings or bounds. Old binaries reject schema 2; coordinate
-published update-catalog rollout with binary rollout. A failed explicit update
-keeps the previously installed snapshot and does not silently fall back.
+must never erase populated bindings or bounds. Released schema-1 clients read
+`main/internal/modelcatalog/data` directly. Keep that feed and the embedded
+default at schema 1 while the new reader rolls out. A failed explicit
+update preserves the installed snapshot. Test the opt-in snapshot from
+the checkout root without replacing the installed catalog.
+
+```sh
+cr --catalog internal/modelcatalog/testdata/v2 catalog show --json
+```
 
 All five metadata cells blank or null means legacy/display-only. A complete
 binding requires a supported runtime, exact observed tier spellings, a
@@ -79,14 +85,17 @@ matching `[0,B)` and `[B,unbounded)` intervals, or an all row must span
 and rates are row data, including for explicit custom catalogs; the loader does
 not impose a provider-wide threshold or rate multiplier.
 
-The reviewed initial bindings cover 24 existing rows for GPT-6.1 Sol, GPT-6
-Astra/Sol/Luna, and GPT-5.6 Sol/Terra/Luna. Their short band includes 272000
-inclusive input tokens and their long band starts at 272001. Rates are consumed
-literally from the selected row. Standard binds only observed `default`, Fast
-binds observed `fast` or `priority`, and Astra Ultrafast binds `ultrafast`.
-Unrecognized, omitted, requested-only or differently capitalized tiers do not
-match. GPT-5.4/5.5 remain display-only pending clarification of their documented
-full-session billing unit. Claude all-context rows remain legacy records.
+The schema-2 example carries forward four GPT-6 Luna bindings with the same
+model, speed, band and literal rates as the reviewed migration fixture.
+The short band includes 272000 input tokens and the long band starts at
+272001. Standard matches observed `default` and Fast matches `fast` or
+`priority`. Other models retain their price rows without request bindings.
+Do not transfer thresholds or billing rules between model IDs simply
+because their bands or prices look alike.
+
+The frozen migration fixture exercises the original 24 bindings, including
+Ultrafast. It reuses the schema-1 models, defaults and runtimes and replaces
+only the manifest and price file. Retired models stay out of the active catalog.
 
 `Catalog.PriceForRequest` uses the exact observed model and raw service tier,
 runtime, and one request's inclusive input count. It returns a detached row and

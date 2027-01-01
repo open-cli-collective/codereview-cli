@@ -14,11 +14,18 @@ import (
 	"testing"
 )
 
+// Keep the migration matrix reproducible when the active model list changes.
+// Only pricing and its manifest differ between these two frozen snapshots.
 func requestCatalogFiles(t *testing.T) map[string][]byte {
 	t.Helper()
-	files := map[string][]byte{}
-	for _, name := range requiredFiles {
-		body, err := bundledFS.ReadFile("data/" + name)
+	files := catalogFiles(t, filepath.Join("testdata", "v1"))
+	root, err := os.OpenRoot(filepath.Join("testdata", "v2-migration"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range []string{"manifest.json", "pricing.csv"} {
+		body, err := root.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +124,7 @@ func TestRequestPricingSchemaCompatibility(t *testing.T) {
 	}
 }
 
-func TestBundledRequestPricingScopeAndThresholdEdges(t *testing.T) {
+func TestFrozenRequestPricingScopeAndThresholdEdges(t *testing.T) {
 	catalog := requireRequestCatalog(t, requestCatalogFiles(t))
 	wantRows := map[string]int{"gpt-6.1-sol": 4, "gpt-6-astra": 6, "gpt-6-sol": 4, "gpt-6-luna": 4, "gpt-5.6-sol": 2, "gpt-5.6-terra": 2, "gpt-5.6-luna": 2}
 	gotRows := map[string]int{}
@@ -443,7 +450,7 @@ func TestRequestPricingDigestAndDetachedAccessors(t *testing.T) {
 }
 
 func TestRequestPricingChecksumAndInvalidUpdateRetention(t *testing.T) {
-	source := copyBundledCatalog(t)
+	source := filepath.Join("testdata", "v2")
 	target := t.TempDir()
 	before, err := Update(context.Background(), UpdateOptions{SourceDir: source, InstallDir: target})
 	if err != nil {
@@ -451,6 +458,7 @@ func TestRequestPricingChecksumAndInvalidUpdateRetention(t *testing.T) {
 	}
 	pointer := activeRevision(t, target)
 	files := catalogFiles(t, source)
+	source = t.TempDir()
 	for _, column := range []string{"input_tokens_max_exclusive", "observed_service_tiers"} {
 		bad := copyBytes(files)
 		rows := pricingRecords(t, bad)
@@ -458,7 +466,7 @@ func TestRequestPricingChecksumAndInvalidUpdateRetention(t *testing.T) {
 		if column == "observed_service_tiers" {
 			value = "fast"
 		}
-		setPricingCell(t, rows, "gpt-6.1-sol", "fast", "short", column, value)
+		setPricingCell(t, rows, "gpt-6-luna", "fast", "short", column, value)
 		replacePricingRecords(t, bad, rows)
 		bad["manifest.json"] = files["manifest.json"]
 		if _, err := loadFiles(bad, Source{}); err == nil || !strings.Contains(err.Error(), "checksum") {
@@ -466,7 +474,7 @@ func TestRequestPricingChecksumAndInvalidUpdateRetention(t *testing.T) {
 		}
 	}
 	rows := pricingRecords(t, files)
-	setPricingCell(t, rows, "gpt-6.1-sol", "standard", "long", "input_tokens_min_inclusive", "272002")
+	setPricingCell(t, rows, "gpt-6-luna", "standard", "long", "input_tokens_min_inclusive", "272002")
 	replacePricingRecords(t, files, rows)
 	for _, name := range requiredFiles {
 		if err := os.WriteFile(filepath.Join(source, name), files[name], 0o600); err != nil {
@@ -632,5 +640,53 @@ func TestSchemaOnePricingRetainsHistoricalUnquotedLeadingWhitespace(t *testing.T
 	legacy := requireRequestCatalog(t, files)
 	if !reflect.DeepEqual(legacy.Pricing(), original.Pricing()) {
 		t.Fatal("schema-1 historical leading-header whitespace behavior changed")
+	}
+}
+
+func TestExampleBindingsRequireReviewedModelAndRate(t *testing.T) {
+	current := requireRequestCatalog(t, catalogFiles(t, filepath.Join("testdata", "v2")))
+	frozen := requireRequestCatalog(t, requestCatalogFiles(t))
+	bound := 0
+	for _, price := range current.Pricing() {
+		if price.RequestPricing == nil {
+			if _, reason := current.PriceForRequest("openai-api-key", price.ModelID, "default", 0); reason != UnavailablePrice {
+				t.Fatalf("unexpected binding for %s: %s", price.ModelID, reason)
+			}
+			continue
+		}
+		bound++
+		if price.ModelID != "gpt-6-luna" {
+			t.Fatalf("unexpected bound model %s", price.ModelID)
+		}
+		for _, tier := range price.RequestPricing.ObservedServiceTiers {
+			input := *price.RequestPricing.InputTokensMinInclusive
+			selected, reason := current.PriceForRequest("openai-api-key", price.ModelID, tier, input)
+			reviewed, oldReason := frozen.PriceForRequest("openai-api-key", price.ModelID, tier, input)
+			if reason != "" || oldReason != "" || !reflect.DeepEqual(selected.Price, price) {
+				t.Fatalf("selection mismatch %s/%s/%d", price.ModelID, tier, input)
+			}
+			reviewed.Price.VerifiedDate, reviewed.Price.SourceURL = price.VerifiedDate, price.SourceURL
+			if !reflect.DeepEqual(price, reviewed.Price) {
+				t.Fatalf("binding or rates changed: %#v", price)
+			}
+		}
+	}
+	if bound != 4 {
+		t.Fatalf("got %d bound rows, want 4", bound)
+	}
+}
+
+func TestPublishedFeedRemainsReadableBySchemaOne(t *testing.T) {
+	catalog, err := LoadBundled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalog.Manifest().SchemaVersion != 1 {
+		t.Fatal("coordinate publishing a new default schema with the client rollout")
+	}
+	for _, row := range catalog.Pricing() {
+		if row.RequestPricing != nil {
+			t.Fatal("default feed unexpectedly has request pricing")
+		}
 	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogShowJSONIncludesExactRequestBinding(t *testing.T) {
-	catalog, err := modelcatalog.LoadBundled()
+	catalog, err := modelcatalog.LoadPath("../../modelcatalog/testdata/v2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestCatalogShowJSONIncludesExactRequestBinding(t *testing.T) {
 			t.Fatal("JSON lost long interval")
 		}
 	}
-	if bound != 24 {
-		t.Fatalf("JSON request binding count = %d, want 24", bound)
+	if bound != 4 {
+		t.Fatalf("JSON request binding count = %d, want 4", bound)
 	}
 }

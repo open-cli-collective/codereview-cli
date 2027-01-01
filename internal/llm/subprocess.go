@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -58,7 +59,8 @@ func LaunchProcess(ctx context.Context, command string, args []string, dir strin
 	cmd.Cancel = func() error { return procGroup.kill(cmd) }
 	// Backstop for cmd.Wait if the pipes are held open by a worker that escaped
 	// the group after the process exits.
-	cmd.WaitDelay = subprocessWaitDelay
+	delay := subprocessWaitDelay
+	cmd.WaitDelay = delay
 
 	var stdin io.WriteCloser
 	if withStdin {
@@ -119,7 +121,7 @@ func LaunchProcess(ctx context.Context, command string, args []string, dir strin
 	// closed so any pending read unblocks and the task fails instead of wedging.
 	go func() {
 		<-procCtx.Done()
-		time.Sleep(subprocessWaitDelay)
+		time.Sleep(delay)
 		_ = stdout.Close()
 		_ = stderr.Close()
 	}()
@@ -289,6 +291,12 @@ func (s *BaseStream) Finish(response Response, err error) {
 func openSubprocessLog(path string) (*os.File, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
+	}
+	// Create the parent at open time: callers create artifact dirs early, and an
+	// empty log dir can be pruned before a resumed task first writes to it.
+	// #nosec G301 G703 -- the parent is the caller-selected private artifact log directory.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
 	}
 	// #nosec G304 -- LogPath is an explicit caller-selected artifact path for tailable adapter logs.
 	return os.Create(path)

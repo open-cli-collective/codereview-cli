@@ -236,9 +236,13 @@ func GroupStaleReviewerCredentialCleanupsByStore(cfg config.File, entries []Plan
 	if err != nil {
 		return nil, err
 	}
+	uses, err := config.CredentialUses(cfg)
+	if err != nil {
+		return nil, err
+	}
 	cleanupRefsByStore := map[StoreIdentity]map[string]struct{}{}
 	for _, entry := range entries {
-		if !credentialEntryChangesReviewerModeInPlace(entry) {
+		if !credentialEntryChangesReviewerModeInPlace(entry) || reviewerBundleHasOtherUse(cfg, uses, entry) {
 			continue
 		}
 		identity := entry.SecretsStore.Identity()
@@ -267,6 +271,22 @@ func GroupStaleReviewerCredentialCleanupsByStore(cfg config.File, entries []Plan
 		}
 	}
 	return groups, nil
+}
+
+// reviewerBundleHasOtherUse reports whether something besides the reviewers
+// StaleReviewerCredentialKeys looks at may read the bundle entry names: Git
+// access, another store id for the same storage, or an unselected reviewer
+// with another auth mode. Its keys are then not stale.
+func reviewerBundleHasOtherUse(cfg config.File, uses []config.CredentialUse, entry PlanEntry) bool {
+	location := config.CredentialLocation{Store: entry.SecretsStore.ID, Name: entry.Ref.Ref}
+	return slices.ContainsFunc(uses, func(use config.CredentialUse) bool {
+		if compareLocations(cfg, location, use.Location()) == different {
+			return false
+		}
+		counted := use.Location() == location && use.Ref.Purpose == entry.Ref.Purpose &&
+			(use.Profile != "" || use.Ref.Mode == entry.Ref.Mode)
+		return !counted
+	})
 }
 
 // StaleReviewerCredentialKeys returns reviewer bundle keys unused by all active entries sharing a ref.

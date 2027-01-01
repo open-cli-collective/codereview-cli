@@ -17,15 +17,14 @@ import (
 func p(v int) *int { return &v }
 
 func TestEstimateUSDKnownModel(t *testing.T) {
-	// sonnet: in $3/Mtok, out $15/Mtok, cache read 0.1x in ($0.30), cache write 1.25x in ($3.75).
-	// 1M of each token bucket → 3 + 15 + 0.30 + 3.75 = 22.05.
-	cost, ok := EstimateUsageUSD("claude-sonnet-4-6", Usage{
+	// One million tokens per bucket costs 2 + 10 + 0.10 + 2.50 = 14.60.
+	cost, ok := EstimateUsageUSD("claude-sonnet-5-5", Usage{
 		TokensIn: p(1_000_000), TokensOut: p(1_000_000), CacheRead: p(1_000_000), CacheCreate5m: p(1_000_000), Speed: "standard",
 	})
 	if !ok {
 		t.Fatal("expected ok for a priced model")
 	}
-	if want := 22.05; math.Abs(cost-want) > 1e-9 {
+	if want := 14.60; math.Abs(cost-want) > 1e-9 {
 		t.Fatalf("cost = %v, want %v", cost, want)
 	}
 }
@@ -37,13 +36,13 @@ func TestEstimateUSDUnknownModelDegrades(t *testing.T) {
 }
 
 func TestEstimateUsageUSDRejectsMissingSpeed(t *testing.T) {
-	if _, ok := EstimateUsageUSD("claude-opus-5", Usage{TokensIn: p(1_000_000)}); ok {
+	if _, ok := EstimateUsageUSD("claude-fable-5-2", Usage{TokensIn: p(1_000_000)}); ok {
 		t.Fatal("expected usage without an observed speed tier to leave cost unavailable")
 	}
 }
 
 func TestEstimateUSDNilTokensAreZero(t *testing.T) {
-	cost, ok := EstimateUsageUSD("claude-opus-4-8", Usage{Speed: "standard"})
+	cost, ok := EstimateUsageUSD("claude-opus-5-5", Usage{Speed: "standard"})
 	if !ok || cost != 0 {
 		t.Fatalf("nil tokens: cost=%v ok=%v, want 0,true", cost, ok)
 	}
@@ -59,24 +58,24 @@ func TestEstimateUSDCurrentClaudeRates(t *testing.T) {
 		want      float64
 	}{
 		{
-			name:   "sonnet 5 permanent price",
-			model:  "claude-sonnet-5",
+			name:   "sonnet 5.5",
+			model:  "claude-sonnet-5-5",
 			input:  1_000_000,
 			output: 1_000_000,
 			want:   12,
 		},
 		{
-			name:      "fable 5.1 exceptional cache read price",
-			model:     "claude-fable-5-1",
+			name:      "fable 5.2 exceptional cache read price",
+			model:     "claude-fable-5-2",
 			cacheRead: 1_000_000,
-			want:      0.25,
+			want:      0.2,
 		},
 		{
-			name:   "canonical dated haiku id",
-			model:  "claude-haiku-4-5-20251001",
+			name:   "opus 5.5",
+			model:  "claude-opus-5-5",
 			input:  1_000_000,
 			output: 1_000_000,
-			want:   6,
+			want:   24,
 		},
 	}
 
@@ -103,20 +102,20 @@ func TestEstimateUsageUSDPricesCacheTTLAndObservedSpeed(t *testing.T) {
 		Speed:         "standard",
 	}
 
-	standard, ok := EstimateUsageUSD("claude-opus-5", usage)
+	standard, ok := EstimateUsageUSD("claude-fable-5-2", usage)
 	if !ok {
-		t.Fatal("expected standard Opus usage to be priced")
+		t.Fatal("expected standard Fable usage to be priced")
 	}
-	if want := 46.75; math.Abs(standard-want) > 1e-9 {
+	if want := 74.2; math.Abs(standard-want) > 1e-9 {
 		t.Fatalf("standard cost = %v, want %v", standard, want)
 	}
 
 	usage.Speed = "fast"
-	fast, ok := EstimateUsageUSD("claude-opus-5", usage)
+	fast, ok := EstimateUsageUSD("claude-fable-5-2", usage)
 	if !ok {
-		t.Fatal("expected fast Opus usage to be priced")
+		t.Fatal("expected fast Fable usage to be priced")
 	}
-	if want := 93.5; math.Abs(fast-want) > 1e-9 {
+	if want := 148.4; math.Abs(fast-want) > 1e-9 {
 		t.Fatalf("fast cost = %v, want %v", fast, want)
 	}
 }
@@ -151,25 +150,34 @@ func TestEstimateUsageUSDPricesOpus55ReducedCacheReadAndFastMode(t *testing.T) {
 	}
 }
 
-func TestEstimateUsageUSDPricesEachSonnetBucketIndependently(t *testing.T) {
-	tests := []struct {
-		name  string
-		usage Usage
-		want  float64
+func TestEstimateUsageUSDPricesEachClaudeBucketIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		model                                 string
+		input, output, read, write5m, write1h float64
 	}{
-		{name: "input", usage: Usage{TokensIn: p(1_000_000), Speed: "standard"}, want: 2},
-		{name: "output", usage: Usage{TokensOut: p(1_000_000), Speed: "standard"}, want: 10},
-		{name: "cache read", usage: Usage{CacheRead: p(1_000_000), Speed: "standard"}, want: 0.2},
-		{name: "five minute cache write", usage: Usage{CacheCreate5m: p(1_000_000), Speed: "standard"}, want: 2.5},
-		{name: "one hour cache write", usage: Usage{CacheCreate1h: p(1_000_000), Speed: "standard"}, want: 4},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cost, ok := EstimateUsageUSD("claude-sonnet-5", tt.usage)
-			if !ok || math.Abs(cost-tt.want) > 1e-9 {
-				t.Fatalf("cost = %v, ok = %v, want %v,true", cost, ok, tt.want)
-			}
-		})
+		{"claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4},
+		{"claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4},
+		{"claude-opus-5-6", 4, 20, 0.2, 5, 8},
+	} {
+		for _, tt := range []struct {
+			name  string
+			usage Usage
+			want  float64
+		}{
+			{"input", Usage{TokensIn: p(1_000_000)}, tc.input},
+			{"output", Usage{TokensOut: p(1_000_000)}, tc.output},
+			{"cache read", Usage{CacheRead: p(1_000_000)}, tc.read},
+			{"five minute cache write", Usage{CacheCreate5m: p(1_000_000)}, tc.write5m},
+			{"one hour cache write", Usage{CacheCreate1h: p(1_000_000)}, tc.write1h},
+		} {
+			t.Run(tc.model+"/"+tt.name, func(t *testing.T) {
+				tt.usage.Speed = "standard"
+				cost, ok := EstimateUsageUSD(tc.model, tt.usage)
+				if !ok || math.Abs(cost-tt.want) > 1e-9 {
+					t.Fatalf("cost = %v, ok = %v, want %v,true", cost, ok, tt.want)
+				}
+			})
+		}
 	}
 }
 
@@ -179,7 +187,7 @@ func TestEstimateUsageUSDRejectsUnknownCacheCreateTTL(t *testing.T) {
 		CacheCreateTotal: p(1),
 		Speed:            "standard",
 	}
-	if _, ok := EstimateUsageUSD("claude-sonnet-5", usage); ok {
+	if _, ok := EstimateUsageUSD("claude-sonnet-5-5", usage); ok {
 		t.Fatal("expected unknown nonzero cache-create TTL to leave cost unavailable")
 	}
 }
@@ -191,7 +199,7 @@ func TestEstimateUsageUSDRejectsMismatchedCacheCreateTotal(t *testing.T) {
 		CacheCreate1h:    p(5),
 		Speed:            "standard",
 	}
-	if _, ok := EstimateUsageUSD("claude-sonnet-5", usage); ok {
+	if _, ok := EstimateUsageUSD("claude-sonnet-5-5", usage); ok {
 		t.Fatal("expected mismatched cache-create total and TTL buckets to leave cost unavailable")
 	}
 }
@@ -202,7 +210,7 @@ func TestEstimateUsageUSDAllowsZeroUnknownCacheCreate(t *testing.T) {
 		CacheCreateTotal: p(0),
 		Speed:            "standard",
 	}
-	cost, ok := EstimateUsageUSD("claude-sonnet-5", usage)
+	cost, ok := EstimateUsageUSD("claude-sonnet-5-5", usage)
 	if !ok || math.Abs(cost-2) > 1e-9 {
 		t.Fatalf("cost = %v, ok = %v, want 2,true", cost, ok)
 	}
@@ -211,7 +219,7 @@ func TestEstimateUsageUSDAllowsZeroUnknownCacheCreate(t *testing.T) {
 func TestEstimateUsageUSDRejectsMixedOrUnknownSpeed(t *testing.T) {
 	for _, speed := range []string{"mixed", "unknown"} {
 		t.Run(speed, func(t *testing.T) {
-			if _, ok := EstimateUsageUSD("claude-opus-5", Usage{TokensIn: p(1_000_000), Speed: speed}); ok {
+			if _, ok := EstimateUsageUSD("claude-fable-5-2", Usage{TokensIn: p(1_000_000), Speed: speed}); ok {
 				t.Fatalf("speed %q should leave cost unavailable", speed)
 			}
 		})
@@ -244,10 +252,10 @@ func TestEstimateUsageUSDForLeavesUnknownRatesAndContextBandsUnavailable(t *test
 	if err != nil {
 		t.Fatalf("LoadBundled: %v", err)
 	}
-	if _, ok := EstimateUsageUSDFor(catalog, "gpt-5.5", Usage{CacheCreate5m: p(1), Speed: "standard"}); ok {
-		t.Fatal("unknown cache-write rate should remain unavailable")
+	if _, ok := EstimateUsageUSDFor(catalog, "claude-sonnet-4-6", Usage{CacheCreate5m: p(1), Speed: "standard"}); ok {
+		t.Fatal("retired models should have no bundled price")
 	}
-	if _, ok := EstimateUsageUSDFor(catalog, "gpt-6.1-sol", Usage{TokensIn: p(1_000_000), Speed: "standard"}); ok {
+	if _, ok := EstimateUsageUSDFor(catalog, "gpt-6.2-sol", Usage{TokensIn: p(1_000_000), Speed: "standard"}); ok {
 		t.Fatal("context-banded rate should remain unavailable without context metadata")
 	}
 }
@@ -273,12 +281,12 @@ func customPricingCatalogPathForSchema(t *testing.T, schema int, requestBound bo
 		t.Fatal("runtime.Caller failed")
 	}
 	source := t.TempDir()
-	dataDir := filepath.Join(filepath.Dir(testFile), "..", "modelcatalog", "data")
+	dataDir := filepath.Join(filepath.Dir(testFile), "..", "modelcatalog", "testdata", "v2")
 	if schema == 1 {
 		dataDir = filepath.Join(filepath.Dir(testFile), "..", "modelcatalog", "testdata", "v1")
 	}
 	for _, name := range []string{"manifest.json", "runtimes.csv", "models.csv", "defaults.csv", "pricing.csv"} {
-		body, err := os.ReadFile(filepath.Join(dataDir, name)) // #nosec G304 -- dataDir is the repository's bundled fixture.
+		body, err := os.ReadFile(filepath.Join(dataDir, name)) // #nosec G304 -- dataDir is the repository's versioned test fixture.
 		if err != nil {
 			t.Fatalf("read catalog %s: %v", name, err)
 		}

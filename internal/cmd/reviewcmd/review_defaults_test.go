@@ -51,7 +51,7 @@ func TestReviewAutomaticallyUpgradesCodexBeforeRuntimeAndOnlyOnce(t *testing.T) 
 							if attempt == 1 {
 								wantEffort = "high"
 							}
-							if req.Profile.LLM.EffortMap["small"] != wantEffort || req.Profile.LLM.ModelMap["medium"] != "gpt-6.1-sol" {
+							if req.Profile.LLM.EffortMap["small"] != wantEffort || req.Profile.LLM.ModelMap["medium"] != "gpt-6.2-sol" {
 								t.Fatalf("runtime opened with stale settings: %#v", req.Profile.LLM)
 							}
 							if attempt == 0 && !strings.Contains(errOut.String(), "Updated Codex review settings") {
@@ -61,7 +61,7 @@ func TestReviewAutomaticallyUpgradesCodexBeforeRuntimeAndOnlyOnce(t *testing.T) 
 						return app.Runtime{}, stop
 					})
 				})
-				args := append([]string{"review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, flags...)
+				args := append([]string{"--profile", "home", "review", "https://github.com/open-cli-collective/codereview-cli/pull/29"}, flags...)
 				if err := root.Execute(cmd, args); !errors.Is(err, stop) || !called {
 					t.Fatalf("Execute: %v, runtime called=%v", err, called)
 				}

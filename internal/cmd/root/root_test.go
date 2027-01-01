@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
@@ -96,9 +97,9 @@ func TestCatalogSnapshotIsCachedForOneCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sourceRoot.Close() })
-	dataDir := filepath.Join(filepath.Dir(testFile), "..", "..", "modelcatalog", "data")
+	dataDir := filepath.Join(filepath.Dir(testFile), "..", "..", "modelcatalog", "testdata", "v2")
 	for _, name := range []string{"manifest.json", "runtimes.csv", "models.csv", "defaults.csv", "pricing.csv"} {
-		body, err := os.ReadFile(filepath.Join(dataDir, name)) // #nosec G304 -- dataDir is the repository's bundled fixture.
+		body, err := os.ReadFile(filepath.Join(dataDir, name)) // #nosec G304 -- dataDir is the repository's versioned test fixture.
 		if err != nil {
 			t.Fatalf("read catalog %s: %v", name, err)
 		}
@@ -115,7 +116,7 @@ func TestCatalogSnapshotIsCachedForOneCommand(t *testing.T) {
 	if first.Source().Kind != "local" {
 		t.Fatalf("first source kind = %q, want local", first.Source().Kind)
 	}
-	beforeSelection, reason := first.PriceForRequest("openai-api-key", "gpt-6.1-sol", "default", 200000)
+	beforeSelection, reason := first.PriceForRequest("openai-api-key", "gpt-6-luna", "default", 200000)
 	if reason != "" || beforeSelection.Price.ContextBand != "short" {
 		t.Fatalf("original selection = %#v, %q", beforeSelection, reason)
 	}
@@ -143,7 +144,7 @@ func TestCatalogSnapshotIsCachedForOneCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	freshSelection, reason := fresh.PriceForRequest("openai-api-key", "gpt-6.1-sol", "default", 200000)
+	freshSelection, reason := fresh.PriceForRequest("openai-api-key", "gpt-6-luna", "default", 200000)
 	if reason != "" || freshSelection.Price.ContextBand != "long" || fresh.Digest() == first.Digest() || fresh.Revision() != first.Revision() {
 		t.Fatal("changed on-disk metadata did not produce a different exact snapshot")
 	}
@@ -157,7 +158,7 @@ func TestCatalogSnapshotIsCachedForOneCommand(t *testing.T) {
 	if second != first {
 		t.Fatalf("second snapshot pointer = %p, want cached %p", second, first)
 	}
-	afterSelection, reason := second.PriceForRequest("openai-api-key", "gpt-6.1-sol", "default", 200000)
+	afterSelection, reason := second.PriceForRequest("openai-api-key", "gpt-6-luna", "default", 200000)
 	if reason != "" || !reflect.DeepEqual(afterSelection, beforeSelection) {
 		t.Fatal("command cached selection changed after on-disk metadata mutation")
 	}
@@ -277,12 +278,12 @@ func TestUnknownCommandPreflightUsesCobraFind(t *testing.T) {
 
 func TestExecuteLeavesGenericCommandErrorsAsFailure(t *testing.T) {
 	cmd, _ := NewCommandWithOptions(nil)
-	cmd.AddCommand(&cobra.Command{
+	cmd.AddCommand(profilecmd.NoProfile(&cobra.Command{
 		Use: "boom",
 		RunE: func(*cobra.Command, []string) error {
 			return errors.New("handler failed")
 		},
-	})
+	}))
 
 	err := Execute(cmd, []string{"boom"})
 	if err == nil {
