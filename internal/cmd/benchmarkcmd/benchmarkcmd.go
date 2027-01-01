@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
@@ -77,8 +78,9 @@ type doctorAgentDir struct {
 }
 
 type doctorCase struct {
-	ID string `json:"id"`
-	PR string `json:"pr"`
+	ID                string `json:"id"`
+	PR                string `json:"pr"`
+	WithoutDiscussion bool   `json:"without_discussion"`
 }
 
 type stickyWriter struct {
@@ -104,7 +106,11 @@ func Register(rootCmd *cobra.Command, opts *root.Options) {
 		Use:   "benchmark",
 		Short: "Validate, inspect, and run benchmark suites",
 	}
-	cmd.AddCommand(newValidateCommand(opts), newDoctorCommand(opts), newRunCommand(opts), newSelectCommand(opts), newCompareCommand(opts))
+	cmd.AddCommand(newRunCommand(opts), newSelectCommand(opts))
+	// These read local files only.
+	for _, local := range []*cobra.Command{newValidateCommand(opts), newDoctorCommand(opts), newCompareCommand(opts), newReplayCommand(opts)} {
+		cmd.AddCommand(profilecmd.NoProfile(local))
+	}
 	rootCmd.AddCommand(cmd)
 }
 
@@ -240,7 +246,7 @@ func buildDoctorReport(suite benchmark.SuiteFile, cfg config.File, flags doctorF
 		report.Candidates = append(report.Candidates, out)
 	}
 	for _, benchCase := range selectedCases {
-		report.Cases = append(report.Cases, doctorCase{ID: benchCase.ID, PR: benchCase.PR})
+		report.Cases = append(report.Cases, doctorCase{ID: benchCase.ID, PR: benchCase.PR, WithoutDiscussion: benchCase.EffectiveWithoutDiscussion()})
 	}
 	if report.Warnings == nil {
 		report.Warnings = []string{}
@@ -282,7 +288,7 @@ func renderDoctorText(opts *root.Options, report doctorReport) error {
 		)
 	}
 	for _, benchCase := range report.Cases {
-		w.printf("- case %s pr=%s\n", benchCase.ID, benchCase.PR)
+		w.printf("- case %s pr=%s without_discussion=%t\n", benchCase.ID, benchCase.PR, benchCase.WithoutDiscussion)
 	}
 	if len(report.Warnings) == 0 {
 		w.println("Warnings: 0")

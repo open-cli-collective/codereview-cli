@@ -115,6 +115,11 @@ type PR struct {
 // UnifiedDiff is a provider-neutral unified diff payload.
 type UnifiedDiff struct {
 	Raw string
+	// Reconstructed reports that Raw was rebuilt from a per-file listing because
+	// the host did not serve the whole diff. Hosts leave the patch out of some
+	// listing entries without saying why, so an entry without hunks may be a text
+	// change whose content is missing rather than a binary file.
+	Reconstructed bool
 }
 
 // ProviderCaps advertises host features that affect posting choices.
@@ -130,6 +135,11 @@ type ProviderCaps struct {
 	// pull-request head commits (refs/<namespace>/<number>/head). Empty
 	// means the GitHub "pull" namespace.
 	HeadRefNamespace string
+	// WriteSettle is how long after a failed write the host has stopped
+	// processing it, so that a read can say whether the write landed. Zero means
+	// the host documents no such bound: a failed write is left for the next run
+	// to reconcile rather than resent in this one.
+	WriteSettle time.Duration
 }
 
 // PullHeadRefNamespace is the default virtual ref namespace for pull-request

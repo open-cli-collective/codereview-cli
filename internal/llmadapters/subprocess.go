@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,9 @@ type SubprocessOptions struct {
 	// a session id. Unexported beside commandArgsPrefix: the seam exists for
 	// tests, which would otherwise wait out the real window.
 	sessionIDGrace time.Duration
+	// startGrace overrides how long a job may go without a worker reporting
+	// in before it counts as never started. A test seam, like sessionIDGrace.
+	startGrace time.Duration
 }
 
 // defaultLLMTaskTimeout bounds a single LLM task when the caller does not set
@@ -68,6 +72,11 @@ const (
 	claudeBGSessionIDGrace  = 10 * time.Second
 	claudeBGControlTimeout  = 10 * time.Second
 	claudeBGInspectMaxDepth = 8
+	// A worker that runs a job reports its cliVersion in the job state within
+	// a minute. A job with none after this long, or one that has written no
+	// state file at all, was accepted and never run, and waiting longer only
+	// spends the budget the foreground retry needs.
+	claudeBGStartGrace = 2 * time.Minute
 	// Stale metadata GC only touches jobs whose state has been idle for at least a day.
 	// Shorter windows risk racing manually resumed or slow-to-settle background sessions.
 	claudeBGStaleJobAge = 24 * time.Hour
@@ -80,6 +89,18 @@ const (
 // another transport. A job that DID complete and wrote nothing usable is a
 // model failure and is not marked, since retrying would only repeat it.
 var ErrClaudeBGTransport = errors.New("llm subprocess: Claude background transport failed")
+
+// isClaudeAddedFolderUntrustedDetail reports whether a --bg launch was refused
+// because an --add-dir folder sits in a git repository the Claude CLI has not
+// trusted (Claude CLI 2.1.326 and later).
+func isClaudeAddedFolderUntrustedDetail(detail string) bool {
+	return strings.Contains(strings.ToLower(detail), "added folder not trusted")
+}
+
+// errClaudeBGNotStarted marks the transport failure where no worker ever
+// ran the job. Its session holds no conversation, so it must not be
+// reported for a later resume.
+var errClaudeBGNotStarted = errors.New("job never started")
 
 var (
 	claudeBGJobIDDirectRE = regexp.MustCompile(`backgrounded\s+.\s+([A-Za-z0-9_-]+)`)
@@ -108,6 +129,9 @@ type SubprocessAdapter struct {
 	// sessionIDGrace is how long a completed job is given to publish a
 	// session id, already resolved to the value in effect.
 	sessionIDGrace time.Duration
+	// startGrace is how long a job may go without a worker, already resolved
+	// to the value in effect.
+	startGrace time.Duration
 }
 
 // Claude CLI and Codex CLI share this concrete implementation.
@@ -140,6 +164,10 @@ func newSubprocessAdapter(kind subprocessKind, defaultCommand string, opts Subpr
 	if sessionIDGrace <= 0 {
 		sessionIDGrace = claudeBGSessionIDGrace
 	}
+	startGrace := opts.startGrace
+	if startGrace <= 0 {
+		startGrace = claudeBGStartGrace
+	}
 	return &SubprocessAdapter{
 		kind:                   kind,
 		command:                command,
@@ -150,6 +178,7 @@ func newSubprocessAdapter(kind subprocessKind, defaultCommand string, opts Subpr
 		allowBestEffortNoTools: opts.AllowBestEffortNoTools,
 		fastModeModels:         append([]string(nil), opts.FastModeModels...),
 		sessionIDGrace:         sessionIDGrace,
+		startGrace:             startGrace,
 	}
 }
 
@@ -329,7 +358,9 @@ func isTruthyEnvValue(v string) bool {
 // buildClaudeForegroundArgs mirrors the Claude background args with the job
 // service swapped for headless print mode. The prompt-file/result-file
 // contract is unchanged: the model writes its structured result to
-// cr-result.json in the scratch dir.
+// cr-result.json in the scratch dir. The permission mode matches background
+// too: acceptEdits denies every Bash call in print mode, so a workspace
+// reviewer could not read its own diff.
 func buildClaudeForegroundArgs(req Request, scratch string, resumeSessionID string) []string {
 	tools := "Read,Write"
 	if req.ReviewerWorkspace != nil {
@@ -337,14 +368,17 @@ func buildClaudeForegroundArgs(req Request, scratch string, resumeSessionID stri
 	}
 	args := []string{
 		"-p",
+		"--safe-mode",
+		"--enable-auto-mode",
 		"--output-format", "json",
 		"--tools", tools,
-		"--permission-mode", "acceptEdits",
+		"--permission-mode", "auto",
 		"--add-dir", scratch,
 	}
 	if workspace := req.ReviewerWorkspace; workspace != nil {
 		args = append(args, "--add-dir", workspace.RepoDir)
 	}
+	args = appendClaudeNoNetworkArgs(args, req)
 	if resumeSessionID != "" {
 		args = append(args, "--resume", resumeSessionID)
 	}
@@ -358,6 +392,33 @@ func buildClaudeForegroundArgs(req Request, scratch string, resumeSessionID stri
 		args = append(args, "--settings", `{"fastMode":true}`)
 	}
 	return append(args, "--", claudeBGPositionalPrompt(scratch))
+}
+
+// claudeNoNetworkDisallowedTools denies the ways a Claude reviewer could look
+// up live PR state from its workspace: web tools, the GitHub CLI, HTTP
+// clients, and git commands that talk to a remote. Bash can still reach the
+// network by other means, so this narrows the tool surface; it is not a sandbox.
+var claudeNoNetworkDisallowedTools = strings.Join([]string{
+	"WebFetch",
+	"WebSearch",
+	"Bash(gh *)",
+	"Bash(curl *)",
+	"Bash(wget *)",
+	"Bash(git fetch *)",
+	"Bash(git pull *)",
+	"Bash(git ls-remote *)",
+	"Bash(git clone *)",
+	"Bash(git remote *)",
+	"Bash(git -C * fetch *)",
+	"Bash(git -C * pull *)",
+	"Bash(git -C * ls-remote *)",
+}, ",")
+
+func appendClaudeNoNetworkArgs(args []string, req Request) []string {
+	if req.ReviewerWorkspace == nil || !req.ReviewerWorkspace.NoNetwork {
+		return args
+	}
+	return append(args, "--disallowedTools", claudeNoNetworkDisallowedTools)
 }
 
 // startClaude picks the transport for a Claude task. Background mode is the
@@ -766,6 +827,7 @@ func (a *SubprocessAdapter) buildArgsForSession(req Request, scratch string, res
 		}
 		args := []string{
 			"--bg",
+			"--safe-mode",
 			"--enable-auto-mode",
 			"--tools", tools,
 			"--permission-mode", "auto",
@@ -774,6 +836,7 @@ func (a *SubprocessAdapter) buildArgsForSession(req Request, scratch string, res
 		if workspace := req.ReviewerWorkspace; workspace != nil {
 			args = append(args, "--add-dir", workspace.RepoDir)
 		}
+		args = appendClaudeNoNetworkArgs(args, req)
 		if resumeSessionID != "" {
 			args = append(args, "--resume", resumeSessionID)
 		}
@@ -803,6 +866,7 @@ func (a *SubprocessAdapter) buildArgsForSession(req Request, scratch string, res
 		if req.Fast {
 			args = append(args, "-c", `service_tier="fast"`)
 		}
+		args = appendCodexNoNetworkArgs(args, req)
 		if resumeSessionID != "" {
 			args = subprocessCodexResumeArgs()
 			if req.Model != "" {
@@ -814,6 +878,7 @@ func (a *SubprocessAdapter) buildArgsForSession(req Request, scratch string, res
 			if req.Fast {
 				args = append(args, "-c", `service_tier="fast"`)
 			}
+			args = appendCodexNoNetworkArgs(args, req)
 			args = append(args, resumeSessionID)
 		}
 		return append(args, "--", req.Prompt), nil
@@ -821,6 +886,29 @@ func (a *SubprocessAdapter) buildArgsForSession(req Request, scratch string, res
 		return nil, fmt.Errorf("%w: unknown subprocess adapter %q", ErrUnsafeSubprocessConfig, a.kind)
 	}
 }
+
+// codexNoNetworkConfig turns off Codex web search (on by default, in cached
+// mode) and pins the workspace-write sandbox's network access off, so a
+// reviewer cannot look up live PR state.
+var codexNoNetworkConfig = []string{
+	`web_search="disabled"`,
+	"sandbox_workspace_write.network_access=false",
+}
+
+func appendCodexNoNetworkArgs(args []string, req Request) []string {
+	if req.ReviewerWorkspace == nil || !req.ReviewerWorkspace.NoNetwork {
+		return args
+	}
+	for _, value := range codexNoNetworkConfig {
+		args = append(args, "-c", value)
+	}
+	return args
+}
+
+// codexNoProjectDocsConfig stops Codex from loading AGENTS.md files from the
+// working directory. A reviewer's cwd is the PR head checkout, and a PR must not
+// change the instructions its own review runs under.
+const codexNoProjectDocsConfig = "project_doc_max_bytes=0"
 
 func subprocessCodexBaseArgs(prefix []string, sandbox, cwd string, durable bool) []string {
 	args := append([]string(nil), prefix...)
@@ -832,6 +920,7 @@ func subprocessCodexBaseArgs(prefix []string, sandbox, cwd string, durable bool)
 		"--skip-git-repo-check",
 		"--ignore-user-config",
 		"--ignore-rules",
+		"-c", codexNoProjectDocsConfig,
 		"--sandbox", sandbox,
 		"--cd", cwd,
 	)
@@ -846,6 +935,7 @@ func subprocessCodexResumeArgs() []string {
 		"--skip-git-repo-check",
 		"--ignore-user-config",
 		"--ignore-rules",
+		"-c", codexNoProjectDocsConfig,
 	}
 }
 
@@ -864,6 +954,7 @@ func (a *SubprocessAdapter) validateArgs(args []string, scratch string, req Requ
 		}
 		if err := validateAllowedFlags("claude_cli", checkedArgs, map[string]bool{
 			"--bg":               false,
+			"--safe-mode":        false,
 			"--enable-auto-mode": false,
 			"-p":                 false,
 			"--output-format":    true,
@@ -874,8 +965,18 @@ func (a *SubprocessAdapter) validateArgs(args []string, scratch string, req Requ
 			"--model":            true,
 			"--effort":           true,
 			"--settings":         true,
+			"--disallowedTools":  true,
 		}); err != nil {
 			return err
+		}
+		if err := validateClaudeNoNetworkArgs(checkedArgs, req); err != nil {
+			return err
+		}
+		// Safe mode keeps the operator's CLAUDE.md, skills, plugins, hooks and
+		// MCP servers out of every task, so a review depends on the repository
+		// and the agent catalog rather than on the machine that runs it.
+		if !containsFlag(checkedArgs, "--safe-mode") {
+			return fmt.Errorf("%w: claude_cli must pass --safe-mode", ErrUnsafeSubprocessConfig)
 		}
 		// Exactly one transport: the detached job service (--bg) or headless
 		// foreground print mode (-p, see claudeForegroundEnabled).
@@ -887,19 +988,18 @@ func (a *SubprocessAdapter) validateArgs(args []string, scratch string, req Requ
 		if req.ReviewerWorkspace != nil {
 			requiredTools = "Read,Write,Bash"
 		}
-		requiredPermissionMode := "acceptEdits"
-		if containsFlag(checkedArgs, "--bg") {
-			requiredPermissionMode = "auto"
-		}
 		required := map[string]string{
 			"--tools":           requiredTools,
-			"--permission-mode": requiredPermissionMode,
+			"--permission-mode": "auto",
 		}
 		for flag, value := range required {
 			got, ok := flagValueOK(checkedArgs, flag)
 			if !ok || got != value {
 				return fmt.Errorf("%w: missing %s %q", ErrUnsafeSubprocessConfig, flag, value)
 			}
+		}
+		if !containsFlag(checkedArgs, "--enable-auto-mode") {
+			return fmt.Errorf("%w: claude_cli must pass --enable-auto-mode", ErrUnsafeSubprocessConfig)
 		}
 		if err := validateClaudeAddDirs(checkedArgs, scratch, req.ReviewerWorkspace); err != nil {
 			return err
@@ -950,6 +1050,31 @@ func (a *SubprocessAdapter) validateArgs(args []string, scratch string, req Requ
 				return fmt.Errorf("%w: missing %s", ErrUnsafeSubprocessConfig, flag)
 			}
 		}
+		if !slices.Contains(flagValues(checkedArgs, "-c"), codexNoProjectDocsConfig) {
+			return fmt.Errorf("%w: codex_cli must pass -c %s", ErrUnsafeSubprocessConfig, codexNoProjectDocsConfig)
+		}
+		if workspace != nil && workspace.NoNetwork {
+			configs := flagValues(checkedArgs, "-c")
+			for _, want := range codexNoNetworkConfig {
+				if !slices.Contains(configs, want) {
+					return fmt.Errorf("%w: codex_cli offline reviewer must pass -c %s", ErrUnsafeSubprocessConfig, want)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateClaudeNoNetworkArgs(args []string, req Request) error {
+	got, ok := flagValueOK(args, "--disallowedTools")
+	if req.ReviewerWorkspace != nil && req.ReviewerWorkspace.NoNetwork {
+		if !ok || got != claudeNoNetworkDisallowedTools {
+			return fmt.Errorf("%w: claude_cli offline reviewer must deny network tools", ErrUnsafeSubprocessConfig)
+		}
+		return nil
+	}
+	if ok {
+		return fmt.Errorf("%w: claude_cli must not pass --disallowedTools without an offline reviewer workspace", ErrUnsafeSubprocessConfig)
 	}
 	return nil
 }
@@ -1095,7 +1220,16 @@ func (s *subprocessStream) runClaudeBG(ctx context.Context, adapter *SubprocessA
 		}
 		if detail != "" {
 			launchErr := fmt.Errorf("llm subprocess: Claude bg launch failed: %w: %s", waitErr, detail)
-			result.err = classifyCLIDetail(launchErr, detail)
+			if isClaudeAddedFolderUntrustedDetail(detail) {
+				// The job service refused the launch before any job existed, so
+				// it is a transport failure with no session behind it. Print mode
+				// accepts the same added folder, and the fallback stream retries
+				// there; trusting the folder cannot help, because every review
+				// gets a new reviewer checkout.
+				result.err = fmt.Errorf("%w: %w: %w", ErrClaudeBGTransport, errClaudeBGNotStarted, launchErr)
+			} else {
+				result.err = classifyCLIDetail(launchErr, detail)
+			}
 		} else {
 			result.err = waitErr
 		}
@@ -1121,7 +1255,6 @@ func (s *subprocessStream) finishClaudeBG(ctx context.Context, adapter *Subproce
 		}
 		recordRequestDuration(&result.response, start, result.err)
 	}
-	s.runCleanup()
 	if jobID != "" {
 		if err := adapter.cleanupClaudeBGJob(context.WithoutCancel(ctx), jobID, result.err, workDir); err != nil {
 			s.writeCleanupWarning(err)
@@ -1473,6 +1606,9 @@ func (a *SubprocessAdapter) waitForClaudeBGResult(ctx context.Context, jobID str
 		filepath.Join(claudeConfigDirFromEnv(a.env), "jobs", jobID, "tmp", claudeBGResultFilename),
 	}
 	state, err := a.waitForClaudeBGState(ctx, jobID, resultPaths)
+	if errors.Is(err, errClaudeBGNotStarted) {
+		return Response{}, "", err
+	}
 	if err != nil {
 		return Response{}, extractClaudeBGSessionID(state), err
 	}
@@ -1504,6 +1640,8 @@ func (a *SubprocessAdapter) waitForClaudeBGResult(ctx context.Context, jobID str
 func (a *SubprocessAdapter) waitForClaudeBGState(ctx context.Context, jobID string, resultPaths []string) (map[string]any, error) {
 	statePath := filepath.Join(claudeConfigDirFromEnv(a.env), "jobs", jobID, "state.json")
 	lastState := map[string]any{"state": "starting", "job_id": jobID}
+	startBy := time.Now().Add(a.startGrace)
+	seenState := false
 	ticker := time.NewTicker(claudeBGPollInterval)
 	defer ticker.Stop()
 
@@ -1526,7 +1664,15 @@ func (a *SubprocessAdapter) waitForClaudeBGState(ctx context.Context, jobID stri
 				jobErr := fmt.Errorf("%w: job %s: %s", ErrClaudeBGTransport, stateName, detail)
 				return state, classifyCLIDetail(jobErr, detail)
 			}
+			if claudeBGNoWorker(state) && !time.Now().Before(startBy) {
+				return state, fmt.Errorf("%w: %w: job %s (state %s) has no worker after %s",
+					ErrClaudeBGTransport, errClaudeBGNotStarted, jobID, stateName, a.startGrace)
+			}
+		} else if !seenState && !time.Now().Before(startBy) {
+			return lastState, fmt.Errorf("%w: %w: job %s wrote no state file within %s",
+				ErrClaudeBGTransport, errClaudeBGNotStarted, jobID, a.startGrace)
 		}
+		seenState = seenState || ok
 
 		select {
 		case <-ctx.Done():
@@ -1564,6 +1710,29 @@ func (a *SubprocessAdapter) waitForClaudeBGSessionID(ctx context.Context, jobID 
 			}
 		}
 	}
+}
+
+// claudeBGNoWorker reports whether the job matches one of the two shapes of a
+// job no worker ever ran. A worker that runs a job writes its cliVersion and
+// inFlight into the state, and the job service alone writes everything else,
+// so both shapes have neither:
+//   - the record the job was created with, updatedAt still equal to createdAt;
+//   - a job whose worker died starting up and was respawned, which the service
+//     moves to "running" with an empty detail. updatedAt moves here, so the
+//     timestamps alone cannot show it.
+//
+// Anything else counts as started: a job that shows any sign of a worker is
+// never cut off, at the cost of waiting out a stuck job of some other shape.
+// A state without createdAt is not from the job service and never matches.
+func claudeBGNoWorker(state map[string]any) bool {
+	createdAt := claudeBGStateString(state, "createdAt")
+	if createdAt == "" || claudeBGStateString(state, "cliVersion") != "" || claudeBGStateString(state, "inFlight") != "" {
+		return false
+	}
+	if createdAt == claudeBGStateString(state, "updatedAt") {
+		return true
+	}
+	return claudeBGStateString(state, "state") == "running" && claudeBGStateString(state, "detail") == ""
 }
 
 func readClaudeBGState(path string) (map[string]any, bool) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/prref"
 	"github.com/open-cli-collective/codereview-cli/internal/runartifact"
+	"github.com/open-cli-collective/codereview-cli/internal/symlinkmetadata"
 )
 
 const (
@@ -29,7 +31,15 @@ const (
 	// workbenchHeadRef gives the workbench a ref so it is a clonable repository.
 	workbenchHeadRef                        = "refs/heads/cr-review-head"
 	defaultReviewerWorkspaceToolOutputBytes = 32 * 1024
+	// windowsGitDirLimit is the longest GIT_DIR Git for Windows accepts: its
+	// PATH_MAX is 260, and setup.c rejects an explicit GIT_DIR longer than
+	// PATH_MAX - 40. Clones and fetches hand GIT_DIR to their index-pack child,
+	// so a longer checkout path fails mid-transfer with "'$GIT_DIR' too big".
+	windowsGitDirLimit = 220
 )
+
+// goos is the platform the Git path limit is checked for; tests override it.
+var goos = runtime.GOOS
 
 // ErrUnsafeFetchRef marks a provider ref that cannot be passed to Git safely.
 var ErrUnsafeFetchRef = errors.New("workbench: unsafe fetch ref")
@@ -60,6 +70,19 @@ type Request struct {
 	// pull-request heads (gitprovider.ProviderCaps.HeadRefNamespace). Empty
 	// means the GitHub "pull" namespace.
 	HeadRefNamespace string
+	// Offline removes the checkout's remotes once the review commits are
+	// fetched, so nothing cloned from it points back at the git host.
+	Offline bool
+}
+
+// ReviewerOptions adjusts one reviewer workspace.
+type ReviewerOptions struct {
+	AddedPatchBlobs map[string]string
+	// SymlinkMetadata carries the pinned metadata identity into the workspace.
+	SymlinkMetadata symlinkmetadata.Artifact
+	// Offline removes the workspace clone's remotes and asks the adapter to
+	// deny reviewer tools that reach the network.
+	Offline bool
 }
 
 type metadataArtifact struct {
@@ -106,18 +129,45 @@ func Prepare(ctx context.Context, deps Deps, req Request) error {
 
 // Prepare creates or reuses a clean checkout pinned to the requested commits.
 func (p *RunPreparer) Prepare(ctx context.Context, req Request) error {
+	if err := p.prepare(ctx, req); err != nil {
+		return err
+	}
+	if req.Offline {
+		return removeRemotes(ctx, p.deps, req.Artifacts.WorkbenchRepoDir)
+	}
+	return nil
+}
+
+func (p *RunPreparer) prepare(ctx context.Context, req Request) error {
 	if reusable, err := p.reusable(ctx, req); err != nil {
 		return err
 	} else if reusable {
 		return nil
 	}
 
-	if err := os.RemoveAll(req.Artifacts.WorkbenchDir); err != nil {
-		return fmt.Errorf("pipeline: reset workbench dir: %w", err)
+	if err := checkGitDirLength(req.Artifacts.WorkbenchRepoDir); err != nil {
+		return err
 	}
-	for _, dir := range []string{req.Artifacts.WorkbenchDir, req.Artifacts.WorkbenchScratch} {
+	workspace := req.Artifacts.WorkbenchWorkspace()
+	for _, dir := range []string{req.Artifacts.WorkbenchDir, workspace} {
+		if dir == "" {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("pipeline: reset workbench dir: %w", err)
+		}
+	}
+	for _, dir := range []string{req.Artifacts.WorkbenchDir, req.Artifacts.WorkbenchScratch, workspace} {
+		if dir == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("pipeline: create workbench dir: %w", err)
+		}
+	}
+	if workspace != "" {
+		if err := req.Artifacts.WriteWorkspaceOwner(workspace, runartifact.WorkspaceRoleWorkbench, ""); err != nil {
+			return err
 		}
 	}
 
@@ -127,6 +177,9 @@ func (p *RunPreparer) Prepare(ctx context.Context, req Request) error {
 	}
 	if _, err := p.deps.gitCommand(ctx, "", "init", req.Artifacts.WorkbenchRepoDir); err != nil {
 		return fmt.Errorf("pipeline: initialize workbench repo: %w", err)
+	}
+	if _, err := p.deps.gitCommand(ctx, req.Artifacts.WorkbenchRepoDir, "config", "core.longpaths", "true"); err != nil {
+		return fmt.Errorf("pipeline: configure workbench long paths: %w", err)
 	}
 	if _, err := p.deps.gitCommand(ctx, req.Artifacts.WorkbenchRepoDir, "remote", "add", "origin", baseRemoteURL); err != nil {
 		return fmt.Errorf("pipeline: configure workbench origin: %w", err)
@@ -237,6 +290,21 @@ func (p *RunPreparer) reusable(ctx context.Context, req Request) (bool, error) {
 	return true, nil
 }
 
+// removeRemotes deletes every configured remote. Fetches in Prepare pass the
+// remote URL directly, so nothing after the fetch depends on a named remote.
+func removeRemotes(ctx context.Context, deps Deps, repoDir string) error {
+	out, err := deps.gitCommand(ctx, repoDir, "remote")
+	if err != nil {
+		return fmt.Errorf("pipeline: list workbench remotes: %w", err)
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if _, err := deps.gitCommand(ctx, repoDir, "remote", "remove", name); err != nil {
+			return fmt.Errorf("pipeline: remove workbench remote %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // refPresent reports whether ref resolves to a commit in repoDir.
 func refPresent(ctx context.Context, deps Deps, repoDir, ref string) bool {
 	_, err := deps.gitCommand(ctx, repoDir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
@@ -272,15 +340,26 @@ func ensureCommit(ctx context.Context, deps Deps, repoDir string, branch gitprov
 	if commitPresent(ctx, deps, repoDir, branch.SHA) {
 		return nil
 	}
-	if _, err := deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, branch.SHA); err == nil && commitPresent(ctx, deps, repoDir, branch.SHA) {
+	_, fetchErr := deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, branch.SHA)
+	if fetchErr == nil && commitPresent(ctx, deps, repoDir, branch.SHA) {
 		return nil
 	}
-	if ref != "" {
-		if _, err := deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, ref); err == nil && commitPresent(ctx, deps, repoDir, branch.SHA) {
+	if ref != "" && !errors.Is(fetchErr, gitprovider.ErrRetryable) {
+		_, fetchErr = deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, ref)
+		if fetchErr == nil && commitPresent(ctx, deps, repoDir, branch.SHA) {
 			return nil
 		}
 	}
-	return fmt.Errorf("pipeline: fetch commit %s for %s/%s from %q", prref.ShortSHA(branch.SHA), branch.Owner, branch.Repo, remoteURL)
+	return fetchFailure(fmt.Sprintf("pipeline: fetch commit %s for %s/%s from %q", prref.ShortSHA(branch.SHA), branch.Owner, branch.Repo, remoteURL), fetchErr)
+}
+
+// fetchFailure keeps a transient cause in the chain, so the run exits as an
+// upstream failure and says what the host returned.
+func fetchFailure(message string, err error) error {
+	if errors.Is(err, gitprovider.ErrRetryable) {
+		return fmt.Errorf("%s: %w", message, err)
+	}
+	return errors.New(message)
 }
 
 func ensurePullRequestHead(ctx context.Context, deps Deps, repoDir string, number int, headRefNamespace string, head gitprovider.PRBranchRef, remoteURL string) error {
@@ -288,10 +367,11 @@ func ensurePullRequestHead(ctx context.Context, deps Deps, repoDir string, numbe
 	if err != nil {
 		return err
 	}
-	if _, err := deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, ref); err == nil && commitPresent(ctx, deps, repoDir, head.SHA) {
+	_, fetchErr := deps.gitCommand(ctx, repoDir, "fetch", "--no-tags", remoteURL, ref)
+	if fetchErr == nil && commitPresent(ctx, deps, repoDir, head.SHA) {
 		return nil
 	}
-	return fmt.Errorf("pipeline: fetch PR head commit %s from %q ref %q", prref.ShortSHA(head.SHA), remoteURL, ref)
+	return fetchFailure(fmt.Sprintf("pipeline: fetch PR head commit %s from %q ref %q", prref.ShortSHA(head.SHA), remoteURL, ref), fetchErr)
 }
 
 func pullHeadRef(namespace string, number int) (string, error) {
@@ -359,11 +439,11 @@ func verifyClean(ctx context.Context, deps Deps, repoDir string, headSHA string)
 }
 
 // PrepareReviewerRequest creates a disposable reviewer workspace and LLM request.
-func PrepareReviewerRequest(ctx context.Context, deps Deps, adapter llm.Adapter, artifacts runartifact.Paths, headSHA string, agentID string, allowedFiles []string, model, effort, prompt, logPath string) (llm.Request, func() error, error) {
+func PrepareReviewerRequest(ctx context.Context, deps Deps, adapter llm.Adapter, artifacts runartifact.Paths, headSHA string, agentID string, allowedFiles []string, model, effort, prompt, logPath string, options ...ReviewerOptions) (llm.Request, func() error, error) {
 	if err := llm.RequireReviewerWorkspace(adapter); err != nil {
 		return llm.Request{}, nil, fmt.Errorf("pipeline: %w", err)
 	}
-	workspace, cleanup, err := prepareReviewerWorkspace(ctx, deps, artifacts, headSHA, agentID, allowedFiles, defaultReviewerWorkspaceToolOutputBytes)
+	workspace, cleanup, err := prepareReviewerWorkspace(ctx, deps, artifacts, headSHA, agentID, allowedFiles, defaultReviewerWorkspaceToolOutputBytes, options...)
 	if err != nil {
 		return llm.Request{}, nil, err
 	}
@@ -386,7 +466,7 @@ func PrepareReviewerRequest(ctx context.Context, deps Deps, adapter llm.Adapter,
 			if err := cleanupCurrent(); err != nil {
 				return fmt.Errorf("pipeline: cleanup reviewer workspace before retry: %w", err)
 			}
-			retryWorkspace, retryCleanup, err := prepareReviewerWorkspace(ctx, deps, artifacts, headSHA, agentID, allowedFiles, defaultReviewerWorkspaceToolOutputBytes)
+			retryWorkspace, retryCleanup, err := prepareReviewerWorkspace(ctx, deps, artifacts, headSHA, agentID, allowedFiles, defaultReviewerWorkspaceToolOutputBytes, options...)
 			if err != nil {
 				return err
 			}
@@ -422,7 +502,11 @@ func ReviewerWorkspaceSegment(agentID string) string {
 	return segment + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
-func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartifact.Paths, headSHA string, agentID string, allowedFiles []string, maxToolOutputBytes int) (llm.ReviewerWorkspaceRequest, func() error, error) {
+func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartifact.Paths, headSHA string, agentID string, allowedFiles []string, maxToolOutputBytes int, options ...ReviewerOptions) (llm.ReviewerWorkspaceRequest, func() error, error) {
+	offline := false
+	for _, option := range options {
+		offline = offline || option.Offline
+	}
 	if strings.TrimSpace(artifacts.WorkbenchRepoDir) == "" {
 		return llm.ReviewerWorkspaceRequest{}, nil, fmt.Errorf("pipeline: workbench repo dir is required for reviewer workspace")
 	}
@@ -433,8 +517,10 @@ func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartif
 		return llm.ReviewerWorkspaceRequest{}, nil, fmt.Errorf("pipeline: agent ID is required for reviewer workspace")
 	}
 	segment := ReviewerWorkspaceSegment(agentID)
-	workspaceRoot := filepath.Join(artifacts.WorkbenchDir, "reviewers", segment)
-	workspaceRepo := filepath.Join(workspaceRoot, "repo")
+	workspaceRoot, workspaceRepo := artifacts.ReviewerWorkspace(agentID, segment)
+	if err := checkGitDirLength(workspaceRepo); err != nil {
+		return llm.ReviewerWorkspaceRequest{}, nil, err
+	}
 	workspaceScratch := filepath.Join(artifacts.WorkbenchScratch, segment)
 	for _, dir := range []string{workspaceRoot, workspaceScratch} {
 		if err := os.RemoveAll(dir); err != nil {
@@ -455,9 +541,15 @@ func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartif
 		}
 		return cleanupErr
 	}
+	if err := artifacts.WriteWorkspaceOwner(workspaceRoot, runartifact.WorkspaceRoleReviewer, agentID); err != nil {
+		_ = cleanup()
+		return llm.ReviewerWorkspaceRequest{}, nil, err
+	}
 	// Use Git transport instead of copying the source object directory. A
 	// background repack can remove a pack while local-copy cloning reads it.
-	if _, err := deps.gitCommand(ctx, "", "clone", "--no-local", artifacts.WorkbenchRepoDir, workspaceRepo); err != nil {
+	// core.longpaths lets Git for Windows check out files whose full path
+	// exceeds 260 characters; other platforms ignore it.
+	if _, err := deps.gitCommand(ctx, "", "clone", "--no-local", "--config", "core.longpaths=true", artifacts.WorkbenchRepoDir, workspaceRepo); err != nil {
 		_ = cleanup()
 		return llm.ReviewerWorkspaceRequest{}, nil, fmt.Errorf("pipeline: clone reviewer workspace: %w", err)
 	}
@@ -469,6 +561,12 @@ func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartif
 		_ = cleanup()
 		return llm.ReviewerWorkspaceRequest{}, nil, err
 	}
+	if offline {
+		if err := removeRemotes(ctx, deps, workspaceRepo); err != nil {
+			_ = cleanup()
+			return llm.ReviewerWorkspaceRequest{}, nil, err
+		}
+	}
 	if len(allowedFiles) > 0 {
 		for _, path := range allowedFiles {
 			clean := filepath.Clean(strings.TrimSpace(path))
@@ -478,13 +576,42 @@ func prepareReviewerWorkspace(ctx context.Context, deps Deps, artifacts runartif
 			}
 		}
 	}
-	return llm.ReviewerWorkspaceRequest{
+	workspace := llm.ReviewerWorkspaceRequest{
 		RepoDir:            workspaceRepo,
 		ScratchDir:         workspaceScratch,
 		DiffPath:           artifacts.DiffPatch,
 		AllowedFiles:       append([]string(nil), allowedFiles...),
 		MaxToolOutputBytes: maxToolOutputBytes,
-	}, cleanup, nil
+		NoNetwork:          offline,
+	}
+	if len(options) > 0 {
+		workspace.AddedPatchBlobs = options[0].AddedPatchBlobs
+		metadata := options[0].SymlinkMetadata
+		if metadata.Digest != "" || metadata.BaseSHA != "" || metadata.HeadSHA != "" || len(metadata.Links) > 0 {
+			if strings.TrimSpace(artifacts.SymlinkMetadataJSON) == "" || metadata.Digest == "" || metadata.BaseSHA == "" || metadata.HeadSHA == "" {
+				_ = cleanup()
+				return llm.ReviewerWorkspaceRequest{}, nil, fmt.Errorf("pipeline: pinned symlink metadata identity is required for reviewer workspace")
+			}
+			workspace.SymlinkMetadataPath = artifacts.SymlinkMetadataJSON
+			workspace.SymlinkMetadataDigest = metadata.Digest
+			workspace.BaseSHA = metadata.BaseSHA
+			workspace.HeadSHA = metadata.HeadSHA
+		}
+	}
+	return workspace, cleanup, nil
+}
+
+// checkGitDirLength fails early, with the fix, when a checkout's .git path
+// would exceed what Git for Windows accepts.
+func checkGitDirLength(repoDir string) error {
+	if goos != "windows" {
+		return nil
+	}
+	gitDir := filepath.Join(repoDir, ".git")
+	if n := len(gitDir); n > windowsGitDirLimit {
+		return fmt.Errorf("pipeline: git directory %s is %d characters, and Git for Windows accepts at most %d; move the cr data directory (%%LOCALAPPDATA%%\\cr\\data) to a shorter path", gitDir, n, windowsGitDirLimit)
+	}
+	return nil
 }
 
 func isReviewerWorkspaceEscapePath(clean string) bool {

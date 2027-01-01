@@ -10,7 +10,10 @@ usage() {
 Verify large-PR review does not regress into context stuffing.
 
 Usage:
-  scripts/verify-large-pr-review.sh [--self-test] [--help]
+  scripts/verify-large-pr-review.sh --profile <name>
+  scripts/verify-large-pr-review.sh --self-test | --help
+
+--profile names the cr profile both reviews run as.
 
 Real mode builds the local cr binary, runs a no-post JSON review twice against a
 large PR, and validates run artifacts and stderr breadcrumbs. It leaves normal
@@ -34,8 +37,8 @@ Environment:
 
 Examples:
   scripts/verify-large-pr-review.sh --self-test
-  scripts/verify-large-pr-review.sh
-  CR_LARGE_PR_REVIEW_TARGET=https://github.com/owner/repo/pull/123 scripts/verify-large-pr-review.sh
+  scripts/verify-large-pr-review.sh --profile work
+  CR_LARGE_PR_REVIEW_TARGET=https://github.com/owner/repo/pull/123 scripts/verify-large-pr-review.sh --profile work
 EOF
 }
 
@@ -273,18 +276,19 @@ terminate_process_tree() {
 
 run_review() {
   local label="$1"
-  local target="$2"
-  local cr_bin="$3"
-  local stdout_path="$4"
-  local stderr_path="$5"
-  local keep_workbench="${6:-0}"
+  local profile="$2"
+  local target="$3"
+  local cr_bin="$4"
+  local stdout_path="$5"
+  local stderr_path="$6"
+  local keep_workbench="${7:-0}"
   local timeout_seconds="${CR_LARGE_PR_REVIEW_TIMEOUT_SECONDS:-$default_review_timeout_seconds}"
   local interval_seconds=5
   local elapsed_seconds=0
   local pid
 
   note "Running ${label} dry-run review against ${target}"
-  local -a review_args=(review "$target" --no-post --json)
+  local -a review_args=(--profile "$profile" review "$target" --no-post --json)
   [[ "$keep_workbench" == "1" ]] && review_args+=(--keep-workbench)
   "$cr_bin" "${review_args[@]}" >"$stdout_path" 2>"$stderr_path" &
   pid=$!
@@ -416,7 +420,7 @@ sleep 60
 EOF
   chmod +x "$fake_cr"
   set +e
-  negative_output="$(CR_LARGE_PR_REVIEW_TIMEOUT_SECONDS=1 run_review "timeout" "https://github.com/open-cli-collective/codereview-cli/pull/358" "$fake_cr" "$fake_stdout" "$fake_stderr" 2>&1)"
+  negative_output="$(CR_LARGE_PR_REVIEW_TIMEOUT_SECONDS=1 run_review "timeout" "self-test" "https://github.com/open-cli-collective/codereview-cli/pull/358" "$fake_cr" "$fake_stdout" "$fake_stderr" 2>&1)"
   negative_status=$?
   set -e
   if (( negative_status == 0 )); then
@@ -432,6 +436,7 @@ EOF
 }
 
 run_real() {
+  local profile="$1"
   require_command go
   require_command git
   require_command awk
@@ -481,7 +486,7 @@ run_real() {
   after_posts="$tmp/run/after-posts.txt"
 
   github_post_snapshot "$target" "$before_posts"
-  XDG_DATA_HOME="$tmp/data-home" XDG_CACHE_HOME="$tmp/cache-home" run_review "first" "$target" "$cr_bin" "$first_stdout" "$first_stderr" 1
+  XDG_DATA_HOME="$tmp/data-home" XDG_CACHE_HOME="$tmp/cache-home" run_review "first" "$profile" "$target" "$cr_bin" "$first_stdout" "$first_stderr" 1
   first_artifacts="$(json_field "$first_stdout" "run.artifact_path")"
   assert_artifact_shape "$first_artifacts" 1
 
@@ -491,7 +496,7 @@ run_real() {
   assert_sentinel_source "$first_artifacts" "$sentinel" 1
   assert_context_artifacts "$first_artifacts" "$sentinel" "$max_bytes"
 
-  XDG_DATA_HOME="$tmp/data-home" XDG_CACHE_HOME="$tmp/cache-home" run_review "second" "$target" "$cr_bin" "$second_stdout" "$second_stderr" 0
+  XDG_DATA_HOME="$tmp/data-home" XDG_CACHE_HOME="$tmp/cache-home" run_review "second" "$profile" "$target" "$cr_bin" "$second_stdout" "$second_stderr" 0
   second_artifacts="$(json_field "$second_stdout" "run.artifact_path")"
   assert_artifact_shape "$second_artifacts" 0
   assert_sentinel_source "$second_artifacts" "$sentinel" 0
@@ -513,8 +518,13 @@ main() {
     --self-test)
       run_self_test
       ;;
+    --profile)
+      [[ $# -eq 2 && -n "$2" ]] || fail "usage" "--profile needs one profile name"
+      run_real "$2"
+      ;;
     "")
-      run_real
+      usage >&2
+      fail "usage" "--profile <name> is required"
       ;;
     *)
       usage >&2

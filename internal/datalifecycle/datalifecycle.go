@@ -19,7 +19,7 @@ import (
 
 const (
 	// LiveRetention is the default retention window for live review runs.
-	LiveRetention = 90 * 24 * time.Hour
+	LiveRetention = 3 * 24 * time.Hour
 	// DryRunRetention is the default retention window for dry-run review runs.
 	DryRunRetention = 7 * 24 * time.Hour
 	// OrphanGrace is how recently an unreferenced artifact directory must
@@ -28,6 +28,16 @@ const (
 	// artifacts are not written atomically), so only directories old enough
 	// that no live run can plausibly own them are swept.
 	OrphanGrace = 24 * time.Hour
+	// ActivityGrace bounds how recently a run must have shown activity to be
+	// treated as in progress without holding a lock: a run with no outcome
+	// whose artifacts changed this recently, or a ledger row this young whose
+	// artifact directory may not exist yet. It is also the shortest orphan
+	// grace a short retention window can impose.
+	ActivityGrace = time.Hour
+	// LegacyActivityGrace replaces ActivityGrace for an unfinished run that
+	// never took its activity lock, which a cr version from before activity
+	// locks may still be running.
+	LegacyActivityGrace = 24 * time.Hour
 )
 
 // Store is the ledger behavior required by data lifecycle operations.
@@ -63,8 +73,21 @@ type Options struct {
 type PruneOptions struct {
 	OlderThan time.Duration
 	KeepLast  *int
+	// PRKey selects every run of one pull request, whatever its age, such as
+	// after the PR merged. Once no run of it remains, a store that keeps
+	// per-PR state (PRStore) has that removed too. Exclusive with OlderThan
+	// and KeepLast.
+	PRKey     string
 	DryRun    bool
 	Retention RetentionPolicy
+}
+
+// PRStore is implemented by stores that keep per-PR state beside runs, such
+// as the ledger's PR row and reviewer cohorts.
+type PRStore interface {
+	// DeletePR removes the PR's own state once no run of it remains and
+	// reports whether there was any.
+	DeletePR(ctx context.Context, prKey string) (bool, error)
 }
 
 // RetentionPolicy controls the built-in no-selector retention windows.
@@ -88,16 +111,30 @@ type Stats struct {
 	OldestStarted *time.Time
 	NewestStarted *time.Time
 	ArtifactBytes int64
-	OrphanCount   int
-	OrphanBytes   int64
+	// ArtifactBytes includes WorkspaceBytes. WorkspaceCount and WorkspaceBytes
+	// cover every git workspace under ws/, orphaned or not.
+	WorkspaceCount int
+	WorkspaceBytes int64
+	OrphanCount    int
+	OrphanBytes    int64
 }
 
-// PruneResult summarizes one prune operation.
+// PruneResult summarizes one prune operation. A dry run fills the same
+// fields with what a real pass would remove.
 type PruneResult struct {
-	DryRun         bool
-	SelectedRuns   []RunItem
-	DeletedRuns    []RunItem
-	OrphansRemoved []OrphanItem
+	DryRun       bool
+	SelectedRuns []RunItem
+	DeletedRuns  []RunItem
+	// SkippedRuns are runs the selector or the missing-artifact check chose
+	// that were left in place because they are in progress.
+	SkippedRuns []RunItem
+	// MissingArtifactRuns are ledger rows removed because their artifact
+	// directory no longer exists.
+	MissingArtifactRuns []RunItem
+	OrphansRemoved      []OrphanItem
+	// PRStateRemoved reports that a prune by PRKey removed the PR's own
+	// state. A dry run never sets it.
+	PRStateRemoved bool
 	Warnings       []string
 }
 
@@ -123,7 +160,7 @@ type OrphanItem struct {
 }
 
 // Show returns current data lifecycle stats.
-func Show(ctx context.Context, opts Options) (Stats, error) {
+func Show(ctx context.Context, opts Options, retention RetentionPolicy) (Stats, error) {
 	if err := validateOptions(opts); err != nil {
 		return Stats{}, err
 	}
@@ -131,16 +168,25 @@ func Show(ctx context.Context, opts Options) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	orphanItems, err := orphanItems(opts.Layout, runs, opts.now().Add(-OrphanGrace))
+	// Count orphans with the grace a prune under the same retention uses.
+	graceCutoff := opts.now().Add(-orphanGraceFor(retention.normalized().liveWindow()))
+	orphanItems, err := orphanItems(opts.Layout, runs, graceCutoff)
 	if err != nil {
 		return Stats{}, err
 	}
+	workspaceCount, workspaceBytes, workspaceOrphans, err := workspaceUsage(opts.Layout, graceCutoff)
+	if err != nil {
+		return Stats{}, err
+	}
+	orphanItems = append(orphanItems, workspaceOrphans...)
 	stats := Stats{
-		DataRoot:      opts.Layout.DataRoot,
-		LedgerPath:    opts.Layout.LedgerDB(),
-		RunsRoot:      runsRoot(opts.Layout),
-		RunCount:      len(runs),
-		OutcomeCounts: make(map[ledger.Outcome]int),
+		DataRoot:       opts.Layout.DataRoot,
+		LedgerPath:     opts.Layout.LedgerDB(),
+		RunsRoot:       runsRoot(opts.Layout),
+		RunCount:       len(runs),
+		WorkspaceCount: workspaceCount,
+		WorkspaceBytes: workspaceBytes,
+		OutcomeCounts:  make(map[ledger.Outcome]int),
 	}
 	for _, run := range runs {
 		switch run.PostMode {
@@ -165,6 +211,7 @@ func Show(ctx context.Context, opts Options) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
+	stats.ArtifactBytes += workspaceBytes
 	for _, orphan := range orphanItems {
 		stats.OrphanCount++
 		stats.OrphanBytes += orphan.Bytes
@@ -172,16 +219,13 @@ func Show(ctx context.Context, opts Options) (Stats, error) {
 	return stats, nil
 }
 
-// PruneGuarded runs Prune only while holding the data-root active-runs lock
-// exclusively, so automatic retention can never delete another process's
-// in-flight run artifacts. It is the required entry point for every
-// automatic (non-interactive) retention pass and owns the best-effort
-// policy: a contended lock (another instance mid-run or pruning) skips the
-// prune silently, an unavailable lock skips it with a message to warn, and
-// prune warnings are forwarded to warn — so a non-nil error always means the
-// pass itself failed. warn may be nil. Interactive commands that need
-// refusal semantics or already hold the lock (cr data prune/purge) call
-// Prune directly under their own acquisition.
+// PruneGuarded is the entry point for automatic (non-interactive) retention.
+// It runs Prune under the prune lock and owns the best-effort policy: a prune
+// already running elsewhere skips this pass silently, locks that cannot be
+// taken skip it with a message to warn, and prune warnings are forwarded to
+// warn, so a non-nil error always means the pass itself failed. warn may be
+// nil. Runs in progress are protected by Prune itself, so other reviews
+// running concurrently do not stop the pass.
 func PruneGuarded(ctx context.Context, opts Options, prune PruneOptions, warn func(string)) (PruneResult, error) {
 	if warn == nil {
 		warn = func(string) {}
@@ -189,10 +233,10 @@ func PruneGuarded(ctx context.Context, opts Options, prune PruneOptions, warn fu
 	if err := validateOptions(opts); err != nil {
 		return PruneResult{}, err
 	}
-	lock, err := runlock.Acquire(opts.Layout.ActiveRunsLock())
+	lock, err := runlock.Acquire(opts.Layout.PruneLock())
 	if err != nil {
 		if !errors.Is(err, runlock.ErrHeld) {
-			warn(fmt.Sprintf("skipping retention prune (active-runs lock unavailable): %v", err))
+			warn(fmt.Sprintf("skipping retention prune (prune lock unavailable): %v", err))
 		}
 		return PruneResult{}, nil
 	}
@@ -203,10 +247,33 @@ func PruneGuarded(ctx context.Context, opts Options, prune PruneOptions, warn fu
 	for _, warning := range result.Warnings {
 		warn(fmt.Sprintf("warning: %s", warning))
 	}
+	if errors.Is(pruneErr, ErrLockUnavailable) {
+		warn(fmt.Sprintf("skipping the rest of the retention prune: %v", pruneErr))
+		pruneErr = nil
+	}
 	return result, pruneErr
 }
 
-// Prune deletes selected ledger rows first, then best-effort artifact dirs.
+// AcquirePruneLock takes the prune lock for an interactive prune, waiting up
+// to wait for a pass already running to finish. It returns ErrPruneRunning
+// when that pass still holds the lock at the deadline.
+func AcquirePruneLock(ctx context.Context, layout statepaths.Layout, wait time.Duration) (*runlock.Lock, error) {
+	lock, err := acquireWithin(ctx, func() (*runlock.Lock, error) { return runlock.Acquire(layout.PruneLock()) }, wait)
+	if errors.Is(err, runlock.ErrHeld) {
+		return nil, ErrPruneRunning
+	}
+	return lock, err
+}
+
+// Prune removes local run data past the selected window. Each selected run is
+// claimed first: a run whose activity or resume-key lock another process holds,
+// or that has no outcome and wrote artifacts within ActivityGrace
+// (LegacyActivityGrace for a run that never took its activity lock), is in
+// progress and is reported in SkippedRuns instead. Claimed rows are deleted
+// before their artifacts, so a failed removal leaves an orphan the next pass
+// sweeps. Prune also removes ledger rows whose artifact directory is gone,
+// artifact directories no row references, and git workspaces that no run in
+// progress holds once their run is gone or they have sat idle past the window.
 func Prune(ctx context.Context, opts Options, prune PruneOptions) (PruneResult, error) {
 	if err := validateOptions(opts); err != nil {
 		return PruneResult{}, err
@@ -221,63 +288,64 @@ func Prune(ctx context.Context, opts Options, prune PruneOptions) (PruneResult, 
 		return PruneResult{}, err
 	}
 	listSpan.End(nil)
+	p := &pruner{ctx: ctx, opts: opts, prune: prune, now: opts.now(), removing: map[string]bool{}}
+	p.result.DryRun = prune.DryRun
 	selectSpan := startProgress(opts.Progress, "select_runs", "data-root")
-	selected := selectRuns(runs, prune, opts.now())
+	selected := selectRuns(runs, prune, p.now)
+	missing := p.missingArtifactRuns(runs, selected)
 	selectSpan.End(nil)
-	result := PruneResult{DryRun: prune.DryRun, SelectedRuns: runItems(selected)}
-	if prune.DryRun {
-		orphanSpan := startProgress(opts.Progress, "find_orphans", "data-root")
-		orphanItems, err := orphanItems(opts.Layout, runs, opts.now().Add(-OrphanGrace))
-		if err != nil {
-			orphanSpan.End(err)
-			return result, err
-		}
-		orphanSpan.End(nil)
-		result.OrphansRemoved = orphanItems
-		return result, nil
-	}
+	p.result.SelectedRuns = runItems(selected)
 
 	deleteSpan := startProgress(opts.Progress, "delete_runs", "data-root")
 	for _, run := range selected {
-		if err := opts.Store.DeleteRun(ctx, run.RunID); err != nil {
+		if err := p.pruneRun(run, false); err != nil {
 			deleteSpan.End(err)
-			return result, err
+			return p.result, err
 		}
-		item := runItem(run)
-		result.DeletedRuns = append(result.DeletedRuns, item)
-		if err := validateArtifactPath(opts.Layout, run.ArtifactPath); err != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("skipped unsafe artifact path for run %s: %v", run.RunID, err))
-			continue
-		}
-		if err := opts.removeAll()(run.ArtifactPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("failed to remove artifacts for run %s at %s: %v", run.RunID, run.ArtifactPath, err))
+	}
+	for _, run := range missing {
+		if err := p.pruneRun(run, true); err != nil {
+			deleteSpan.End(err)
+			return p.result, err
 		}
 	}
 	deleteSpan.End(nil)
 
-	remainingSpan := startProgress(opts.Progress, "reload_runs", "data-root")
-	remaining, err := opts.Store.ListRuns(ctx)
-	if err != nil {
-		remainingSpan.End(err)
-		return result, err
-	}
-	remainingSpan.End(nil)
-	orphanSpan := startProgress(opts.Progress, "remove_orphans", "data-root")
-	orphans, err := orphanItems(opts.Layout, remaining, opts.now().Add(-OrphanGrace))
-	if err != nil {
-		orphanSpan.End(err)
-		return result, err
-	}
-	for _, orphan := range orphans {
-		if err := opts.removeAll()(orphan.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("failed to remove orphan artifacts at %s: %v", orphan.Path, err))
-			continue
+	remaining := runs
+	if !prune.DryRun {
+		remainingSpan := startProgress(opts.Progress, "reload_runs", "data-root")
+		remaining, err = opts.Store.ListRuns(ctx)
+		if err != nil {
+			remainingSpan.End(err)
+			return p.result, err
 		}
-		result.OrphansRemoved = append(result.OrphansRemoved, orphan)
+		remainingSpan.End(nil)
+		p.removePRState(remaining)
+	}
+	orphanSpan := startProgress(opts.Progress, orphanOp(prune.DryRun), "data-root")
+	if err := p.sweepOrphanArtifacts(remaining); err != nil {
+		orphanSpan.End(err)
+		return p.result, err
+	}
+	// Run directories removed above are gone by now (or marked in removing
+	// for a dry run), so this also catches the workspaces of every run pruned.
+	if err := p.sweepWorkspaces(remaining); err != nil {
+		orphanSpan.End(err)
+		return p.result, err
 	}
 	orphanSpan.End(nil)
-	_ = removeEmptyParents(runsRoot(opts.Layout))
-	return result, nil
+	if !prune.DryRun {
+		p.sweepActivityLocks(remaining)
+		_ = removeEmptyParents(runsRoot(opts.Layout))
+	}
+	return p.result, nil
+}
+
+func orphanOp(dryRun bool) string {
+	if dryRun {
+		return "find_orphans"
+	}
+	return "remove_orphans"
 }
 
 // Purge removes the whole data root without opening the ledger database.
@@ -313,6 +381,9 @@ func validateOptions(opts Options) error {
 }
 
 func validatePruneOptions(opts PruneOptions) error {
+	if opts.PRKey != "" && (opts.OlderThan != 0 || opts.KeepLast != nil) {
+		return fmt.Errorf("datalifecycle: a PR selector excludes --older-than and --keep-last")
+	}
 	if opts.OlderThan < 0 {
 		return fmt.Errorf("datalifecycle: --older-than must be positive")
 	}
@@ -334,6 +405,15 @@ func validatePruneOptions(opts PruneOptions) error {
 }
 
 func selectRuns(runs []ledger.Run, opts PruneOptions, now time.Time) []ledger.Run {
+	if opts.PRKey != "" {
+		var selected []ledger.Run
+		for _, run := range runs {
+			if run.PRKey == opts.PRKey {
+				selected = append(selected, run)
+			}
+		}
+		return selected
+	}
 	if opts.KeepLast != nil {
 		return selectKeepLast(runs, *opts.KeepLast)
 	}
@@ -382,8 +462,19 @@ func (p RetentionPolicy) normalized() RetentionPolicy {
 	}
 	if p.DryRunMaxAge == 0 {
 		p.DryRunMaxAge = DryRunRetention
+		// A dry run is never kept longer than a live run.
+		if !p.LiveForever && p.LiveMaxAge < p.DryRunMaxAge {
+			p.DryRunMaxAge = p.LiveMaxAge
+		}
 	}
 	return p
+}
+
+// liveWindow returns the live retention window, and false when live runs are
+// kept forever.
+func (p RetentionPolicy) liveWindow() (time.Duration, bool) {
+	age, forever := p.retentionFor(ledger.PostModeLive)
+	return age, !forever
 }
 
 func (p RetentionPolicy) retentionFor(mode ledger.PostMode) (time.Duration, bool) {
@@ -588,15 +679,27 @@ func dirBytes(path string) (int64, error) {
 	return total, err
 }
 
+// removeEmptyParents removes empty layout directories above attempt dirs. It
+// never enters or removes an attempt dir: a live run creates artifact subdirs
+// (such as agent-logs/thread-analysis) before writing to them, so an empty
+// subdir there is still in use.
 func removeEmptyParents(root string) error {
 	var dirs []string
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && path != root {
-			dirs = append(dirs, path)
+		if !entry.IsDir() || path == root {
+			return nil
 		}
+		isAttempt, err := isAttemptDir(root, path)
+		if err != nil {
+			return err
+		}
+		if isAttempt {
+			return filepath.SkipDir
+		}
+		dirs = append(dirs, path)
 		return nil
 	}); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

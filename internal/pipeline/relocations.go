@@ -14,11 +14,14 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
+	"github.com/open-cli-collective/codereview-cli/internal/symlinkmetadata"
 )
 
 const relocationManifestSchemaVersion = 1
 
 const reviewerContextContractVersion = "1"
+
+const symlinkInspectionContractVersion = "1"
 
 type treeEntry struct {
 	Mode string
@@ -44,14 +47,38 @@ type relocationManifest struct {
 
 type relocationReviewState struct {
 	Manifest relocationManifest
+	BaseTree map[string]treeEntry
 	HeadTree map[string]treeEntry
+	Symlinks symlinkmetadata.Artifact
+}
+
+// A head-only comparison covers a PR diff only when the outer patch is new.
+func (state relocationReviewState) addedPatchBlobs(patches []FilePatch, scope []string) map[string]string {
+	assigned := stringSet(scope)
+	blobs := make(map[string]string)
+	for _, patch := range patches {
+		if _, ok := assigned[patch.Path]; !ok || !patch.Added || !strings.HasSuffix(patch.Path, ".patch") {
+			continue
+		}
+		if _, exists := state.BaseTree[patch.Path]; exists {
+			continue
+		}
+		entry := state.HeadTree[patch.Path]
+		if entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755") {
+			blobs[patch.Path] = entry.OID
+		}
+	}
+	return blobs
 }
 
 type relocationAssignment struct {
-	ManifestDigest   string
-	MoveCount        int
-	AssignmentDigest string
-	Moves            []relocationMove
+	ManifestDigest        string
+	MoveCount             int
+	AssignmentDigest      string
+	Moves                 []relocationMove
+	SymlinkMetadataDigest string
+	SymlinkPaths          []string
+	BaseOnlySymlinkPaths  []string
 }
 
 // parseTreeInventory decodes `git ls-tree -r -z --full-tree` output without
@@ -147,80 +174,85 @@ func regularBlob(entry treeEntry) bool {
 	return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755")
 }
 
-func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, error) {
-	command := gitCommand
-	if command == nil {
-		command = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
-			if dir != "" {
-				cmd.Dir = dir
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
-			}
-			return out, nil
-		}
+// gitCommandOrDefault returns command, or a plain git runner when it is nil.
+func gitCommandOrDefault(command func(context.Context, string, ...string) ([]byte, error)) func(context.Context, string, ...string) ([]byte, error) {
+	if command != nil {
+		return command
 	}
+	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed command with structured arguments.
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+}
+
+func prepareRelocationManifest(ctx context.Context, gitCommand func(context.Context, string, ...string) ([]byte, error), paths ArtifactPaths, baseSHA, headSHA string, patches []FilePatch) (relocationManifest, map[string]treeEntry, map[string]treeEntry, error) {
+	command := gitCommandOrDefault(gitCommand)
 	baseSHA = strings.ToLower(strings.TrimSpace(baseSHA))
 	headSHA = strings.ToLower(strings.TrimSpace(headSHA))
 	if !fullCommitOID(baseSHA) || !fullCommitOID(headSHA) {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: relocation inventory requires full base and head commit IDs")
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: relocation inventory requires full base and head commit IDs")
 	}
 	head, err := command(ctx, paths.WorkbenchRepoDir, "rev-parse", "HEAD")
 	if err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: verify relocation workbench HEAD: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: verify relocation workbench HEAD: %w", err)
 	}
 	if strings.TrimSpace(string(head)) != headSHA {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: relocation workbench HEAD does not match the pinned head commit")
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: relocation workbench HEAD does not match the pinned head commit")
 	}
 	for _, want := range []struct{ name, sha string }{{"base", baseSHA}, {"head", headSHA}} {
 		resolved, err := command(ctx, paths.WorkbenchRepoDir, "rev-parse", "--verify", want.sha+"^{commit}")
 		if err != nil {
-			return relocationManifest{}, nil, fmt.Errorf("pipeline: verify pinned %s commit: %w", want.name, err)
+			return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: verify pinned %s commit: %w", want.name, err)
 		}
 		if strings.TrimSpace(string(resolved)) != want.sha {
-			return relocationManifest{}, nil, fmt.Errorf("pipeline: pinned %s commit does not resolve to its full expected ID", want.name)
+			return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: pinned %s commit does not resolve to its full expected ID", want.name)
 		}
 	}
 	baseRaw, err := command(ctx, paths.WorkbenchRepoDir, "ls-tree", "-r", "-z", "--full-tree", baseSHA)
 	if err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: inventory pinned base tree: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: inventory pinned base tree: %w", err)
 	}
 	headRaw, err := command(ctx, paths.WorkbenchRepoDir, "ls-tree", "-r", "-z", "--full-tree", headSHA)
 	if err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: inventory pinned head tree: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: inventory pinned head tree: %w", err)
 	}
 	base, err := parseTreeInventory(baseRaw)
 	if err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: parse pinned base tree: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: parse pinned base tree: %w", err)
 	}
 	headTree, err := parseTreeInventory(headRaw)
 	if err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: parse pinned head tree: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: parse pinned head tree: %w", err)
 	}
 	moves, err := certifyRelocations(base, headTree, patches)
 	if err != nil {
-		return relocationManifest{}, nil, err
+		return relocationManifest{}, nil, nil, err
 	}
 	if err := validatePatchlessRenames(patches, moves, base, headTree); err != nil {
-		return relocationManifest{}, nil, err
+		return relocationManifest{}, nil, nil, err
 	}
 	manifest, err := newRelocationManifest(baseSHA, headSHA, moves)
 	if err != nil {
-		return relocationManifest{}, nil, err
+		return relocationManifest{}, nil, nil, err
 	}
 	if strings.TrimSpace(paths.RelocationsJSON) == "" {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: relocation manifest path is required")
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: relocation manifest path is required")
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		return relocationManifest{}, nil, err
+		return relocationManifest{}, nil, nil, err
 	}
 	if err := fsatomic.WriteFileAtomic(paths.RelocationsJSON, append(data, '\n'), 0o600); err != nil {
-		return relocationManifest{}, nil, fmt.Errorf("pipeline: write relocation manifest: %w", err)
+		return relocationManifest{}, nil, nil, fmt.Errorf("pipeline: write relocation manifest: %w", err)
 	}
-	return manifest, headTree, nil
+	return manifest, base, headTree, nil
 }
 
 func fullCommitOID(value string) bool {
@@ -258,9 +290,21 @@ func (state relocationReviewState) assignment(agentID string, scope []string) re
 	scope = copySortedStrings(scope)
 	inScope := stringSet(scope)
 	moves := make([]relocationMove, 0)
+	symlinkPaths := make([]string, 0)
+	baseOnlySymlinkPaths := make([]string, 0)
 	for _, move := range state.Manifest.Moves {
 		if inScope[move.Path] {
 			moves = append(moves, move)
+		}
+	}
+	for _, link := range state.Symlinks.Links {
+		if inScope[link.Path] {
+			switch {
+			case link.Head != nil:
+				symlinkPaths = append(symlinkPaths, link.Path)
+			case link.Base != nil && regularBlob(state.HeadTree[link.Path]):
+				baseOnlySymlinkPaths = append(baseOnlySymlinkPaths, link.Path)
+			}
 		}
 	}
 	canonical, _ := json.Marshal(struct {
@@ -271,10 +315,13 @@ func (state relocationReviewState) assignment(agentID string, scope []string) re
 	}{state.Manifest.Digest, agentID, scope, moves})
 	digest := sha256.Sum256(canonical)
 	return relocationAssignment{
-		ManifestDigest:   state.Manifest.Digest,
-		MoveCount:        len(moves),
-		AssignmentDigest: hex.EncodeToString(digest[:]),
-		Moves:            moves,
+		ManifestDigest:        state.Manifest.Digest,
+		MoveCount:             len(moves),
+		AssignmentDigest:      hex.EncodeToString(digest[:]),
+		Moves:                 moves,
+		SymlinkMetadataDigest: state.Symlinks.Digest,
+		SymlinkPaths:          symlinkPaths,
+		BaseOnlySymlinkPaths:  baseOnlySymlinkPaths,
 	}
 }
 
@@ -286,6 +333,25 @@ func relocationMovePaths(moves []relocationMove) map[string]bool {
 	return paths
 }
 
+// reviewerAssignmentPaths is the set reviewers are assigned and coverage is
+// measured against: the reviewable paths, or, when a change has none, its
+// deleted and empty added paths. Such a change still needs a reviewer to read
+// the removal against the head tree. Those paths stay exempt from per-file
+// coverage, since there is no head body to read.
+func reviewerAssignmentPaths(patches []FilePatch, moves []relocationMove) []string {
+	if paths := relocationReviewablePatchPaths(patches, moves); len(paths) > 0 {
+		return paths
+	}
+	contentless := relocationContentlessPaths(patches, moves)
+	paths := make([]string, 0, len(contentless))
+	for path := range contentless {
+		paths = append(paths, path)
+	}
+	return copySortedStrings(paths)
+}
+
+// relocationReviewablePatchPaths returns the changed paths with a head body to
+// review, plus verified relocation destinations.
 func relocationReviewablePatchPaths(patches []FilePatch, moves []relocationMove) []string {
 	contentless := contentlessPatchPaths(patches)
 	for _, patch := range patches {
@@ -357,7 +423,9 @@ func validatePatchlessRenames(patches []FilePatch, moves []relocationMove, base,
 		certified[move.OldPath+"\x00"+move.Path] = true
 	}
 	for _, patch := range patches {
-		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 {
+		// A binary marker reports a content change that never has hunks. The file
+		// stays an ordinary assigned review obligation, as a rename with hunks does.
+		if patch.OldPath == "" || patch.Path == "" || patch.OldPath == patch.Path || patch.Deleted || len(patch.Hunks) > 0 || patch.Binary {
 			continue
 		}
 		if certified[patch.OldPath+"\x00"+patch.Path] {

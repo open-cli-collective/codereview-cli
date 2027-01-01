@@ -9,7 +9,7 @@ func TestReviewDefaultsUpgradeRunsOncePerCodexRuntime(t *testing.T) {
 		MaxEffort: EffortMap{"small": "low"}}
 	upgraded, changed := UpgradeReviewDefaults(cfg, "codex")
 	runtime := upgraded.LLMRuntimes["codex"]
-	if !changed || runtime.ModelMap["medium"] != "gpt-6.1-sol" || runtime.EffortMap["small"] != "max" || runtime.MaxEffort != nil {
+	if !changed || runtime.ModelMap["medium"] != "gpt-6.2-sol" || runtime.EffortMap["small"] != "max" || runtime.MaxEffort != nil {
 		t.Fatalf("upgrade: %#v, changed=%v", runtime, changed)
 	}
 	if cfg.LLMRuntimes["codex"].DefaultsVersion != 0 {
