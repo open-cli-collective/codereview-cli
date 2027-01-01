@@ -17,6 +17,7 @@ import (
 // Task coordination must work on read-only artifact snapshots. Keep lock
 // files outside the task directory and separate from accounting data.
 type taskLock struct {
+	root string
 	lock *runlock.Lock
 	path string
 }
@@ -52,7 +53,7 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	if !lock.Current(path) {
 		return nil, errors.Join(runlock.ErrHeld, lock.Release())
 	}
-	return &taskLock{lock: lock, path: path}, nil
+	return &taskLock{lock: lock, path: path, root: root}, nil
 }
 
 func (l *taskLock) Release() error {

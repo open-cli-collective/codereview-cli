@@ -289,6 +289,7 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 			resultErr = errors.Join(resultErr, releaseErr)
 		}
 	}()
+	req.Paths.LLMTasksDir = lock.root
 	return runStructuredLocked(ctx, req, decode)
 }
 
@@ -431,6 +432,7 @@ func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[
 			resultErr = errors.Join(resultErr, releaseErr)
 		}
 	}()
+	req.Paths.LLMTasksDir = lock.root
 	return loadStructuredLocked(ctx, req, decode)
 }
 
@@ -566,6 +568,14 @@ func ValidatePayloadPath(paths Paths, taskID, field, recordedPath string) (strin
 	absPath, err := filepath.Abs(recordedPath)
 	if err != nil {
 		return "", fmt.Errorf("llmlifecycle: resolve task %q %s: %w", taskID, field, err)
+	}
+	// Older metadata may record the caller's symlink spelling. Resolve
+	// the directory, then perform the same containment check on both paths.
+	if resolvedDir, resolveErr := existingTaskRoot(absDir); resolveErr == nil {
+		if parent, parentErr := existingTaskRoot(filepath.Dir(absPath)); parentErr == nil {
+			absDir = resolvedDir
+			absPath = filepath.Join(parent, filepath.Base(absPath))
+		}
 	}
 	rel, err := filepath.Rel(absDir, absPath)
 	if err != nil {
@@ -707,6 +717,7 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 			resultErr = errors.Join(resultErr, releaseErr)
 		}
 	}()
+	paths.LLMTasksDir = lock.root
 	meta, ok, err := readMetadata(paths, taskID,
 		"pipeline: read LLM task %q metadata: %w",
 		"pipeline: decode LLM task %q metadata: %w",

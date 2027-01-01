@@ -386,7 +386,7 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 	c, gap := readCostCheckpoint(paths, taskID, runID, true)
 	if c != nil && !anyRun && c.RunID != runID {
 		if c.Pending != nil || c.GenerationsObserved > 0 || len(c.Generations) > 0 || len(c.Evidence.Attempts) > 0 || c.Evidence.AttemptsObserved > 0 || c.Evidence.DroppedAttempts > 0 {
-			return nil, errors.New("llmlifecycle: refusing to replace request history from another run")
+			return nil, errForeignCostHistory
 		}
 		c, gap = nil, llm.CostGapScope
 	}
@@ -600,9 +600,23 @@ func checkpointBinding(c *costCheckpoint) *RequestCostCheckpointBinding {
 	return &RequestCostCheckpointBinding{Version: 1, ArtifactScope: c.ArtifactScope, RunID: c.RunID, TaskID: c.TaskID, Sequence: c.Sequence, Digest: c.Digest}
 }
 
+var errForeignCostHistory = errors.New("llmlifecycle: refusing to replace request history from another run")
+
 func overlayCostMetadata(paths Paths, taskID, runID string, meta *Metadata) {
 	c, err := reconcileCostCheckpoint(paths, taskID, runID, meta, false)
 	if err != nil {
+		if errors.Is(err, errForeignCostHistory) {
+			scope, scopeErr := artifactCostScope(paths)
+			if scopeErr == nil && recoverableTaskObservations(*meta, scope, strings.TrimSpace(taskID)) && meta.RequestCostEvidence.RunID == runID {
+				e := llm.CloneRequestCostEvidence(meta.RequestCostEvidence)
+				e.Gaps = llm.AddCostGap(e.Gaps, llm.CostGapScope)
+				e.AttemptCountExact = false
+				meta.RequestCostEvidence = e
+			} else {
+				meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapScope)
+			}
+			return
+		}
 		meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapCheckpoint)
 		return
 	}
@@ -659,7 +673,7 @@ func decodeCostBinding(raw json.RawMessage) *RequestCostCheckpointBinding {
 	}
 	b := wire.RequestCostCheckpointBinding
 	b.RunID = *wire.RunID
-	if b.Version != 1 || !isCostDigest(b.Digest) || !llm.SafeCostString(b.TaskID, 256) || !isCostDigest(b.ArtifactScope) || (b.RunID != "" && !llm.SafeCostString(b.RunID, 256)) {
+	if b.Version != 1 || b.Sequence == 0 || !isCostDigest(b.Digest) || !llm.SafeCostString(b.TaskID, 256) || !isCostDigest(b.ArtifactScope) || (b.RunID != "" && !llm.SafeCostString(b.RunID, 256)) {
 		return nil
 	}
 	return &b

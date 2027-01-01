@@ -1226,7 +1226,7 @@ func TestRequestCostAliasResetRetainsOriginalAttempts(t *testing.T) {
 
 func TestRequestCostBindingRequiresExplicitRunID(t *testing.T) {
 	statedirtest.Hermetic(t)
-	for _, value := range []string{"missing", "null", "empty"} {
+	for _, value := range []string{"missing", "null", "empty", "missing-sequence", "null-sequence", "zero-sequence"} {
 		t.Run(value, func(t *testing.T) {
 			paths := Paths{LLMTasksDir: t.TempDir()}
 			scope, err := artifactCostScope(paths)
@@ -1239,6 +1239,16 @@ func TestRequestCostBindingRequiresExplicitRunID(t *testing.T) {
 				binding["run_id"] = nil
 			case "empty":
 				binding["run_id"] = ""
+			case "missing-sequence", "null-sequence", "zero-sequence":
+				binding["run_id"] = ""
+				switch value {
+				case "missing-sequence":
+					delete(binding, "sequence")
+				case "null-sequence":
+					binding["sequence"] = nil
+				case "zero-sequence":
+					binding["sequence"] = 0
+				}
 			}
 			data, err := json.Marshal(map[string]any{"task_id": "task", "input_fingerprint": "old", "request_cost_checkpoint": binding})
 			if err != nil {
@@ -1330,6 +1340,26 @@ func TestRequestCostResetRefusesTwoRecoverableRuns(t *testing.T) {
 	foreign.Evidence.AttemptsObserved = 1
 	if err := writeCostCheckpoint(req.Paths, foreign); err != nil {
 		t.Fatal(err)
+	}
+	metaPath, _ := req.Paths.Metadata(req.TaskID)
+	costPath, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path) // #nosec G304 -- caller-owned fixture paths.
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	beforeMeta, beforeCost := read(metaPath), read(costPath)
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Cached || !cached.Value.OK {
+		t.Fatalf("load: %v", err)
+	}
+	e := cached.Draft.Response.RequestCostEvidence
+	requireCostAttempts(t, e, "A")
+	if !slices.Contains(e.Gaps, llm.CostGapScope) || beforeMeta != read(metaPath) || beforeCost != read(costPath) {
+		t.Fatal("foreign checkpoint did not remain isolated")
 	}
 	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err == nil {
 		t.Fatal("overwrote foreign history")
@@ -1441,4 +1471,46 @@ func TestRequestCostMissingRootReadAndResetDoNotLock(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(parent, "example"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRequestCostRetargetedAliasKeepsOriginalRoot(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	original := req.Paths
+	other := Paths{LLMTasksDir: t.TempDir()}
+	if err := os.MkdirAll(original.LLMTasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(original.LLMTasksDir, alias); err != nil {
+		t.Skip(err)
+	}
+	req.Paths.LLMTasksDir = alias
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	_, err := RunStructured(context.Background(), req, func(data []byte) (lifecyclePayload, error) {
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other.LLMTasksDir, alias); err != nil {
+			t.Fatal(err)
+		}
+		return decodeLifecyclePayload(data)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(other.LLMTasksDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("alias redirected writes: %v %v", entries, err)
+	}
+	c, gap := readCostCheckpoint(original, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil || c.Pending != nil {
+		t.Fatal("original checkpoint unfinished")
+	}
+	req.Paths = original
+	got, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !got.Value.OK {
+		t.Fatalf("original cache missing: %v", err)
+	}
+	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A")
 }
