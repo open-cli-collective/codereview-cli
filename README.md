@@ -1696,6 +1696,22 @@ or `evidence` maps to `repair` or `supply_evidence`. Standard reports do not yet
 include this optional field. Missing and unknown kinds stay `unclassified`.
 Preview never infers intent from prose. Minor findings and nits are advisory.
 
+Validate `schema_version` before reading the result. Each `next` entry omits
+`finding_ids`, `reviewer_ids` and `thread_ids` when they do not apply.
+
+```json
+{
+  "schema_version": 1,
+  "head_sha": "abcdef0",
+  "source_outcome": "dry_run",
+  "outcome": "approved",
+  "incomplete": false,
+  "fail_on_triggered": false,
+  "advisory_count": 1,
+  "next": [{"action": "advisory", "finding_ids": ["f1"]}]
+}
+```
+
 Version 1 uses the following values.
 
 | Field | Values |
@@ -1706,19 +1722,21 @@ Version 1 uses the following values.
 | `next[].action` for gates | `already_approved`, `prior_review`, `approval_override` |
 
 For plans, `source_outcome` is `dry_run` or `incomplete`. The latter identifies
-an incomplete preflight. Use `--include-decision-context` to preserve the
-source command. Older reports with an inspection gap and an incomplete
-status can also be resumed dry runs. Preview rejects this ambiguity and
+an incomplete preflight. Saving an incomplete preflight with
+`--include-decision-context` is required for replay. Without the source
+command, even a current incomplete preflight can be indistinguishable
+from an older resumed dry run. Preview rejects this ambiguity and
 normalizes a conclusively completed retry to `dry_run`.
 
-A recorded `--fail-on` hit or incomplete preflight prints the explanation and
+For a validated report, a `--fail-on` hit or incomplete preflight prints the explanation and
 exits 1. A regular dry run with incomplete coverage can exit 0. Check `outcome`
 first. For plans, inspect `incomplete` to detect gaps. For gates, a false
 `incomplete` value does not establish inspection coverage. On older resumed
 runs, an approval, empty diff or complete reviewer coverage can disambiguate
 a stale incomplete status.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
-includes a finding-free change request without explicit evidence of unavailable
+includes a comment with no evidence of inspection state or a finding-free
+change request without explicit evidence of unavailable
 repository guidance. Save such reports with `--include-decision-context`.
 An unreadable file also exits 1 with no preview. Scripts should validate
 stdout as preview JSON before interpreting a review result.

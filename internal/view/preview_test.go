@@ -60,6 +60,7 @@ func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
 	minor := previewFinding("n", review.SeverityMinor)
 	failure := reviewplan.RunSummary{SelectedReviewers: []string{"reader"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "reader", Status: "incomplete_failed"}}, ReviewerFailures: []reviewplan.ReviewerFailureSummary{{AgentID: "reader", Error: "private diagnostic"}}, ThreadAnalysisFailures: []reviewplan.ThreadAnalysisFailureSummary{{ThreadID: "t", Error: "private diagnostic"}}}
 	inspect := reviewplan.NextStep{Action: "investigate_inspection", ReviewerIDs: []string{"reader"}, ThreadIDs: []string{"t"}}
+	complete := reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad"}}}
 	optional := reviewplan.NextStep{Action: "advisory", FindingIDs: []string{"n"}}
 	for _, tt := range []struct {
 		name               string
@@ -71,8 +72,8 @@ func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
 		{"clean", reviewplan.Request{}, "approved", []reviewplan.NextStep{{Action: "no_findings"}}, false, false},
 		{"empty diff", reviewplan.Request{NoDiff: true}, "nothing_to_review", []reviewplan.NextStep{{Action: "no_diff"}}, false, false},
 		{"optional", reviewplan.Request{Findings: []review.Finding{minor}}, "approved", []reviewplan.NextStep{optional}, true, false},
-		{"forced comment", reviewplan.Request{Findings: []review.Finding{minor}, EventOptions: reviewplan.EventOptions{PostingIdentityIsPRAuthor: true}}, "comment", []reviewplan.NextStep{optional}, false, false},
-		{"softened major", reviewplan.Request{Findings: []review.Finding{major}, EventOptions: reviewplan.EventOptions{MajorEventRequestsChanges: true}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventComment}}, "comment", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"m"}}}, false, false},
+		{"forced comment", reviewplan.Request{RunSummary: complete, Findings: []review.Finding{minor}, EventOptions: reviewplan.EventOptions{PostingIdentityIsPRAuthor: true}}, "comment", []reviewplan.NextStep{optional}, false, false},
+		{"softened major", reviewplan.Request{RunSummary: complete, Findings: []review.Finding{major}, EventOptions: reviewplan.EventOptions{MajorEventRequestsChanges: true}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventComment}}, "comment", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"m"}}}, false, false},
 		{"blocked", reviewplan.Request{Findings: []review.Finding{blocking}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventApprove}}, "request_changes", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"b"}}}, true, false},
 		{"mixed", reviewplan.Request{Findings: []review.Finding{blocking, minor}, RunSummary: failure}, "request_changes", []reviewplan.NextStep{inspect, {Action: "unclassified", FindingIDs: []string{"b"}}, optional}, true, true},
 		{"failed preflight", reviewplan.Request{Preflight: true, RunSummary: failure}, "comment", []reviewplan.NextStep{inspect}, false, true},
@@ -359,6 +360,36 @@ func TestPreviewSeparatesSourceFromCoverage(t *testing.T) {
 		}
 		if _, err := DecodePreview(raw); err == nil {
 			t.Fatal("accepted ambiguous legacy coverage")
+		}
+	}
+}
+
+func TestPreviewRequiresConsistentCommentCoverage(t *testing.T) {
+	for _, test := range []struct{ id, status string }{{"unassigned", "incomplete_skipped"}, {"checks", "complete_constrained"}} {
+		req := reviewplan.Request{EventOptions: reviewplan.EventOptions{PostingIdentityIsPRAuthor: true}, RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: test.id, Status: test.status}}}}
+		if test.id == "checks" {
+			req.RunSummary.SelectedReviewers = []string{test.id}
+		}
+		raw := dryReport(t, req, false)
+		got, err := DecodePreview(raw)
+		if err != nil || got.Outcome != "comment" || got.Incomplete != (test.id == "unassigned") {
+			t.Fatalf("%#v %v", got, err)
+		}
+		var report ReviewDryRun
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatal(err)
+		}
+		if test.id == "checks" {
+			*report.Summary.Reviewers[0].Ran = false
+		} else {
+			report.Summary.Run.ReviewerCoverage = nil
+		}
+		data, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodePreview(data); err == nil {
+			t.Fatalf("accepted inconsistent coverage for %s", test.id)
 		}
 	}
 }

@@ -196,17 +196,16 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 			return empty, errors.New("missing thread identity")
 		}
 	}
-	covered := make(map[string]bool)
 	for _, c := range r.Summary.Run.ReviewerCoverage {
-		covered[c.AgentID] = true
 		if strings.TrimSpace(c.AgentID) == "" || strings.TrimSpace(c.Status) == "" {
 			return empty, errors.New("missing reviewer coverage metadata")
 		}
 		run.ReviewerCoverage = append(run.ReviewerCoverage, reviewplan.ReviewerCoverageSummary{AgentID: c.AgentID, Status: c.Status})
 	}
+	produced := reviewplan.ReviewersProducedResults(run.ReviewerCoverage)
 	if r.Context == nil {
 		for _, id := range r.Summary.Run.SelectedReviewers {
-			if !covered[id] {
+			if _, ok := produced[id]; !ok {
 				return empty, errors.New("selected reviewer coverage missing")
 			}
 		}
@@ -217,8 +216,8 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 		if strings.TrimSpace(row.Name) == "" || reviewers[row.Name] || row.Findings == nil || *row.Findings < 0 || *row.Findings > len(r.Findings)-kept {
 			return empty, errors.New("invalid reviewer finding count")
 		}
-		if row.Ran != nil && *row.Ran && !covered[row.Name] {
-			return empty, errors.New("reviewer coverage missing")
+		if ran, known := produced[row.Name]; row.Ran != nil && ((!known && *row.Ran) || (known && ran != *row.Ran)) {
+			return empty, errors.New("reviewer status conflicts with coverage")
 		}
 		reviewers[row.Name] = true
 		kept += *row.Findings
@@ -282,6 +281,9 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	p, err := reviewplan.ExplainDecision(outcome, retained, run, r.Context != nil && r.Context.GuidanceUnavailable)
 	if err != nil {
 		return empty, err
+	}
+	if r.Context == nil && outcome == reviewplan.OutcomeComment && !p.Incomplete && len(produced) == 0 {
+		return empty, errors.New("comment has no inspection evidence: save a report with --include-decision-context")
 	}
 	if r.Context != nil {
 		c := r.Context
