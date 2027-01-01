@@ -1,0 +1,225 @@
+package view
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/open-cli-collective/codereview-cli/internal/ledger"
+	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
+	"github.com/open-cli-collective/codereview-cli/internal/review"
+	"github.com/open-cli-collective/codereview-cli/internal/reviewplan"
+)
+
+const previewHead = "1111111111111111111111111111111111111111"
+const previewBase = "2222222222222222222222222222222222222222"
+
+func dryReport(t *testing.T, req reviewplan.Request, failOn bool, withContext ...bool) []byte {
+	t.Helper()
+	req.PostMode = reviewplan.PostModeDryRun
+	req.HeadSHA = previewHead
+	req.FindingReviewers = make(map[review.FindingID]string)
+	for _, f := range req.Findings {
+		req.FindingReviewers[f.ID] = "checks"
+	}
+	next := 0
+	req.NewActionID = func(_ reviewplan.ActionKind) (string, error) { next++; return fmt.Sprintf("a%d", next), nil }
+	plan, err := reviewplan.Build(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := pipeline.Result{Run: ledger.Run{PostMode: ledger.PostModeDryRun, RunID: "fixture"}, ReviewBaseSHA: previewBase, ReviewHeadSHA: previewHead, Plan: plan, Rollup: req.Rollup, FailOnTriggered: failOn}
+	if req.Preflight && plan.Incomplete {
+		outcome := ledger.OutcomeIncomplete
+		result.Run.Outcome = &outcome
+	}
+	v, err := NewReviewDryRun(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withContext) != 0 && withContext[0] {
+		v.IncludeDecisionContext(result)
+	}
+	var out bytes.Buffer
+	if err := RenderReviewDryRunJSON(&out, v); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func previewFinding(id string, sev review.Severity) review.Finding {
+	return review.Finding{ID: review.FindingID(id), FilePath: "a.go", Body: "supply evidence (must not be classified from body)", Severity: sev, Anchor: review.Anchor{Kind: review.AnchorKindFile}}
+}
+
+func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
+	major := previewFinding("m", review.SeverityMajor)
+	blocking := previewFinding("b", review.SeverityBlocking)
+	minor := previewFinding("n", review.SeverityMinor)
+	failure := reviewplan.RunSummary{SelectedReviewers: []string{"reader"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "reader", Status: "incomplete_failed"}}, ReviewerFailures: []reviewplan.ReviewerFailureSummary{{AgentID: "reader", Error: "private diagnostic"}}, ThreadAnalysisFailures: []reviewplan.ThreadAnalysisFailureSummary{{ThreadID: "t", Error: "private diagnostic"}}}
+	inspect := reviewplan.NextStep{Action: "investigate_inspection", ReviewerIDs: []string{"reader"}, ThreadIDs: []string{"t"}}
+	optional := reviewplan.NextStep{Action: "advisory", FindingIDs: []string{"n"}}
+	for _, tt := range []struct {
+		name               string
+		req                reviewplan.Request
+		outcome            string
+		next               []reviewplan.NextStep
+		failOn, incomplete bool
+	}{
+		{"clean", reviewplan.Request{}, "approved", []reviewplan.NextStep{{Action: "no_findings"}}, false, false},
+		{"empty diff", reviewplan.Request{NoDiff: true}, "nothing_to_review", []reviewplan.NextStep{{Action: "no_diff"}}, false, false},
+		{"optional", reviewplan.Request{Findings: []review.Finding{minor}}, "approved", []reviewplan.NextStep{optional}, true, false},
+		{"forced comment", reviewplan.Request{Findings: []review.Finding{minor}, EventOptions: reviewplan.EventOptions{PostingIdentityIsPRAuthor: true}}, "comment", []reviewplan.NextStep{optional}, false, false},
+		{"softened major", reviewplan.Request{Findings: []review.Finding{major}, EventOptions: reviewplan.EventOptions{MajorEventRequestsChanges: true}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventComment}}, "comment", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"m"}}}, false, false},
+		{"blocked", reviewplan.Request{Findings: []review.Finding{blocking}, Rollup: review.Rollup{ReviewEvent: review.ReviewEventApprove}}, "request_changes", []reviewplan.NextStep{{Action: "unclassified", FindingIDs: []string{"b"}}}, true, false},
+		{"mixed", reviewplan.Request{Findings: []review.Finding{blocking, minor}, RunSummary: failure}, "request_changes", []reviewplan.NextStep{inspect, {Action: "unclassified", FindingIDs: []string{"b"}}, optional}, true, true},
+		{"failed preflight", reviewplan.Request{Preflight: true, RunSummary: failure}, "comment", []reviewplan.NextStep{inspect}, false, true},
+		{"guidance", reviewplan.Request{RepoGuidanceUnavailable: true}, "request_changes", []reviewplan.NextStep{{Action: "investigate_inspection"}}, false, true},
+		{"coverage", reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "partial", Status: "incomplete_skipped"}}}}, "comment", []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"partial"}}}, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := dryReport(t, tt.req, tt.failOn)
+			snapshot := bytes.Clone(raw)
+			got, err := DecodePreview(raw)
+			if err != nil {
+				t.Fatalf("%v: %s", err, raw)
+			}
+			if !bytes.Equal(snapshot, raw) || got.SchemaVersion != 1 || got.Outcome != tt.outcome || !reflect.DeepEqual(got.Next, tt.next) || got.HeadSHA != previewHead || got.BaseSHA != previewBase || got.Incomplete != tt.incomplete || got.FailOnTriggered != tt.failOn {
+				t.Fatalf("preview = %#v, want %s %#v", got, tt.outcome, tt.next)
+			}
+			withIDs, err := DecodePreview(dryReport(t, tt.req, tt.failOn, true))
+			if err != nil || !reflect.DeepEqual(withIDs, got) {
+				t.Fatalf("preview with context = %#v, %v", withIDs, err)
+			}
+			var text bytes.Buffer
+			if err := RenderPreviewText(&text, got); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(text.String(), "private diagnostic") || strings.Contains(text.String(), "classified from body") || !strings.Contains(text.String(), previewHead) || !strings.Contains(text.String(), previewBase) {
+				t.Fatalf("unexpected text %s", text.String())
+			}
+		})
+	}
+}
+
+func TestPreviewUsesKeptIDsOnly(t *testing.T) {
+	req := reviewplan.Request{
+		ProviderCaps: reviewplan.ProviderCaps{NativeFileLevelComments: true},
+		Diff:         reviewplan.Diff{Files: []reviewplan.DiffFile{{Path: "a.go"}}},
+		Findings:     []review.Finding{previewFinding("before", review.SeverityMajor), previewFinding("after", review.SeverityMinor)},
+		Rollup:       review.Rollup{OrderedFindings: []review.FindingID{"after"}, DedupeLog: []review.DedupeEntry{{Kept: "after", Dropped: []review.FindingID{"before"}}}},
+	}
+	data := dryReport(t, req, true)
+	got, err := DecodePreview(data)
+	if err != nil || got.AdvisoryCount != 1 || got.Next[0].FindingIDs[0] != "after" || !got.FailOnTriggered || got.Outcome != "approved" {
+		t.Fatalf("preview = %#v, %v", got, err)
+	}
+	req.ProviderCaps.NativeFileLevelComments = false
+	if _, err = DecodePreview(dryReport(t, req, true)); err == nil {
+		t.Fatal("accepted ambiguous rollup-only identity")
+	}
+	raw := dryReport(t, req, true, true)
+	withIDs, err := DecodePreview(raw)
+	if err != nil || !reflect.DeepEqual(withIDs, got) {
+		t.Fatalf("rollup-only preview = %#v, %v", withIDs, err)
+	}
+	var report ReviewDryRun
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{}, {"missing"}, {"after", "after"}, {"before"}} {
+		report.DecisionContext.RetainedIDs = bad
+		changed, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodePreview(changed); err == nil {
+			t.Fatalf("accepted conflicting retained IDs %s", bad)
+		}
+	}
+}
+
+func TestPreviewClassifiesOnlyStructuredKinds(t *testing.T) {
+	req := reviewplan.Request{Findings: []review.Finding{previewFinding("repair", review.SeverityMajor), previewFinding("prove", review.SeverityBlocking), previewFinding("other", review.SeverityMajor)}}
+	var report map[string]any
+	if err := json.Unmarshal(dryReport(t, req, false), &report); err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range []string{"defect", "evidence", "unknown"} {
+		report["findings"].([]any)[i].(map[string]any)["kind"] = k
+	}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DecodePreview(data)
+	want := []reviewplan.NextStep{{Action: "repair", FindingIDs: []string{"repair"}}, {Action: "supply_evidence", FindingIDs: []string{"prove"}}, {Action: "unclassified", FindingIDs: []string{"other"}}}
+	if err != nil || !reflect.DeepEqual(p.Next, want) {
+		t.Fatalf("preview = %#v, %v", p, err)
+	}
+}
+
+func TestPreviewSavedGates(t *testing.T) {
+	for _, tt := range []struct {
+		status, decision, outcome string
+		posted                    int
+		action                    string
+	}{
+		{"approval_override_executed", "approval_override", "approved", 1, "approval_override"},
+		{"early_exit", "early_exit", "approved", 0, "already_approved"},
+		{"early_exit", "early_exit", "", 0, "prior_review"},
+		{"approval_override_executed", "approval_override", "failed", 0, ""},
+		{"continue", "fresh", "approved", 1, ""},
+	} {
+		r := ReviewLive{Run: ReviewRun{Outcome: tt.outcome}, Status: tt.status, Decision: tt.decision, Message: "review already approved", Outbox: ReviewOutbox{Outcome: tt.outcome, Posted: tt.posted}}
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := DecodePreview(data)
+		if tt.action == "" {
+			if err == nil {
+				t.Fatal("accepted an unsupported gate")
+			}
+			continue
+		}
+		if err != nil || p.Next[0].Action != tt.action || p.HeadSHA != "" {
+			t.Fatalf("gate = %#v, %v", p, err)
+		}
+	}
+}
+
+func TestPreviewIdentifiesFailureWithoutCoverageRow(t *testing.T) {
+	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerFailures: []reviewplan.ReviewerFailureSummary{{AgentID: "checker", Error: "unavailable"}}}}
+	p, err := DecodePreview(dryReport(t, req, false, true))
+	if err != nil || !p.Incomplete || !reflect.DeepEqual(p.Next, []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"checker"}}}) {
+		t.Fatalf("preview = %#v, %v", p, err)
+	}
+}
+
+func TestPreviewPreservesPlannedThreadWrites(t *testing.T) {
+	req := reviewplan.Request{
+		ProviderCaps:    reviewplan.ProviderCaps{ThreadResolution: true},
+		AwaitingThreads: []reviewplan.AwaitingThread{{ThreadID: "waiting", Path: "doc.md", Body: "old behavior"}},
+		Findings:        []review.Finding{previewFinding("note", review.SeverityMinor)},
+		RunSummary:      reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad"}}},
+	}
+	original, withContext := dryReport(t, req, true), dryReport(t, req, true, true)
+	p, err := DecodePreview(withContext)
+	if err != nil || p.Outcome != "approved" || !p.FailOnTriggered {
+		t.Fatalf("preview = %#v, %v", p, err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal(original, &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(withContext, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(after, "decision_context")
+	if !reflect.DeepEqual(before, after) || !bytes.Contains(original, []byte("resolve_thread")) || !bytes.Contains(original, []byte("thread_reply")) {
+		t.Fatalf("expected unchanged report with reply and resolution, got %s", withContext)
+	}
+}

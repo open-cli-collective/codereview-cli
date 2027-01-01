@@ -1471,6 +1471,7 @@ Modes:
 |------|-----------|
 | `--dry-run` | Plan review actions, write local artifacts, and print the plan without posting. |
 | `--no-post` | Alias for `--dry-run`. |
+| `--include-decision-context` | Include retained finding IDs and inspection state for dry runs, or recorded gate information for an early exit or override. Requires `--json`. A live review still posts. |
 | `--rerun` | Bypass existing local approval, approval-override, resume, and marker gates and start a new live review while reusing the PR's original reviewer cohort plus reviewer and orchestrator sessions. Mutually exclusive with `--retry-posts`. |
 | `--retry-posts` | Retry missing or failed required posts for an existing run without rerunning LLM planning or checking approval overrides. Mutually exclusive with `--rerun` and incompatible with `--session`. |
 | `--fresh-session` | Reset the PR-scoped reviewer cohort, reselect reviewers, and start fresh reviewer and orchestrator conversations without changing local review gates. Incompatible with `--retry-posts`, which does not run LLM planning. |
@@ -1655,10 +1656,48 @@ Live text output includes run ID, gate status, decision, outcome, PR, artifacts,
 and post counts. JSON output includes `run`, `status`, `decision`, `message`,
 `outbox`, `artifacts`, and `fail_on_triggered`.
 
+### `cr preview`
+
+Explain a saved review decision locally. Preview reads one JSON file or standard
+input (up to 16 MiB). It needs no profile, never follows artifact paths, and
+does not call a reviewer, contact a host, run hooks or create posts.
+
+```sh
+cr preview report.json
+cr preview --json - < report.json
+```
+
+To save a new report, run a separate preflight. This step runs your configured
+reviewers and can contact the host.
+
+```sh
+cr --profile work preflight https://github.com/OWNER/REPO/pull/123 --json --include-decision-context > report.json
+```
+
+Preview also accepts `review --dry-run --json` reports. Add
+`--include-decision-context` when saving either format to preserve the exact
+retained IDs after deduplication, including findings shown only in the rollup.
+The flag adds metadata only. **A normal live `review` still posts.** From live
+JSON, preview accepts only completed approval overrides and prior-review exits.
+Older exits without a recorded approval are labeled as a prior review.
+Revisions are shown only when recorded.
+
+The first line shows the planned event and next action. JSON schema version 1
+includes `outcome`, `incomplete`, `advisory_count`, `fail_on_triggered` and a
+`next` array with supporting finding, reviewer or thread IDs. Multiple causes
+stay separate. A major or blocking finding with an explicit `kind` of `defect`
+or `evidence` maps to `repair` or `supply_evidence`. Standard reports do not yet
+include this optional field. Missing and unknown kinds stay `unclassified`.
+Preview never infers intent from prose. Minor findings and nits are advisory.
+
+A recorded `--fail-on` hit or incomplete preflight prints the explanation and
+exits 1. Invalid, inconsistent or ambiguous reports exit 2 without a preview.
+Preview explains the saved event and does not check the current PR state.
+
 ### `cr preflight`
 
 ```sh
-cr --profile work preflight <PR> [--judge-config judge.yml | --no-judge] [--json]
+cr --profile work preflight <PR> [--judge-config judge.yml | --no-judge] [--json [--include-decision-context]]
 ```
 
 Preflight checks the current GitHub pull request or GitLab merge request,
