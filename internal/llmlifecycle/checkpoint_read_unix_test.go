@@ -5,6 +5,7 @@ package llmlifecycle
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -45,5 +46,36 @@ func TestRequestCostFIFOAllowsCacheReuse(t *testing.T) {
 			_ = unix.Close(fd)
 		}
 		t.Fatal("cache load blocked on FIFO")
+	}
+}
+
+func TestRequestCostWriteIgnoresFixedTemporaryFIFO(t *testing.T) {
+	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
+	p, err := req.Paths.RequestCostCheckpoint(req.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = unix.Mkfifo(p+".tmp", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := beginCostGeneration(req, "new"); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		if fd, err := unix.Open(p+".tmp", unix.O_RDONLY|unix.O_NONBLOCK, 0); err == nil {
+			_ = unix.Close(fd)
+		}
+		t.Fatal("write blocked on stale FIFO")
+	}
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil || c.Pending == nil || c.Pending.GenerationID != "new" {
+		t.Fatal("new checkpoint unavailable")
 	}
 }

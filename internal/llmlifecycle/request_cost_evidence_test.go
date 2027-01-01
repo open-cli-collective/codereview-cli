@@ -174,9 +174,21 @@ func TestRequestCostInterruptionAndFinalBeforeLedger(t *testing.T) {
 	store := newLifecycleStore()
 	store.insertErr = errors.New("ledger failure")
 	req = lifecycleRequest(t, store, b)
+	checked := false
+	store.beforeInsert = func() {
+		checkpoint, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+		if gap != "" || checkpoint == nil || checkpoint.Pending != nil || len(checkpoint.Generations) != 1 {
+			t.Fatal("generation not finalized before ledger insert")
+		}
+		requireCostAttempts(t, checkpoint.Evidence, "D")
+		checked = true
+	}
 	got, err = RunStructured(context.Background(), req, decodeLifecyclePayload)
 	if err == nil {
 		t.Fatal("ledger failure hidden")
+	}
+	if !checked {
+		t.Fatal("ledger insert not attempted")
 	}
 	if !reflect.DeepEqual(got, Result[lifecyclePayload]{}) {
 		t.Fatal("ledger failure exposed an uncommitted session")
@@ -342,6 +354,27 @@ func TestRequestCostCheckpointDigestIncludesScopePendingAndFingerprint(t *testin
 	}
 }
 
+// Temporarily hide the pending marker behind an unavailable history directory.
+// This models a failed write without depending on the runner's permissions.
+func obstructCostDirectory(t *testing.T, path string) func() {
+	t.Helper()
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir+".held", dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRequestCostFinalizationFailureKeepsPendingCheckpoint(t *testing.T) {
 	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
 	c, err := beginCostGeneration(req, "generation")
@@ -349,15 +382,13 @@ func TestRequestCostFinalizationFailureKeepsPendingCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	path, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
-	// Blocking the temporary destination models a failure before atomic rename.
-	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
-		t.Fatal(err)
-	}
+	restore := obstructCostDirectory(t, path)
 	e := lifecycleCostResponse("A", "").RequestCostEvidence
 	e.Attempts[0].Ordinal = 1
 	if err := finishCostGeneration(req.Paths, c, e); err == nil {
 		t.Fatal("finalization failure hidden")
 	}
+	restore()
 	persisted, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
 	if gap != "" || persisted.Pending == nil || persisted.Pending.GenerationID != "generation" {
 		t.Fatal("failed finalization overwrote pending marker")
@@ -461,22 +492,27 @@ func TestRequestCostReconciliationCorruptMissingConflictingAndLegacy(t *testing.
 }
 
 func TestRequestCostCheckpointCanonicalGolden(t *testing.T) {
-	want, err := os.ReadFile("testdata/request-cost-checkpoint-v1.golden.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c costCheckpointProjection
-	if json.Unmarshal(want, &c) != nil {
-		t.Fatal("golden fixture")
-	}
-	checkpoint := &costCheckpoint{costCheckpointProjection: c}
-	got, err := costCheckpointBytes(checkpoint)
-	if err != nil || string(got) != string(want) {
-		t.Fatalf("canonical bytes changed: %s %v", got, err)
-	}
-	digest, err := checkpointDigest(checkpoint)
-	if err != nil || digest != "3b909dbf6714f12b12b8a5a508f7fd63d4af3d640907d729c37a57a5abb74cc8" {
-		t.Fatalf("digest=%s err=%v", digest, err)
+	for file, expected := range map[string]string{
+		"testdata/request-cost-checkpoint-v1.golden.json":           "3b909dbf6714f12b12b8a5a508f7fd63d4af3d640907d729c37a57a5abb74cc8",
+		"testdata/request-cost-checkpoint-v1-populated.golden.json": "ab86a7a5ed0c289f366c5d964a8671912765496ad8bcc753871cd8bca9bd6a37",
+	} {
+		want, err := os.ReadFile(file) // #nosec G304 -- fixed golden fixture names above.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c costCheckpointProjection
+		if json.Unmarshal(want, &c) != nil {
+			t.Fatal("golden fixture")
+		}
+		checkpoint := &costCheckpoint{costCheckpointProjection: c}
+		got, err := costCheckpointBytes(checkpoint)
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("canonical bytes changed: %s %v", got, err)
+		}
+		digest, err := checkpointDigest(checkpoint)
+		if err != nil || digest != expected {
+			t.Fatalf("digest=%s err=%v", digest, err)
+		}
 	}
 }
 
@@ -625,7 +661,7 @@ func TestRequestCostSidecarNamesPreserveExistingLongTaskIDs(t *testing.T) {
 				t.Fatalf("length=%d direct=%t error=%v", length, direct, err)
 			}
 			path, err := req.Paths.RequestCostCheckpoint(req.TaskID)
-			if err != nil || len(filepath.Base(path)+".tmp") > 255 {
+			if err != nil || len(filepath.Base(path)) > 255 {
 				t.Fatal("sidecar suffix exceeds filename budget")
 			}
 			if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err != nil {
@@ -866,16 +902,16 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var restore func()
 			got, err := RunStructured(context.Background(), req, func(data []byte) (lifecyclePayload, error) {
 				// Fail the final atomic write after the pending marker is durable.
-				if err := os.Mkdir(path+".tmp", 0o700); err != nil {
-					t.Fatal(err)
-				}
+				restore = obstructCostDirectory(t, path)
 				return decodeLifecyclePayload(data)
 			})
 			if err != nil || !got.Value.OK || got.Cached {
 				t.Fatalf("fresh result=%#v err=%v", got, err)
 			}
+			restore()
 			c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
 			if gap != "" || c.Pending == nil || c.Pending.GenerationID != got.Draft.RowID {
 				t.Fatalf("pending marker lost: %#v gap=%q", c, gap)
@@ -891,9 +927,6 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
 			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
 				t.Fatal("cache lost checkpoint gap")
-			}
-			if err := os.Remove(path + ".tmp"); err != nil {
-				t.Fatal(err)
 			}
 			req.InputFingerprint = "replacement"
 			if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, req.InputFingerprint); err != nil {
@@ -924,7 +957,7 @@ func TestRequestCostResetSkipsCheckpointWithoutHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(path+".tmp", 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := ResetIfInputFingerprintChanged(paths, meta.TaskID, "after"); err != nil {

@@ -292,21 +292,26 @@ func TestRequestCostTransientBudgetsAcrossValidationPhases(t *testing.T) {
 }
 
 func TestRequestCostEvidenceCanonicalGolden(t *testing.T) {
-	want, err := os.ReadFile("testdata/request-cost-evidence-v1.golden.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var e RequestCostEvidence
-	if json.Unmarshal(want, &e) != nil {
-		t.Fatal("golden fixture")
-	}
-	got, err := RequestCostEvidenceBytes(&e)
-	if err != nil || string(got) != string(want) {
-		t.Fatalf("canonical bytes changed: %s %v", got, err)
-	}
-	digest, err := RequestCostEvidenceDigest(&e)
-	if err != nil || digest != "40a0d89467879b363d192692bb0df2599c92fb476b4e1f7db8ad88368ad842d0" {
-		t.Fatalf("digest=%s err=%v", digest, err)
+	for file, expected := range map[string]string{
+		"testdata/request-cost-evidence-v1.golden.json":           "40a0d89467879b363d192692bb0df2599c92fb476b4e1f7db8ad88368ad842d0",
+		"testdata/request-cost-evidence-v1-populated.golden.json": "4e34a1e50987b23f925eea5cfb48763e40808b184cdccf4814ca7acfe8d058e3",
+	} {
+		want, err := os.ReadFile(file) // #nosec G304 -- fixed golden fixture names above.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e RequestCostEvidence
+		if json.Unmarshal(want, &e) != nil {
+			t.Fatal("golden fixture")
+		}
+		got, err := RequestCostEvidenceBytes(&e)
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("canonical bytes changed: %s %v", got, err)
+		}
+		digest, err := RequestCostEvidenceDigest(&e)
+		if err != nil || digest != expected {
+			t.Fatalf("digest=%s err=%v", digest, err)
+		}
 	}
 }
 

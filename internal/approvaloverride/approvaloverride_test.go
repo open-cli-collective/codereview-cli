@@ -63,6 +63,7 @@ func TestBuildPromptIncludesFilteredCandidates(t *testing.T) {
 }
 
 func TestLLMClassifierReturnsBoolean(t *testing.T) {
+	statedirtest.Hermetic(t)
 	adapter := &llm.FakeAdapter{}
 	adapter.Queue(llm.FakeResult{
 		SessionID: "session-1",

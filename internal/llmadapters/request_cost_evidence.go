@@ -103,7 +103,7 @@ func costObject(data []byte, known ...string) (map[string]json.RawMessage, map[s
 	return fields, duplicates, err == nil
 }
 
-func observeCostEnvelope(a *llm.RequestCostAttempt, body []byte) {
+func observeCostEnvelope(a *llm.RequestCostAttempt, body []byte, credential string) {
 	if a == nil {
 		return
 	}
@@ -132,7 +132,7 @@ func observeCostEnvelope(a *llm.RequestCostAttempt, body []byte) {
 			continue
 		}
 		var value string
-		if !llm.CostJSONUnicodeValid(raw) || json.Unmarshal(raw, &value) != nil || !llm.SafeCostString(value, field.limit) {
+		if !llm.CostJSONUnicodeValid(raw) || json.Unmarshal(raw, &value) != nil || !llm.SafeCostString(value, field.limit) || (credential != "" && strings.Contains(value, credential)) {
 			a.Issues = llm.AddCostGap(a.Issues, llm.CostGapIdentity)
 			continue
 		}

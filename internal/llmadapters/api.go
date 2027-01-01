@@ -289,7 +289,7 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 	}
 	if cost != nil {
 		cost.BodyState = "complete"
-		observeCostEnvelope(cost, responseBody)
+		observeCostEnvelope(cost, responseBody, strings.TrimSpace(a.apiKey))
 	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode > 299 {
 		statusErr := fmt.Errorf("llm api %s: provider returned %s", a.kind, httpResp.Status)

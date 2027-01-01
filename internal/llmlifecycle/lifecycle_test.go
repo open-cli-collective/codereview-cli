@@ -769,10 +769,11 @@ func decodeLifecyclePayload(data []byte) (lifecyclePayload, error) {
 }
 
 type lifecycleStore struct {
-	insertErr error
-	getErr    error
-	sessions  map[string]ledger.Session
-	inserted  []ledger.Session
+	beforeInsert func()
+	insertErr    error
+	getErr       error
+	sessions     map[string]ledger.Session
+	inserted     []ledger.Session
 }
 
 type lifecycleProgressRecorder struct {
@@ -813,6 +814,9 @@ func newLifecycleStore() *lifecycleStore {
 }
 
 func (s *lifecycleStore) InsertSession(_ context.Context, session ledger.Session) error {
+	if s.beforeInsert != nil {
+		s.beforeInsert()
+	}
 	if s.insertErr != nil {
 		return s.insertErr
 	}

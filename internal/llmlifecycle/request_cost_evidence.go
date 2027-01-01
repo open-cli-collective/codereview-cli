@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 )
 
@@ -69,7 +68,7 @@ func (p Paths) RequestCostCheckpoint(taskID string) (string, error) {
 	if _, err := p.TaskDir(taskID); err != nil {
 		return "", err
 	}
-	// Keep suffixes and the atomic writer's .tmp inside NAME_MAX even when
+	// Keep the checkpoint name inside NAME_MAX even when
 	// the existing encoded task directory already uses that component budget.
 	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
 	return filepath.Join(p.LLMTasksDir, costHistoryDir, hex.EncodeToString(identity[:])+".json"), nil
@@ -486,8 +485,22 @@ func writeCostCheckpoint(paths Paths, c *costCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	// fsatomic is temp-file/rename without fsync. No power-loss claim is made.
-	return fsatomic.WriteFileAtomic(p, append(b, '\n'), 0o600)
+	// Create a fresh sibling so a stale temporary file cannot block a task.
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".checkpoint-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, writeErr := f.Write(append(b, '\n'))
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 func costFingerprint(req Request) string {

@@ -431,3 +431,17 @@ func TestOpenAIRequestCostDropsFreeFormIdentity(t *testing.T) {
 		t.Fatal("invalid envelope identity retained or usage lost")
 	}
 }
+
+func TestOpenAIRequestCostDropsEchoedCredential(t *testing.T) {
+	body := strings.NewReplacer("resp-synthetic", "resp-synthetic-test-key", "observed-model", "synthetic-test-key").Replace(costWire)
+	a := costBodyAdapter(t, 200, io.NopCloser(strings.NewReader(body)))
+	_, response, err := a.execute(context.Background(), Request{Model: "request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := oneCostAttempt(t, response)
+	b, err := json.Marshal(response.RequestCostEvidence)
+	if err != nil || strings.Contains(string(b), a.apiKey) || receipt.ProviderResponseID != nil || receipt.ObservedModel != nil || receipt.Usage == nil || !slices.Contains(receipt.Issues, llm.CostGapIdentity) {
+		t.Fatal("echoed credential retained or usage lost")
+	}
+}
