@@ -275,7 +275,7 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 	if err := validateRequest(req, decode); err != nil {
 		return result, err
 	}
-	lock, err := taskCostLock(req.Paths, req.TaskID)
+	lock, err := acquireTaskLock(req.Paths, req.TaskID)
 	if err != nil {
 		return result, err
 	}
@@ -414,7 +414,7 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 
 // LoadStructured loads a reusable task result without calling the provider.
 func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (result Result[T], loaded bool, resultErr error) {
-	lock, err := taskCostLock(req.Paths, req.TaskID)
+	lock, err := acquireTaskLock(req.Paths, req.TaskID)
 	if err != nil {
 		return result, false, err
 	}
@@ -604,8 +604,7 @@ func ReadMetadata(paths Paths, taskID string) (Metadata, bool, error) {
 	)
 }
 
-// ListMetadata lists committed task metadata in stable task-directory order.
-func ListMetadata(paths Paths) ([]Metadata, error) {
+func taskMetadataPaths(paths Paths) ([]string, error) {
 	if strings.TrimSpace(paths.LLMTasksDir) == "" {
 		return nil, fmt.Errorf("llmlifecycle: task directory is required")
 	}
@@ -616,22 +615,51 @@ func ListMetadata(paths Paths) ([]Metadata, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llmlifecycle: list task metadata: %w", err)
 	}
-	metadata := make([]Metadata, 0, len(entries))
+	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Name() == costHistoryDir || entry.Name() == taskLocksDir {
 			continue
 		}
-		path := filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json")
+		files = append(files, filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json"))
+	}
+	return files, nil
+}
+
+// HasMetadata checks for a task commit marker without decoding its contents.
+func HasMetadata(paths Paths) (bool, error) {
+	files, err := taskMetadataPaths(paths)
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		if _, err := os.Stat(file); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("llmlifecycle: stat task metadata: %w", err)
+		}
+	}
+	return false, nil
+}
+
+// ListMetadata lists committed task metadata in stable task-directory order.
+func ListMetadata(paths Paths) ([]Metadata, error) {
+	files, err := taskMetadataPaths(paths)
+	if err != nil {
+		return nil, err
+	}
+	metadata := make([]Metadata, 0, len(files))
+	for _, path := range files {
+		name := filepath.Base(filepath.Dir(path))
 		data, err := os.ReadFile(path) // #nosec G304 -- path is contained under the caller-owned task root.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("llmlifecycle: read task metadata %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("llmlifecycle: read task metadata %q: %w", name, err)
 		}
 		var meta Metadata
 		if err := decodeMetadata(data, &meta); err != nil {
-			return nil, fmt.Errorf("llmlifecycle: decode task metadata %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("llmlifecycle: decode task metadata %q: %w", name, err)
 		}
 		metadata = append(metadata, meta)
 	}
@@ -659,7 +687,7 @@ func readMetadata(paths Paths, taskID, readError, decodeError string) (Metadata,
 
 // ResetIfInputFingerprintChanged removes stale task artifacts when inputs change.
 func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (resultErr error) {
-	lock, err := taskCostLock(paths, taskID)
+	lock, err := acquireTaskLock(paths, taskID)
 	if err != nil {
 		return err
 	}

@@ -4285,26 +4285,7 @@ func ArtifactPathsFromDir(dir string) ArtifactPaths {
 // one completed task metadata file. Metadata is written last, so its presence is
 // the durable boundary for safe task resume.
 func HasLLMTaskMetadata(artifactDir string) (bool, error) {
-	paths := ArtifactPathsFromDir(artifactDir)
-	entries, err := os.ReadDir(paths.LLMTasksDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("pipeline: read LLM task dir: %w", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json")
-		if _, err := os.Stat(path); err == nil {
-			return true, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("pipeline: stat LLM task metadata: %w", err)
-		}
-	}
-	return false, nil
+	return llmlifecycle.HasMetadata(lifecyclePaths(ArtifactPathsFromDir(artifactDir)))
 }
 
 func effectiveCaps(caps gitprovider.ProviderCaps, noResolve bool) reviewplan.ProviderCaps {

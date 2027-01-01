@@ -1,0 +1,70 @@
+package llmlifecycle
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/open-cli-collective/codereview-cli/internal/runlock"
+	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
+)
+
+// Task coordination must work on read-only artifact snapshots. Keep the
+// exclusive lock in the CLI data directory, separate from accounting data.
+type taskLock struct {
+	lock *runlock.Lock
+	path string
+}
+
+func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
+	if _, err := paths.TaskDir(taskID); err != nil {
+		return nil, err
+	}
+	dataRoot, err := statepaths.DataRoot()
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(paths.LLMTasksDir)
+	if err != nil {
+		return nil, err
+	}
+	// Resolve aliases even on the first call, before the task directory
+	// exists. Creating the missing suffix must not change the lock key.
+	var suffix string
+	for {
+		resolved, err := filepath.EvalSymlinks(root)
+		if err == nil {
+			root = filepath.Join(resolved, suffix)
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(root) == root {
+			return nil, err
+		}
+		suffix = filepath.Join(filepath.Base(root), suffix)
+		root = filepath.Dir(root)
+	}
+	id := sha256.Sum256([]byte(root + "\x00" + strings.TrimSpace(taskID)))
+	path := filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks", hex.EncodeToString(id[:])+".lock")
+	lock, err := runlock.Acquire(path)
+	if err != nil {
+		return nil, fmt.Errorf("llmlifecycle: acquire task ownership: %w", err)
+	}
+	// Another owner may have retired the file between our open and lock.
+	if !lock.Current(path) {
+		return nil, errors.Join(runlock.ErrHeld, lock.Release())
+	}
+	return &taskLock{lock: lock, path: path}, nil
+}
+
+func (l *taskLock) Release() error {
+	// Unlink only while still the owner. On platforms that disallow
+	// unlinking open files, the empty lock file is safe to reuse.
+	if l.lock.Current(l.path) {
+		_ = os.Remove(l.path)
+	}
+	return l.lock.Release()
+}

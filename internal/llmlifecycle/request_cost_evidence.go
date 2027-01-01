@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
-	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 )
 
 const (
@@ -74,20 +73,6 @@ func (p Paths) RequestCostCheckpoint(taskID string) (string, error) {
 	// the existing encoded task directory already uses that component budget.
 	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
 	return filepath.Join(p.LLMTasksDir, costHistoryDir, hex.EncodeToString(identity[:])+".json"), nil
-}
-
-func taskCostLock(paths Paths, taskID string) (*runlock.Lock, error) {
-	if _, err := paths.TaskDir(taskID); err != nil {
-		return nil, err
-	}
-	// Task ownership protects cache reads and resets for every adapter.
-	// Optional accounting storage must not be a prerequisite for a cache hit.
-	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
-	lock, err := runlock.Acquire(filepath.Join(paths.LLMTasksDir, taskLocksDir, hex.EncodeToString(identity[:])+".lock"))
-	if err != nil {
-		return nil, fmt.Errorf("llmlifecycle: acquire task ownership: %w", err)
-	}
-	return lock, nil
 }
 
 func artifactCostScope(paths Paths) (string, error) {
@@ -363,8 +348,12 @@ func hasTaskCostHistory(paths Paths, taskID string, meta Metadata) (bool, error)
 	if b := meta.RequestCostCheckpoint; b != nil && b.ArtifactScope == scope && b.TaskID == taskID {
 		return true, nil
 	}
+	return recoverableTaskObservations(meta, scope, taskID), nil
+}
+
+func recoverableTaskObservations(meta Metadata, scope, taskID string) bool {
 	e := meta.RequestCostEvidence
-	return meta.requestCostScopeValid && e != nil && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == taskID && (len(e.Attempts) > 0 || e.AttemptsObserved > 0 || e.DroppedAttempts > 0), nil
+	return meta.requestCostScopeValid && e != nil && e.Version == 1 && e.Source == "openai_responses" && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == taskID && (len(e.Attempts) > 0 || e.AttemptsObserved > 0 || e.DroppedAttempts > 0)
 }
 
 // The same bounded metadata-plus-sidecar reconciliation is used for execution,
@@ -373,11 +362,10 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 	// Reset has no explicit RunID argument. Valid same-root/task metadata is
 	// authoritative for its known observations; a foreign-run sidecar must not
 	// win and cause that sole metadata prefix to be discarded before deletion.
-	if anyRun && meta != nil && meta.requestCostScopeValid && meta.RequestCostEvidence != nil {
-		e := meta.RequestCostEvidence
+	if anyRun && meta != nil && strings.TrimSpace(meta.TaskID) == strings.TrimSpace(taskID) {
 		scope, err := artifactCostScope(paths)
-		if err == nil && e.Version == 1 && e.Source == "openai_responses" && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == strings.TrimSpace(taskID) {
-			runID = e.RunID
+		if err == nil && recoverableTaskObservations(*meta, scope, strings.TrimSpace(taskID)) {
+			runID = meta.RequestCostEvidence.RunID
 			anyRun = false
 		}
 	}

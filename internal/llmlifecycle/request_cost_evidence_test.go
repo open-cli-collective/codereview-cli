@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 )
@@ -1006,5 +1007,106 @@ func TestRequestCostResetIgnoresMalformedOptionalHistory(t *testing.T) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("stale task was not reset: %v", err)
 		}
+	}
+}
+
+func TestRequestCostResetEmptyForeignEnvelopeCannotReplaceHistory(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok || meta.RequestCostCheckpoint == nil {
+		t.Fatalf("missing binding: %v", err)
+	}
+	foreign, err := newCostCheckpoint(req.Paths, req.TaskID, "different")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.RequestCostEvidence = foreign.Evidence
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err != nil {
+		t.Fatal(err)
+	}
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil || c.RunID != req.RunID {
+		t.Fatalf("lost original checkpoint: %q", gap)
+	}
+	requireCostAttempts(t, c.Evidence, "A")
+}
+
+func TestRequestCostReadOnlyCacheReuse(t *testing.T) {
+	statedirtest.Hermetic(t)
+	for _, producer := range []bool{false, true} {
+		a := newLifecycleCostAdapter()
+		req := lifecycleRequest(t, newLifecycleStore(), a)
+		response := lifecycleCostResponse("A", `{"ok":true}`)
+		if !producer {
+			req.Adapter = a.FakeAdapter
+			a.NameValue = "claude_cli"
+			response.RequestCostEvidence = nil
+		}
+		a.Queue(llm.FakeResult{SessionID: "provider-A", Response: response})
+		if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+			t.Fatal(err)
+		}
+		root := req.Paths.LLMTasksDir
+		// Also obstruct the old lock location for privileged test runners.
+		if err := os.WriteFile(filepath.Join(root, taskLocksDir), []byte("reserved"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(root, 0o500); err != nil { // #nosec G302 -- temporary directory needs owner traversal but no writes.
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(root, 0o700); err != nil { // #nosec G302 -- restore owner-only directory access for cleanup.
+				t.Error(err)
+			}
+		})
+		loaded, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+		if err != nil || !ok || !loaded.Cached || !loaded.Value.OK {
+			t.Fatalf("load=%t err=%v", ok, err)
+		}
+		reused, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+		if err != nil || !reused.Cached || !reused.Value.OK || len(a.Requests()) != 1 {
+			t.Fatalf("calls=%d err=%v", len(a.Requests()), err)
+		}
+	}
+}
+
+func TestRequestCostLockSurvivesDirectoryCreationAndAliases(t *testing.T) {
+	statedirtest.Hermetic(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "artifact", "llm-tasks")
+	lock, err := acquireTaskLock(Paths{LLMTasksDir: root}, " task ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string) {
+		t.Helper()
+		other, err := acquireTaskLock(Paths{LLMTasksDir: name}, "task")
+		if err == nil {
+			_ = other.Release()
+		}
+		if !errors.Is(err, runlock.ErrHeld) {
+			t.Fatalf("overlapping task lock: %v", err)
+		}
+	}
+	check(root)
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(root, alias); err == nil {
+		check(alias)
 	}
 }

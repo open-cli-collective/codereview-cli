@@ -518,8 +518,10 @@ request. A pre-dispatch failure is recorded separately.
 
 The lifecycle holds the same fail-fast advisory task lock across cache checking,
 checkpoint updates, invocation and metadata, including no-run mode. Reset uses
-that lock too. The lock lives under `llm-tasks/.task-locks/` so loss of
-optional accounting storage cannot block an otherwise valid cache hit.
+that lock too. Processes sharing the CLI data root coordinate through
+`locks/tasks/` using the resolved artifact directory and task ID. The lock
+area must be writable, but a cache hit needs no writes to the artifact tree.
+The task metadata scan excludes reserved directories.
 The bounded sidecar lives at
 `llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed
 by fingerprint resets and inside the same root covered by retention/purge.

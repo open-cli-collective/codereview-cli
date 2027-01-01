@@ -1,12 +1,13 @@
 package pipeline
 
 import (
-	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
+	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
+	"github.com/open-cli-collective/codereview-cli/internal/reviewplan"
 )
 
 func TestDirectOpenAIAndCodexCannotUseLegacyAggregateEstimator(t *testing.T) {
@@ -19,8 +20,17 @@ func TestDirectOpenAIAndCodexCannotUseLegacyAggregateEstimator(t *testing.T) {
 	if control.CostUSD == nil || !control.CostEstimated || *control.CostUSD != 12 {
 		t.Fatalf("missing positive control: %#v", control)
 	}
+	combined := func() reviewplan.WorkstreamUsage {
+		return workstreamUsageFromTotalsForCatalog("reviewer", combineReviewerWorkstreamTotals([]sessionDraft{draft, draft}), catalog)
+	}
+	if got := combined(); got.CostUSD == nil || *got.CostUSD != 24 || !got.CostEstimated {
+		t.Fatalf("missing combined control: %#v", got)
+	}
 	for _, adapter := range []string{"openai_api", "codex_cli"} {
 		draft.Adapter = adapter
+		if got := combined(); got.CostUSD != nil || got.CostEstimated {
+			t.Fatalf("%s gained combined legacy pricing: %#v", adapter, got)
+		}
 		got := workstreamUsageFromTotalsForCatalog("reviewer", draftWorkstreamTotals(draft), catalog)
 		if got.CostUSD != nil || got.CostEstimated {
 			t.Fatalf("%s gained legacy pricing: %#v", adapter, got)
@@ -79,6 +89,24 @@ func TestRequestCostMalformedCacheDoesNotOverrideReportedCost(t *testing.T) {
 		got := workstreamUsageFromTotalsForCatalog("reviewer", totals, nil)
 		if got.CostUSD == nil || *got.CostUSD != 0.25 || got.CostEstimated {
 			t.Fatalf("lost reported cost: %#v", got)
+		}
+	}
+}
+
+func TestTaskResumeSkipsReservedMetadata(t *testing.T) {
+	dir := t.TempDir()
+	root := ArtifactPathsFromDir(dir).LLMTasksDir
+	for _, sub := range []string{".request-cost", ".task-locks", "ordinary"} {
+		d := filepath.Join(root, sub)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "metadata.json"), []byte("stat only"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		found, err := HasLLMTaskMetadata(dir)
+		if err != nil || found != (sub == "ordinary") {
+			t.Fatalf("%s: found=%v err=%v", sub, found, err)
 		}
 	}
 }
