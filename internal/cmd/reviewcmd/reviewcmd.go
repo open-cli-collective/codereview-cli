@@ -21,6 +21,8 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
+	"github.com/open-cli-collective/codereview-cli/internal/gate"
+	"github.com/open-cli-collective/codereview-cli/internal/gateio"
 	"github.com/open-cli-collective/codereview-cli/internal/modelprefs"
 	"github.com/open-cli-collective/codereview-cli/internal/pipeline"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
@@ -90,6 +92,7 @@ type commandFlags struct {
 	failOn                   string
 	sessionName              string
 	jsonOutput               bool
+	includeDecision          bool
 	selectionModel           string
 	selectionEffort          string
 	selectionPrompt          string
@@ -139,6 +142,7 @@ func RegisterWithFactory(rootCmd *cobra.Command, opts *root.Options, factory Run
 	cmd.Flags().StringVar(&flags.failOn, "fail-on", "", "Exit 1 when a finding at or above severity exists")
 	cmd.Flags().StringVar(&flags.sessionName, "session", "", "Override the PR's default orchestrator session with a named live-review session")
 	root.AddJSONFlag(cmd, &flags.jsonOutput)
+	cmd.Flags().BoolVar(&flags.includeDecision, "include-decision-context", false, "Include retained IDs or prior approval in JSON. Does not change posting mode")
 	cmd.Flags().StringVar(&flags.selectionModel, "selection-model", "", "Override selection model for dry-run review")
 	cmd.Flags().StringVar(&flags.selectionEffort, "selection-effort", "", "Override selection effort for dry-run review")
 	cmd.Flags().StringVar(&flags.selectionPrompt, "selection-prompt", "", "Override selection instructions from a file for dry-run review")
@@ -180,12 +184,16 @@ func registerPreflightWithFactory(rootCmd *cobra.Command, opts *root.Options, fa
 		},
 	}
 	root.AddJSONFlag(cmd, &flags.jsonOutput)
+	cmd.Flags().BoolVar(&flags.includeDecision, "include-decision-context", false, "Include retained IDs or prior approval in JSON. Does not change posting mode")
 	cmd.Flags().StringVar(&flags.judgeConfigPath, "judge-config", "", "Use this judge YAML instead of the profile's saved judge")
 	cmd.Flags().BoolVar(&flags.noJudge, "no-judge", false, "Run the preflight without the saved judge")
 	rootCmd.AddCommand(cmd)
 }
 
 func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, factory RuntimeFactory, flags commandFlags, prArg string) (err error) {
+	if flags.includeDecision && !flags.jsonOutput {
+		return exitcode.Usage(errors.New("--include-decision-context requires --json"))
+	}
 	if cmd.Flags().Changed("judge-config") {
 		if cmd.Flags().Changed("no-judge") {
 			return exitcode.Usage(fmt.Errorf("--judge-config and --no-judge are mutually exclusive"))
@@ -483,6 +491,9 @@ func runReview(ctx context.Context, cmd *cobra.Command, opts *root.Options, fact
 	if err != nil {
 		return renderSpan.End(err)
 	}
+	if flags.includeDecision {
+		rendered.IncludeDecisionContext(result, flags.preflight)
+	}
 	err = view.Render(opts.Stdout, flags.jsonOutput, rendered, func(w io.Writer) error {
 		if flags.preflight {
 			return view.RenderPreflightText(w, rendered)
@@ -572,6 +583,12 @@ func runLive(ctx context.Context, logger *progress.Logger, feed *reviewfeed.Feed
 	_ = execSpan.End(nil)
 	renderSpan := logger.Start("review", "render_result", "stdout")
 	rendered := newReviewLive(result)
+	if flags.includeDecision && (result.Status == gateio.StatusEarlyExit || result.Status == gateio.StatusApprovalOverride) {
+		rendered.PriorApproval = result.Status == gateio.StatusEarlyExit && result.Decision.Outcome == gate.PROutcomeApproved
+		// Only the recorded run can pin a previous review. The current PR
+		// may have moved since the host recorded its approval.
+		rendered.Run.HeadSHA, rendered.Run.BaseSHA = result.Run.SHA, result.Run.BaseSHA
+	}
 	feed.Outcome(rendered.Run.Outcome, rendered.Message)
 	if result.ExitCode != exitcode.Success && rendered.Message == "" {
 		rendered.Message = liveResultError(result).Error()

@@ -12,14 +12,15 @@ import (
 
 // ReviewDryRun is the presentation model for `cr review --dry-run`.
 type ReviewDryRun struct {
-	Run             ReviewRun       `json:"run"`
-	Quota           *ReviewQuota    `json:"quota,omitempty"`
-	RollupMarkdown  string          `json:"rollup_markdown"`
-	Summary         ReviewSummary   `json:"summary"`
-	Findings        []ReviewFinding `json:"findings"`
-	Actions         []ReviewAction  `json:"actions"`
-	Artifacts       ReviewArtifacts `json:"artifacts"`
-	FailOnTriggered bool            `json:"fail_on_triggered"`
+	DecisionContext *DecisionContext `json:"decision_context,omitempty"`
+	Run             ReviewRun        `json:"run"`
+	Quota           *ReviewQuota     `json:"quota,omitempty"`
+	RollupMarkdown  string           `json:"rollup_markdown"`
+	Summary         ReviewSummary    `json:"summary"`
+	Findings        []ReviewFinding  `json:"findings"`
+	Actions         []ReviewAction   `json:"actions"`
+	Artifacts       ReviewArtifacts  `json:"artifacts"`
+	FailOnTriggered bool             `json:"fail_on_triggered"`
 }
 
 // ReviewSummary mirrors the derived rollup metadata the rendered comment was
@@ -110,6 +111,7 @@ type ReviewWorkstreamTotals struct {
 
 // ReviewLive is the presentation model for live `cr review`.
 type ReviewLive struct {
+	PriorApproval   bool            `json:"prior_approval,omitempty"`
 	Run             ReviewRun       `json:"run"`
 	Status          string          `json:"status"`
 	Decision        string          `json:"decision,omitempty"`
