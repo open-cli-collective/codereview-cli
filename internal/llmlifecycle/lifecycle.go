@@ -270,6 +270,14 @@ func (e *TaskError) Status() Status {
 	return e.status
 }
 
+func blockingTaskError(err error) error {
+	var taskErr *TaskError
+	if errors.As(err, &taskErr) && taskErr.Status() == StatusFailedBlocking {
+		return err
+	}
+	return &TaskError{status: StatusFailedBlocking, err: err}
+}
+
 // RunStructured executes or loads one durable structured LLM task.
 func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (result Result[T], resultErr error) {
 	if err := validateRequest(req, decode); err != nil {
@@ -322,7 +330,7 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 		var err error
 		checkpoint, err = beginCostGeneration(req, rowID, observed)
 		if err != nil {
-			return zero, err
+			return zero, blockingTaskError(err)
 		}
 	}
 	progressEvent := NewProgressEvent(req, resumeSessionID)
@@ -737,7 +745,7 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 	if preserve {
 		checkpoint, err := reconcileCostCheckpoint(paths, taskID, "", &meta, true)
 		if err != nil {
-			return err
+			return blockingTaskError(err)
 		}
 		digest, err := checkpointDigest(checkpoint)
 		if err != nil {

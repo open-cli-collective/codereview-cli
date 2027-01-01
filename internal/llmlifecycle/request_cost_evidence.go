@@ -157,14 +157,22 @@ func loadCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCh
 	if err != nil {
 		return nil, llm.CostGapCheckpoint, err
 	}
+	// Do not overwrite data produced by a newer writer, even if its
+	// payload cannot be represented by the current checkpoint structure.
+	if len(b) > llm.MaxRequestCostEvidenceBytes {
+		return nil, llm.CostGapOverflow, errors.New("llmlifecycle: checkpoint exceeds supported size")
+	}
+	var header struct {
+		Version json.RawMessage `json:"version"`
+	}
+	if json.Unmarshal(b, &header) == nil && len(header.Version) > 0 && string(header.Version) != "1" {
+		return nil, llm.CostGapCheckpoint, errors.New("llmlifecycle: unsupported request-cost checkpoint version")
+	}
 	c, gap := decodeCostCheckpoint(paths, taskID, runID, anyRun, b)
 	return c, gap, nil
 }
 
 func decodeCostCheckpoint(paths Paths, taskID, runID string, anyRun bool, b []byte) (*costCheckpoint, llm.CostEvidenceGap) {
-	if len(b) > llm.MaxRequestCostEvidenceBytes {
-		return nil, llm.CostGapOverflow
-	}
 	var c costCheckpoint
 	if !llm.RequestCostJSONValid(b) || json.Unmarshal(b, &c) != nil || c.Version != 1 || c.Evidence == nil {
 		return nil, llm.CostGapCheckpoint

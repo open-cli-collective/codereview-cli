@@ -44,6 +44,17 @@ func TestDirectOpenAIAndCodexCannotUseLegacyAggregateEstimator(t *testing.T) {
 			t.Fatalf("%s gained legacy pricing: %#v", adapter, got)
 		}
 	}
+	draft.Adapter = "codex_cli"
+	reported := 0.25
+	draft.Response.Usage.CostUSD = &reported
+	single := workstreamUsageFromTotalsForCatalog("reviewer", draftWorkstreamTotals(draft), catalog)
+	if single.CostUSD == nil || *single.CostUSD != reported || single.CostEstimated {
+		t.Fatal("reported single cost lost")
+	}
+	if both := combined(); both.CostUSD == nil || *both.CostUSD != 2*reported || both.CostEstimated {
+		t.Fatal("reported combined cost lost")
+	}
+
 }
 
 func TestRequestCostPrimaryRepairHistoriesStayDetachedAndUnpriced(t *testing.T) {
@@ -120,7 +131,7 @@ type checkpointAdapter struct{ *llm.FakeAdapter }
 func (*checkpointAdapter) RequestCostEvidenceSource() string { return "openai_responses" }
 
 func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
-	for _, failure := range []string{"dossier", "rollup", "lock", "reset"} {
+	for _, failure := range []string{"dossier", "rollup", "lock", "reset", "foreign"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := context.Background()
 			store := openPipelineStore(t)
@@ -158,7 +169,27 @@ func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
 				path = filepath.Join(layout.RunTaskLocks(run.ArtifactPath), fmt.Sprintf("%x.lock", id))
 			}
 			var repair func()
-			if failure == "reset" {
+			switch failure {
+			case "foreign":
+				seed := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
+				seed.Queue(fakeLLMResult("prior", `{"ok":true}`, 8, 2))
+				_, err := llmlifecycle.RunStructured(ctx, llmlifecycle.Request{AllowNoRunCache: true, TaskID: task, Phase: "rollup", Paths: paths, Model: "sample", Prompt: "prior", Adapter: seed, Now: fixedNow, NewSessionRowID: sequence("prior")}, func([]byte) (bool, error) { return true, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir, err := paths.TaskDir(task)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(dir, dir+".old"); err != nil {
+					t.Fatal(err)
+				}
+				repair = func() {
+					if err := os.Rename(path, path+".old"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "reset":
 				seed := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
 				seed.Queue(fakeLLMResult("old-summary", discussionSummaryJSON(nil, nil), 8, 2))
 				_, err := llmlifecycle.RunStructured(ctx, llmlifecycle.Request{RunID: run.RunID, TaskID: task, Phase: "dossier", InputFingerprint: "prior-discussion", Paths: paths, Model: "sample", Prompt: "prior", Adapter: seed, Store: store, Now: fixedNow, NewSessionRowID: sequence("old")}, func([]byte) (bool, error) { return true, nil })
@@ -186,7 +217,7 @@ func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
 					_ = probe.Close()
 					t.Skip("runner can write read-only directories")
 				}
-			} else {
+			default:
 				if err := os.MkdirAll(path, 0o700); err != nil {
 					t.Fatal(err)
 				}

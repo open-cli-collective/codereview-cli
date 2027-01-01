@@ -552,7 +552,9 @@ generations. This also applies in no-run mode, where the persisted
 `session_row_id` remains empty. Invalid or reused
 identifiers can block dispatch even with writable checkpoint storage. After return it
 writes the final checkpoint before ledger insertion or task output/metadata.
-If the pending write fails, no adapter call starts. A failed final write leaves
+Unsupported checkpoint versions and unreadable files block replacement.
+Validated cache hits remain reusable with an accounting gap. If the pending
+write fails, no adapter call starts. A failed final write leaves
 the pending marker intact. A validated result remains reusable, with an
 explicit checkpoint gap and no binding to the unwritten snapshot. Cache
 loads never create generations or ledger rows. Reset reconciles cost-bearing

@@ -2188,3 +2188,32 @@ func TestRequestCostInconsistentTruncationAllowsLaterAttempts(t *testing.T) {
 		t.Fatal("invalid truncation survived recovery")
 	}
 }
+
+func TestRequestCostFutureCheckpointIsReadOnly(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	const future = `{"version":2,"evidence":"new-format"}`
+	if err := os.WriteFile(path, []byte(future), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !got.Value.OK || !slices.Contains(got.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
+		t.Fatal("validated cache unavailable or missing gap")
+	}
+	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A")
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "new"); err == nil {
+		t.Fatal("reset replaced unsupported checkpoint")
+	}
+	if _, err := beginCostGeneration(req, "new", nil); err == nil {
+		t.Fatal("dispatched over unsupported checkpoint")
+	}
+	after, err := os.ReadFile(path) // #nosec G304 -- test checkpoint.
+	if err != nil || string(after) != future {
+		t.Fatal("unsupported checkpoint changed")
+	}
+}
