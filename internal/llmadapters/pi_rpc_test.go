@@ -1714,6 +1714,23 @@ func TestPiRPCReviewerSettlementPreservesToolEvidence(t *testing.T) {
 	if !reflect.DeepEqual(response.Usage, want) {
 		t.Fatalf("Usage = %s, want %s", formatPiRPCTestUsage(response.Usage), formatPiRPCTestUsage(want))
 	}
+	t.Run("settled provider failure", func(t *testing.T) {
+		failed := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted, overloaded.end(), piRPCTestAgentEnd(false, overloaded), `{"type":"agent_settled"}`)
+		stream, err := failed.Start(context.Background(), Request{Prompt: "review", ReviewerWorkspace: &ReviewerWorkspaceRequest{
+			RepoDir: repoDir, ScratchDir: t.TempDir(), DiffPath: diffPath, MaxToolOutputBytes: 2048,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := stream.Wait(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "503 overloaded") {
+			t.Fatalf("provider error = %v", err)
+		}
+		evidence := response.ReviewerToolEvidence
+		if evidence == nil || evidence.Trace == nil || !evidence.Trace.StreamComplete {
+			t.Fatalf("want complete RPC trace, got %#v", evidence)
+		}
+	})
 	t.Run("missing settlement", func(t *testing.T) {
 		unfinished := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted,
 			final.end(), piRPCTestAgentEnd(false, final))

@@ -453,7 +453,7 @@ func TestRunStructuredRejectsPreviousSchemaBeforeProviderCall(t *testing.T) {
 	staleAdapter := &llm.FakeAdapter{NameValue: "fake-llm"}
 	req.Adapter = staleAdapter
 	_, err = RunStructured(ctx, req, decodeLifecyclePayload)
-	if err == nil || !strings.Contains(err.Error(), "schema version = 3, want 4") {
+	if err == nil || !strings.Contains(err.Error(), "schema version = 3, want 4") || !strings.Contains(err.Error(), "--rerun") {
 		t.Fatalf("RunStructured previous schema error = %v, want fail-closed schema rejection", err)
 	}
 	if len(staleAdapter.Requests()) != 0 || len(staleAdapter.Resumes()) != 0 {

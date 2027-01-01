@@ -556,7 +556,9 @@ func (s *piRPCStream) run(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, 
 	waitErr := cmd.Wait()
 	<-stdoutDone
 	<-stderrDone
-	s.toolTrace.streamComplete = scanResult.settled && scanResult.err == nil && waitErr == nil && ctx.Err() == nil
+	// A settled stream can carry a failed final answer. Parsing failures
+	// return before settlement and still leave the trace incomplete.
+	s.toolTrace.streamComplete = scanResult.settled && waitErr == nil && ctx.Err() == nil
 	evidence := s.reviewerToolEvidence()
 	s.writeReviewerToolEvidence(evidence)
 	scanResult.response.ReviewerToolEvidence = evidence

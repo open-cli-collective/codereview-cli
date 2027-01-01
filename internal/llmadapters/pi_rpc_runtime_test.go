@@ -223,6 +223,31 @@ func TestPiRPCRuntimeReviewerToolsAndUsage(t *testing.T) {
 	if response.ReviewerToolEvidence == nil || response.ReviewerToolEvidence.DiffStatus != llm.DiffToolStatusSucceeded {
 		t.Fatalf("ReviewerToolEvidence = %#v, want a succeeded cr_diff", response.ReviewerToolEvidence)
 	}
+	trace := response.ReviewerToolEvidence.Trace
+	if trace == nil || !trace.StreamComplete || trace.Truncated || len(trace.Calls) != 4 {
+		t.Fatalf("reviewer trace = %#v", trace)
+	}
+	expected := map[string]llm.ReviewerToolCallStatus{
+		"read-early": llm.ReviewerToolCallFailed, "diff": llm.ReviewerToolCallSucceeded,
+		"read": llm.ReviewerToolCallSucceeded, "escape": llm.ReviewerToolCallFailed,
+	}
+	for _, call := range trace.Calls {
+		wantTool := "cr_read"
+		if call.CallID == "diff" {
+			wantTool = "cr_diff"
+		}
+		want, ok := expected[call.CallID]
+		if !ok || !call.StartObserved || !call.EndObserved || call.Status != want || call.Tool != wantTool {
+			t.Fatalf("unexpected tool call: %#v", call)
+		}
+		delete(expected, call.CallID)
+		if want == llm.ReviewerToolCallSucceeded && (call.Output == nil || call.Output.Bytes <= 0 || call.Output.Truncated) {
+			t.Fatalf("missing transport metadata for %s: %#v", call.CallID, call.Output)
+		}
+		if call.CallID == "read" && call.Path != "main.go" {
+			t.Fatalf("read path = %q", call.Path)
+		}
+	}
 	// Every assistant turn counts once: input 100+70+80+50, output 5+7+11+13,
 	// cache read 0+60+120+180, cache write 0+20+0+30, cost 300 + 36*2 +
 	// 360*0.5 + 50*2.5.

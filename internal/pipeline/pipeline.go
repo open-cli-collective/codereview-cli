@@ -3580,19 +3580,16 @@ func reviewerToolEvidenceByAgent(sessions []sessionDraft) map[string]*llm.Review
 }
 
 func mergeReviewerToolEvidence(current, next *llm.ReviewerToolEvidence) *llm.ReviewerToolEvidence {
-	if current == nil {
-		if next == nil {
-			return nil
-		}
-		cloned := *next
-		return &cloned
+	// An agent can have multiple invocations. Only the worst diff status
+	// aggregates across them. Each trace stays with its original response.
+	worst := current
+	if worst == nil || (next != nil && reviewerToolEvidenceRank(next.DiffStatus) > reviewerToolEvidenceRank(worst.DiffStatus)) {
+		worst = next
 	}
-	if next == nil || reviewerToolEvidenceRank(current.DiffStatus) >= reviewerToolEvidenceRank(next.DiffStatus) {
-		cloned := *current
-		return &cloned
+	if worst == nil {
+		return nil
 	}
-	cloned := *next
-	return &cloned
+	return &llm.ReviewerToolEvidence{DiffStatus: worst.DiffStatus, DiffDiagnostic: worst.DiffDiagnostic}
 }
 
 func reviewerToolEvidenceRank(status llm.DiffToolStatus) int {
