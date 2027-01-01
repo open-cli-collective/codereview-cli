@@ -449,7 +449,7 @@ func summarizeDiscussionArtifacts(ctx context.Context, env Env, req PreparationR
 		return DiscussionSummary{}, err
 	}
 	inputFingerprint := llmlifecycle.Fingerprint(env.Adapter.Name(), dossierSummaryTaskID, "dossier", runtimeConfig.model, runtimeConfig.effort, prompt, []string{"discussion=" + promptData.SourceFingerprint})
-	paths := llmlifecycle.Paths{LLMTasksDir: req.Artifacts.LLMTasksDir}
+	paths := llmlifecycle.Paths{LLMTasksDir: req.Artifacts.LLMTasksDir, TaskLockDir: req.Artifacts.TaskLockDir}
 	if err := llmlifecycle.ResetIfInputFingerprintChanged(paths, dossierSummaryTaskID, inputFingerprint); err != nil {
 		return DiscussionSummary{}, err
 	}

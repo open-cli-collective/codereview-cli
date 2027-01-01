@@ -2311,6 +2311,17 @@ func TestDryRunWithPinnedReviewSHAsRejectsForkHeads(t *testing.T) {
 }
 
 func TestSelectionOnlyRunsSingleSelectionPhaseWithoutReviewArtifacts(t *testing.T) {
+	statedirtest.Hermetic(t)
+	root, err := statepaths.DataRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statepaths.NewLayout(root, "").LocksRoot(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	provider, req := dryRunHarness(t)
 	removeRepoAgentFixture(provider)

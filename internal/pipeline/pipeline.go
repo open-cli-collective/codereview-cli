@@ -558,6 +558,11 @@ func SelectionOnly(ctx context.Context, opts Options, req SelectionRequest) (Sel
 		return SelectionResult{}, err
 	}
 	result := prepared.selectionResult()
+	// Standalone selection owns its directory and needs no writable CLI state.
+	// Standard run directories must coordinate with normal review and resume.
+	if prepared.artifacts.WorkspacesRoot == "" {
+		prepared.artifacts.TaskLockDir = filepath.Join(req.ArtifactDir, ".task-locks")
+	}
 	manifest, baseTree, headTree, err := prepareRelocationManifest(ctx, workbenchDeps(opts).GitCommand, prepared.artifacts, prepared.reviewPR.Base.SHA, prepared.reviewPR.Head.SHA, prepared.parsed.Patches)
 	if err != nil {
 		return SelectionResult{}, Failure(FailureTerminal, err)
@@ -2876,7 +2881,7 @@ type llmTaskSpec struct {
 }
 
 func lifecyclePaths(paths ArtifactPaths) llmlifecycle.Paths {
-	return llmlifecycle.Paths{LLMTasksDir: paths.LLMTasksDir}
+	return llmlifecycle.Paths{LLMTasksDir: paths.LLMTasksDir, TaskLockDir: paths.TaskLockDir}
 }
 
 func pipelineTaskError(err error) error {

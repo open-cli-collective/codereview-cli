@@ -509,8 +509,10 @@ non-2xx and cancellation paths. Missing/null values remain unknown. Requested
 and observed model/service tier are separate. Only simple observed model and response
 identifiers and recognized tiers and statuses survive normalization. Rejected
 values leave an identity gap. Invalid counters are diagnostic
-only. No prompt, raw output, refusal/error body, URL, header or credential is
-copied into these observations.
+only. The collector does not copy prompts, raw output, refusal or error bodies,
+endpoint URLs, headers or authentication fields. It drops observed identity
+values containing the configured API key. Requested model text is retained
+as supplied within the 256-byte limit and must not contain secrets.
 
 The adapter-owned OpenAI client uses a fresh pinned standard HTTP transport,
 disables redirects and clears the replay body. Caller-supplied clients keep
@@ -525,11 +527,14 @@ checkpoint updates, invocation and metadata, including no-run mode. Reset uses
 that lock too. Processes sharing the CLI data root coordinate through
 `locks/tasks/` using the resolved artifact directory and task ID. The lock
 area must be writable, but a cache hit needs no writes to the artifact tree.
-The task metadata scan excludes reserved directories.
+Standalone selection outside the run layout uses the caller's writable
+`.task-locks/` directory beside `llm-tasks/` instead. The task metadata scan
+excludes reserved directories.
 The bounded sidecar lives at
 `llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed
 by fingerprint resets and inside the same root covered by retention/purge.
-Before dispatch it atomically records a pending generation. After return it
+A reset refuses to overwrite a different run's retained history or pending
+generation. Before dispatch it atomically records a pending generation. After return it
 writes the final checkpoint before ledger insertion or task output/metadata.
 If the pending write fails, no adapter call starts. A failed final write leaves
 the pending marker intact. A validated result remains reusable, with an

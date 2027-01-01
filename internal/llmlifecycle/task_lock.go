@@ -24,16 +24,20 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	if _, err := paths.TaskDir(taskID); err != nil {
 		return nil, err
 	}
-	dataRoot, err := statepaths.DataRoot()
-	if err != nil {
-		return nil, err
+	lockDir := paths.TaskLockDir
+	if lockDir == "" {
+		dataRoot, err := statepaths.DataRoot()
+		if err != nil {
+			return nil, err
+		}
+		lockDir = filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks")
 	}
 	root, err := resolvedTaskRoot(paths)
 	if err != nil {
 		return nil, err
 	}
 	id := sha256.Sum256([]byte(root + "\x00" + strings.TrimSpace(taskID)))
-	path := filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks", hex.EncodeToString(id[:])+".lock")
+	path := filepath.Join(lockDir, hex.EncodeToString(id[:])+".lock")
 	lock, err := runlock.Acquire(path)
 	if err != nil {
 		return nil, fmt.Errorf("llmlifecycle: acquire task ownership: %w", err)

@@ -41,6 +41,7 @@ var ErrMarkerInvalid = errors.New("runartifact: marker invalid")
 // The artifact root owns these fixed child names, so methods on this type return
 // lifecycle-owned paths rather than arbitrary user input.
 type Paths struct {
+	TaskLockDir         string `json:"-"` // Optional caller-owned lock directory for standalone selection.
 	Dir                 string `json:"dir"`
 	DiffPatch           string `json:"diff_patch"`
 	SlicesDir           string `json:"slices_dir"`

@@ -40,6 +40,7 @@ const (
 // Paths identifies the artifact root for durable LLM tasks.
 type Paths struct {
 	LLMTasksDir string
+	TaskLockDir string
 }
 
 // TaskDir returns the encoded artifact directory for a task.
@@ -742,7 +743,7 @@ func WriteSuccess(paths Paths, meta *Metadata, output []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := fsatomic.WriteFileAtomic(outputPath, append(append([]byte(nil), output...), '\n'), 0o600); err != nil {
+	if err := fsatomic.WritePrivateFile(outputPath, append(append([]byte(nil), output...), '\n')); err != nil {
 		return err
 	}
 	meta.ValidatedOutputPath = outputPath
@@ -762,7 +763,7 @@ func WriteFailure(paths Paths, meta *Metadata, attempts []llm.StructuredValidati
 			if err != nil {
 				return err
 			}
-			if err := fsatomic.WriteFileAtomic(rawPath, append(append([]byte(nil), attempt.Response.StructuredOutput...), '\n'), 0o600); err != nil {
+			if err := fsatomic.WritePrivateFile(rawPath, append(append([]byte(nil), attempt.Response.StructuredOutput...), '\n')); err != nil {
 				return err
 			}
 			attemptMeta.RawOutputPath = rawPath
@@ -788,7 +789,7 @@ func WriteMetadata(paths Paths, meta Metadata) error {
 	if err != nil {
 		return err
 	}
-	return fsatomic.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return fsatomic.WritePrivateFile(path, append(data, '\n'))
 }
 
 // BaseMetadata builds metadata shared by success and failure paths.

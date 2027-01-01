@@ -3,6 +3,7 @@ package fsatomic
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -35,4 +36,25 @@ func ReadJSON(path string, v any) error {
 		return err
 	}
 	return json.Unmarshal(data, v)
+}
+
+// WritePrivateFile replaces a private artifact using an exclusive 0600 sibling.
+// The destination and temporary file share a filesystem. No fsync is implied.
+func WritePrivateFile(p string, data []byte) error {
+	// Create a fresh sibling so a stale temporary file cannot block a task.
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".checkpoint-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, writeErr := f.Write(data)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }

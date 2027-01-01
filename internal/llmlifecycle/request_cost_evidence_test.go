@@ -10,7 +10,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -286,19 +288,42 @@ func TestRequestCostConcurrentRunNoRunAndResetOwnership(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() { _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); finished <- err }()
-			<-a.entered
-			if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); !errors.Is(err, runlock.ErrHeld) {
-				t.Errorf("concurrent run=%v", err)
+			release := sync.OnceFunc(func() { close(a.release) })
+			t.Cleanup(release)
+			select {
+			case <-a.entered:
+			case err := <-finished:
+				t.Fatalf("owner exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("owner never entered")
 			}
-			if _, _, err := LoadStructured(context.Background(), req, decodeLifecyclePayload); !errors.Is(err, runlock.ErrHeld) {
-				t.Errorf("concurrent load=%v", err)
+			check := func(name string, call func() error) {
+				t.Helper()
+				result := make(chan error, 1)
+				go func() { result <- call() }()
+				select {
+				case err := <-result:
+					if !errors.Is(err, runlock.ErrHeld) {
+						t.Errorf("concurrent %s=%v", name, err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("concurrent %s blocked", name)
+				}
 			}
-			if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); !errors.Is(err, runlock.ErrHeld) {
-				t.Errorf("active reset=%v", err)
-			}
-			close(a.release)
-			if err := <-finished; err != nil {
-				t.Fatal(err)
+			check("run", func() error { _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); return err })
+			check("load", func() error {
+				_, _, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+				return err
+			})
+			check("reset", func() error { return ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed") })
+			release()
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("owner never finished")
 			}
 			if len(a.Requests()) != 1 {
 				t.Fatal("multiple dispatch owners")
@@ -401,12 +426,13 @@ func TestRequestCostMetadataAndOutputFailuresKeepFinalCheckpoint(t *testing.T) {
 		a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
 		req := lifecycleRequest(t, newLifecycleStore(), a)
 		dir, _ := req.Paths.TaskDir(req.TaskID)
-		// metadata itself must remain absent for pre-dispatch reads. A directory
-		// at its .tmp blocks only the later atomic commit.
-		if err := os.MkdirAll(filepath.Join(dir, target+".tmp"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+		// Block the final rename after pre-dispatch metadata reads.
+		got, err := RunStructured(context.Background(), req, func(data []byte) (lifecyclePayload, error) {
+			if err := os.MkdirAll(filepath.Join(dir, target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return decodeLifecyclePayload(data)
+		})
 		if err == nil {
 			t.Fatal("artifact failure hidden")
 		}
@@ -1275,5 +1301,69 @@ func TestRequestCostRootCaseMatchesFilesystem(t *testing.T) {
 	}
 	if same && !errors.Is(err, runlock.ErrHeld) || !same && err != nil {
 		t.Fatalf("case alias=%t lock err=%v", same, err)
+	}
+}
+
+func TestRequestCostResetRefusesTwoRecoverableRuns(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := newCostCheckpoint(req.Paths, req.TaskID, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.Pending = &pendingCostGeneration{GenerationID: "next", InputFingerprint: "later"}
+	attempt := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
+	attempt.GenerationID = "previous"
+	if !appendCostAttempt(foreign, attempt) {
+		t.Fatal("append failed")
+	}
+	foreign.Evidence.AttemptsObserved = 1
+	if err := writeCostCheckpoint(req.Paths, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err == nil {
+		t.Fatal("overwrote foreign history")
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal("metadata lost")
+	}
+	requireCostAttempts(t, meta.RequestCostEvidence, "A")
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, "other", false)
+	if gap != "" || c == nil || c.Pending == nil || c.Digest != foreign.Digest {
+		t.Fatal("checkpoint changed")
+	}
+	requireCostAttempts(t, c.Evidence, "B")
+}
+
+func TestRequestCostLedgerFailureLeavesAgreeingOlderMetadata(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	store := newLifecycleStore()
+	req := lifecycleRequest(t, store, a)
+	for _, id := range []string{"A", "B"} {
+		a.Queue(llm.FakeResult{Response: lifecycleCostResponse(id, "invalid")})
+	}
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil {
+		t.Fatal("invalid output succeeded")
+	}
+	store.insertErr = errors.New("ledger failure")
+	a.Queue(llm.FakeResult{SessionID: "reported", Response: lifecycleCostResponse("C", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); !errors.Is(err, store.insertErr) {
+		t.Fatalf("ledger error: %v", err)
+	}
+	store.insertErr = nil
+	a.Queue(llm.FakeResult{SessionID: "new", Response: lifecycleCostResponse("D", `{"ok":true}`)})
+	got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := got.Draft.Response.RequestCostEvidence
+	requireCostAttempts(t, e, "A", "B", "C", "D")
+	if slices.Contains(e.Gaps, llm.CostGapConflict) {
+		t.Fatal("older matching metadata misclassified as conflict")
 	}
 }

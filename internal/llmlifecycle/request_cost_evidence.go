@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 )
 
@@ -382,7 +383,13 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 	// sidecar first. A binding is only a reference to a checkpoint: syntactic
 	// validity alone cannot authorize replacing an existing checkpoint under
 	// another run identity, including with an invented empty/no-run scope.
-	c, gap := readCostCheckpoint(paths, taskID, runID, anyRun)
+	c, gap := readCostCheckpoint(paths, taskID, runID, true)
+	if c != nil && !anyRun && c.RunID != runID {
+		if c.Pending != nil || c.GenerationsObserved > 0 || len(c.Generations) > 0 || len(c.Evidence.Attempts) > 0 || c.Evidence.AttemptsObserved > 0 || c.Evidence.DroppedAttempts > 0 {
+			return nil, errors.New("llmlifecycle: refusing to replace request history from another run")
+		}
+		c, gap = nil, llm.CostGapScope
+	}
 	if c == nil {
 		if anyRun && meta != nil && meta.RequestCostCheckpoint != nil {
 			b := meta.RequestCostCheckpoint
@@ -419,7 +426,7 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 					costGap(c, gap)
 				}
 			}
-			if meta.RequestCostEvidence != nil && (b == nil || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence != c.Sequence || b.Digest != c.Digest) {
+			if meta.RequestCostEvidence != nil && (!meta.requestCostScopeValid || b == nil || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
 				costGap(c, llm.CostGapConflict)
 			}
 		}
@@ -485,22 +492,7 @@ func writeCostCheckpoint(paths Paths, c *costCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	// Create a fresh sibling so a stale temporary file cannot block a task.
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".checkpoint-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	_, writeErr := f.Write(append(b, '\n'))
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return fsatomic.WritePrivateFile(p, append(b, '\n'))
 }
 
 func costFingerprint(req Request) string {
