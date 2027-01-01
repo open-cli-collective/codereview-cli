@@ -76,11 +76,11 @@ func (p Paths) RequestCostCheckpoint(taskID string) (string, error) {
 }
 
 func artifactCostScope(paths Paths) (string, error) {
-	p, err := filepath.Abs(paths.LLMTasksDir)
+	p, err := resolvedTaskRoot(paths)
 	if err != nil {
 		return "", err
 	}
-	h := sha256.Sum256([]byte(filepath.Clean(p)))
+	h := sha256.Sum256([]byte(p))
 	return hex.EncodeToString(h[:]), nil
 }
 

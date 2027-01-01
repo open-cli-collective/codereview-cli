@@ -28,24 +28,9 @@ func acquireTaskLock(paths Paths, taskID string) (*taskLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := filepath.Abs(paths.LLMTasksDir)
+	root, err := resolvedTaskRoot(paths)
 	if err != nil {
 		return nil, err
-	}
-	// Resolve aliases even on the first call, before the task directory
-	// exists. Creating the missing suffix must not change the lock key.
-	var suffix string
-	for {
-		resolved, err := filepath.EvalSymlinks(root)
-		if err == nil {
-			root = filepath.Join(resolved, suffix)
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(root) == root {
-			return nil, err
-		}
-		suffix = filepath.Join(filepath.Base(root), suffix)
-		root = filepath.Dir(root)
 	}
 	id := sha256.Sum256([]byte(root + "\x00" + strings.TrimSpace(taskID)))
 	path := filepath.Join(statepaths.NewLayout(dataRoot, "").LocksRoot(), "tasks", hex.EncodeToString(id[:])+".lock")
@@ -67,4 +52,29 @@ func (l *taskLock) Release() error {
 		_ = os.Remove(l.path)
 	}
 	return l.lock.Release()
+}
+
+// Both task locks and cost history must agree on the artifact root even
+// when the caller reaches the same directory through a symlink.
+func resolvedTaskRoot(paths Paths) (string, error) {
+	root, err := filepath.Abs(paths.LLMTasksDir)
+	if err != nil {
+		return "", err
+	}
+	// Resolve aliases even on the first call, before the task directory
+	// exists. Creating the missing suffix must not change the lock key.
+	var suffix string
+	for {
+		resolved, err := filepath.EvalSymlinks(root)
+		if err == nil {
+			root = filepath.Join(resolved, suffix)
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(root) == root {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(root), suffix)
+		root = filepath.Dir(root)
+	}
+	return root, nil
 }

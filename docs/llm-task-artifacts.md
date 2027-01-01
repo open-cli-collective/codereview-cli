@@ -554,7 +554,12 @@ Evidence and checkpoints have fixed-order, map-free compact JSON SHA-256
 projections with explicit nulls, normalized empty arrays, sorted gap enums and
 separate versioned digest domains. They bind scope, ordered attempts, generation
 fingerprints, pending state and omission counts. Prices are excluded.
-The cleaned absolute path of `llm-tasks` determines artifact scope. Moving
+The v1 field order, escaping and normalization define the digest bytes.
+A change to those bytes requires a new envelope version and digest domain.
+Updating golden files alone would invalidate existing checkpoints.
+
+The resolved absolute path of `llm-tasks` determines artifact scope and lock
+identity. A symlink to the same directory preserves both. Moving
 or restoring a tree at a different path can leave validated output reusable
 while its request history fails the scope check. Copying the checkpoint with
 the task does not preserve its original location.

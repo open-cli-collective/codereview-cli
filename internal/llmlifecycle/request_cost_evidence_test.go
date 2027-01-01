@@ -513,6 +513,7 @@ func TestRequestCostResetForeignRunSidecarPreservesMetadataPrefix(t *testing.T) 
 }
 
 func TestRequestCostNearByteLimitMetadataReadersAndReset(t *testing.T) {
+	statedirtest.Hermetic(t)
 	paths := Paths{LLMTasksDir: t.TempDir()}
 	c, _ := newCostCheckpoint(paths, "task", "run")
 	for i := 0; i < 64; i++ {
@@ -898,6 +899,7 @@ func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
 }
 
 func TestRequestCostResetSkipsCheckpointWithoutHistory(t *testing.T) {
+	statedirtest.Hermetic(t)
 	paths := Paths{LLMTasksDir: t.TempDir()}
 	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "ordinary", Adapter: "claude_cli", InputFingerprint: "before"}
 	if err := WriteMetadata(paths, meta); err != nil {
@@ -985,6 +987,7 @@ func TestRequestCostReservedDirectoriesAreNotTasks(t *testing.T) {
 }
 
 func TestRequestCostResetIgnoresMalformedOptionalHistory(t *testing.T) {
+	statedirtest.Hermetic(t)
 	for _, raw := range []string{`"bad"`, `{"version":99}`, `{"version":1,"attempts":"bad"}`} {
 		paths := Paths{LLMTasksDir: t.TempDir()}
 		path, err := paths.Metadata("task")
@@ -1040,7 +1043,6 @@ func TestRequestCostResetEmptyForeignEnvelopeCannotReplaceHistory(t *testing.T) 
 }
 
 func TestRequestCostReadOnlyCacheReuse(t *testing.T) {
-	statedirtest.Hermetic(t)
 	for _, producer := range []bool{false, true} {
 		a := newLifecycleCostAdapter()
 		req := lifecycleRequest(t, newLifecycleStore(), a)
@@ -1108,5 +1110,36 @@ func TestRequestCostLockSurvivesDirectoryCreationAndAliases(t *testing.T) {
 	alias := filepath.Join(dir, "alias")
 	if err := os.Symlink(root, alias); err == nil {
 		check(alias)
+	}
+}
+
+func TestRequestCostAliasResetRetainsOriginalAttempts(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	original := req.Paths
+	a.Queue(llm.FakeResult{SessionID: "first", Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(original.LLMTasksDir, alias); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	req.Paths.LLMTasksDir = alias
+	req.InputFingerprint = "second"
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, req.InputFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	a.Queue(llm.FakeResult{SessionID: "second", Response: lifecycleCostResponse("B", `{"ok":true}`)})
+	got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || got.Cached {
+		t.Fatalf("alias retry: %v", err)
+	}
+	for _, paths := range []Paths{original, req.Paths} {
+		c, gap := readCostCheckpoint(paths, req.TaskID, req.RunID, false)
+		if gap != "" || c == nil || slices.Contains(c.Evidence.Gaps, llm.CostGapScope) {
+			t.Fatalf("aliased scope mismatch: %s", gap)
+		}
+		requireCostAttempts(t, c.Evidence, "A", "B")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -739,6 +740,7 @@ func TestValidatePayloadPathRejectsEscape(t *testing.T) {
 
 func lifecycleRequest(t *testing.T, store Store, adapter llm.Adapter) Request {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	return Request{
 		Store:            store,
 		Adapter:          adapter,
