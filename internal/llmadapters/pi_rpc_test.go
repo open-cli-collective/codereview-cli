@@ -1715,7 +1715,10 @@ func TestPiRPCReviewerSettlementPreservesToolEvidence(t *testing.T) {
 		t.Fatalf("Usage = %s, want %s", formatPiRPCTestUsage(response.Usage), formatPiRPCTestUsage(want))
 	}
 	t.Run("settled provider failure", func(t *testing.T) {
-		failed := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted, overloaded.end(), piRPCTestAgentEnd(false, overloaded), `{"type":"agent_settled"}`)
+		failed := piRPCScriptAdapter(t, 5*time.Second, piRPCTestPromptStarted, commentary.end(),
+			`{"type":"tool_execution_start","toolCallId":"prior-diff","toolName":"cr_diff","args":{}}`,
+			`{"type":"tool_execution_end","toolCallId":"prior-diff","toolName":"cr_diff","isError":false}`,
+			overloaded.end(), piRPCTestAgentEnd(false, commentary, overloaded), `{"type":"agent_settled"}`)
 		stream, err := failed.Start(context.Background(), Request{Prompt: "review", ReviewerWorkspace: &ReviewerWorkspaceRequest{
 			RepoDir: repoDir, ScratchDir: t.TempDir(), DiffPath: diffPath, MaxToolOutputBytes: 2048,
 		}})
@@ -1729,6 +1732,10 @@ func TestPiRPCReviewerSettlementPreservesToolEvidence(t *testing.T) {
 		evidence := response.ReviewerToolEvidence
 		if evidence == nil || evidence.Trace == nil || !evidence.Trace.StreamComplete {
 			t.Fatalf("want complete RPC trace, got %#v", evidence)
+		}
+		calls := evidence.Trace.Calls
+		if len(calls) != 1 || calls[0].CallID != "prior-diff" || calls[0].Status != llm.ReviewerToolCallSucceeded {
+			t.Fatalf("lost successful call before provider failure: %#v", calls)
 		}
 	})
 	t.Run("missing settlement", func(t *testing.T) {
