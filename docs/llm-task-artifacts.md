@@ -503,7 +503,8 @@ valid output and reviewer-tool evidence remain available. Schemas 1/2/3 retain
 the existing rejection behavior. This change does not enable cost estimation.
 
 Each observed adapter attempt, including transient retries and structured-output
-corrections, gets a distinct ordinal. Usage and observed response identity are
+corrections, gets an ordinal starting at 1 in each generation. The persisted
+identity is the pair (`generation_id`, `ordinal`). Usage and observed response identity are
 captured independently of accepted output, including no-text, incomplete,
 non-2xx and cancellation paths. Missing/null values remain unknown. Requested
 and observed model/service tier are separate. Only simple observed model and response

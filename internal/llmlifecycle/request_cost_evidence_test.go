@@ -1839,7 +1839,7 @@ func TestRequestCostCustomRootSharesLockAcrossDataRoots(t *testing.T) {
 }
 
 func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
-	for _, bad := range []string{"type", "duplicate", "issues"} {
+	for _, bad := range []string{"type", "duplicate", "issues", "unicode"} {
 		t.Run(bad, func(t *testing.T) {
 			paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
 			c, err := newCostCheckpoint(paths, "task", "run")
@@ -1899,6 +1899,9 @@ func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry := string(secondData)
+			if bad == "unicode" {
+				entry = strings.Replace(entry, `"observed_model":"observed"`, `"observed_model":"\ud800"`, 1)
+			}
 			if bad == "duplicate" {
 				entry = strings.Replace(entry, `"input_tokens":10`, `"input_tokens":10,"INPUT_TOKENS":2`, 1)
 			}

@@ -508,40 +508,39 @@ func nonDispatchedCostResponse(adapter Adapter, req Request) Response {
 // bounded telemetry envelope is decoded. Unknown unique fields remain allowed.
 func RequestCostJSONValid(data []byte) bool { return validCostJSON(data, false) }
 
-// RequestCostEnvelopeValid defers duplicate checks inside attempts to the
+// RequestCostEnvelopeValid defers Unicode and duplicate checks inside attempts to the
 // individual record decoder. Depth and key checks still cover the envelope.
 func RequestCostEnvelopeValid(data []byte) bool { return validCostJSON(data, true) }
 
 func validCostJSON(data []byte, isolateAttempts bool) bool {
-	if !CostJSONUnicodeValid(data) {
-		return false
-	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if !costJSONValue(d, 0, isolateAttempts, false) {
+	if !costJSONValue(d, data, 0, isolateAttempts, false) {
 		return false
 	}
 	_, err := d.Token()
 	return err == io.EOF
 }
-func costJSONValue(d *json.Decoder, depth int, isolateAttempts, insideAttempts bool) bool {
+func costJSONValue(d *json.Decoder, data []byte, depth int, isolateAttempts, insideAttempts bool) bool {
 	if depth > 64 {
 		return false
 	}
+	start := d.InputOffset()
 	token, err := d.Token()
 	if err != nil {
 		return false
 	}
 	delim, ok := token.(json.Delim)
 	if !ok {
-		return true
+		return insideAttempts || CostJSONUnicodeValid(data[start:d.InputOffset()])
 	}
 	switch delim {
 	case '{':
 		seen := map[string]bool{}
 		for d.More() {
+			start := d.InputOffset()
 			t, err := d.Token()
-			if err != nil {
+			if err != nil || (!insideAttempts && !CostJSONUnicodeValid(data[start:d.InputOffset()])) {
 				return false
 			}
 			key, ok := t.(string)
@@ -553,7 +552,7 @@ func costJSONValue(d *json.Decoder, depth int, isolateAttempts, insideAttempts b
 				return false
 			}
 			seen[folded] = true
-			if !costJSONValue(d, depth+1, isolateAttempts, insideAttempts || (isolateAttempts && depth == 0 && strings.EqualFold(key, "attempts"))) {
+			if !costJSONValue(d, data, depth+1, isolateAttempts, insideAttempts || (isolateAttempts && depth == 0 && strings.EqualFold(key, "attempts"))) {
 				return false
 			}
 		}
@@ -561,7 +560,7 @@ func costJSONValue(d *json.Decoder, depth int, isolateAttempts, insideAttempts b
 		return err == nil && end == json.Delim('}')
 	case '[':
 		for d.More() {
-			if !costJSONValue(d, depth+1, isolateAttempts, insideAttempts) {
+			if !costJSONValue(d, data, depth+1, isolateAttempts, insideAttempts) {
 				return false
 			}
 		}

@@ -1,11 +1,14 @@
 package llmlifecycle
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 // On case-insensitive mounts even /proc/self/fd can repeat the spelling
@@ -56,6 +59,20 @@ func storedDirectoryName(parent, name string) (string, error) {
 		return "", err
 	}
 	entries, err := os.ReadDir(parent)
+	if os.IsPermission(err) {
+		// Search permission allows opening a known child without enumerating
+		// siblings. Use the kernel path when the parent is not listable.
+		fd, openErr := unix.Open(filepath.Join(parent, name), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if openErr != nil {
+			return "", openErr
+		}
+		defer func() { _ = unix.Close(fd) }()
+		resolved, linkErr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+		if linkErr != nil {
+			return "", linkErr
+		}
+		return filepath.Base(resolved), nil
+	}
 	if err != nil {
 		return "", err
 	}
