@@ -411,14 +411,14 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			costGap(c, llm.CostGapScope)
 		} else {
 			b := meta.RequestCostCheckpoint
-			if meta.requestCostScopeValid && b != nil && b.Digest == c.Digest && b.Sequence == c.Sequence && meta.RequestCostEvidence != nil {
+			exactBinding := b != nil && b.Digest == c.Digest && b.Sequence == c.Sequence
+			if meta.requestCostScopeValid && exactBinding && meta.RequestCostEvidence != nil {
 				left, _ := llm.RequestCostEvidenceDigest(c.Evidence)
 				right, _ := llm.RequestCostEvidenceDigest(meta.RequestCostEvidence)
 				if left != right {
 					costGap(c, llm.CostGapConflict)
 				}
-			}
-			if meta.requestCostScopeValid {
+			} else if meta.requestCostScopeValid {
 				mergeCostObservations(c, meta.RequestCostEvidence)
 			} else if meta.RequestCostEvidence != nil {
 				costGap(c, llm.CostGapScope)
@@ -557,6 +557,10 @@ func finishCostGeneration(paths Paths, c *costCheckpoint, invocation *llm.Reques
 	if c == nil || c.Pending == nil {
 		return errors.New("llmlifecycle: missing pending cost generation")
 	}
+	// Only the finalized projection consumes the retained byte budget. The
+	// durable pending marker remains in place until the final rename succeeds.
+	pending := c.Pending
+	c.Pending = nil
 	e := llm.NormalizeRequestCostEvidence(invocation)
 	if e == nil || e.Scope != "invocation" {
 		e = llm.UnknownRequestCostEvidence(llm.CostGapMissing)
@@ -570,7 +574,7 @@ func finishCostGeneration(paths Paths, c *costCheckpoint, invocation *llm.Reques
 	// truncated; later attempts must not replace an already full task prefix.
 	wasTruncated := c.Evidence.Truncated
 	for _, a := range e.Attempts {
-		a.GenerationID = c.Pending.GenerationID
+		a.GenerationID = pending.GenerationID
 		if wasTruncated || !appendCostAttempt(c, a) {
 			wasTruncated = true
 			c.Evidence.Truncated = true
@@ -584,11 +588,11 @@ func finishCostGeneration(paths Paths, c *costCheckpoint, invocation *llm.Reques
 		return err
 	}
 	c.GenerationsObserved = llm.SaturatingCostAdd(c.GenerationsObserved, 1)
-	if !appendCostGeneration(c, costGeneration{GenerationID: c.Pending.GenerationID, InputFingerprint: c.Pending.InputFingerprint, EvidenceDigest: digest}) {
+	if !appendCostGeneration(c, costGeneration{GenerationID: pending.GenerationID, InputFingerprint: pending.InputFingerprint, EvidenceDigest: digest}) {
 		c.OmittedGenerations = llm.SaturatingCostAdd(c.OmittedGenerations, 1)
 		costGap(c, llm.CostGapOverflow)
 	}
-	c.Pending = nil
+
 	validateCostAttemptIdentities(c)
 	return writeCostCheckpoint(paths, c)
 }

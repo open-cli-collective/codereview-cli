@@ -364,3 +364,17 @@ func TestRequestCostBaseStreamReturnsDetachedSnapshots(t *testing.T) {
 		t.Fatal("concurrent Wait copies alias")
 	}
 }
+
+func TestRequestCostInvalidDispatchIsUncertain(t *testing.T) {
+	data, err := json.Marshal(costResponse("A", "").RequestCostEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []string{"", `"dispatch":"unexpected",`, `"dispatch":null,`} {
+		raw := strings.Replace(string(data), `"dispatch":"possibly_dispatched",`, replacement, 1)
+		e := DecodeRequestCostEvidence([]byte(raw))
+		if len(e.Attempts) != 1 || e.Attempts[0].Dispatch != "possibly_dispatched" || e.AttemptCountExact || !slices.Contains(e.Gaps, CostGapInvalid) {
+			t.Fatalf("invalid dispatch inferred: %#v", e)
+		}
+	}
+}

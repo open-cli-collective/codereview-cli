@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"regexp"
@@ -97,6 +98,15 @@ type RequestCostAttempt struct {
 	RequestedServiceTier *string             `json:"requested_service_tier"`
 	Usage                *OpenAIRequestUsage `json:"usage"`
 	Issues               []CostEvidenceGap   `json:"issues"`
+}
+
+// UnmarshalJSON rejects null instead of turning it into a phantom attempt.
+func (a *RequestCostAttempt) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("llm: null request cost attempt")
+	}
+	type wire RequestCostAttempt
+	return json.Unmarshal(data, (*wire)(a))
 }
 
 // OpenAIRequestUsage preserves absence and negative observations without pricing.
@@ -280,7 +290,9 @@ func NormalizeRequestCostEvidence(e *RequestCostEvidence) *RequestCostEvidence {
 				c.AttemptCountExact = false
 			}
 		}
-		if a.Dispatch != "not_dispatched" {
+		if a.Dispatch != "not_dispatched" && a.Dispatch != "possibly_dispatched" {
+			c.Gaps = AddCostGap(c.Gaps, CostGapInvalid)
+			a.Issues = AddCostGap(a.Issues, CostGapInvalid)
 			a.Dispatch = "possibly_dispatched"
 		}
 		switch a.BodyState {

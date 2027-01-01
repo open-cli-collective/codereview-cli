@@ -535,7 +535,11 @@ The bounded sidecar lives at
 `llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed
 by fingerprint resets and inside the same root covered by retention/purge.
 A reset refuses to overwrite a different run's retained history or pending
-generation. Before dispatch it atomically records a pending generation. After return it
+generation. Before dispatch it atomically records a pending generation.
+Task IDs, nonempty run IDs, session row IDs and effective input fingerprints
+must be valid UTF-8 without control characters and at most 256 bytes each.
+A session row ID must be unique among retained generations. Invalid or reused
+identifiers can block dispatch even with writable checkpoint storage. After return it
 writes the final checkpoint before ledger insertion or task output/metadata.
 If the pending write fails, no adapter call starts. A failed final write leaves
 the pending marker intact. A validated result remains reusable, with an

@@ -1562,3 +1562,101 @@ func TestRequestCostBindingOnlyDetectsOlderCheckpoint(t *testing.T) {
 		t.Fatal("reset lost binding conflict")
 	}
 }
+
+func TestRequestCostNullAttemptDoesNotForceResetWrite(t *testing.T) {
+	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+	path, err := paths.Metadata("task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := artifactCostScope(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"task_id":"task","input_fingerprint":"before","request_cost_evidence":{"version":1,"source":"openai_responses","scope":"task_artifact_history","artifact_scope":%q,"task_id":"task","run_id":"run","attempts":[null]}}`, scope)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.LLMTasksDir, costHistoryDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestCostConflictDoesNotPromoteExtraAttempt(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal("missing metadata")
+	}
+	extra := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
+	extra.GenerationID = "other"
+	meta.RequestCostEvidence.Attempts = append(meta.RequestCostEvidence.Attempts, extra)
+	meta.RequestCostEvidence.AttemptsObserved++
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Value.OK {
+		t.Fatalf("cache: %v", err)
+	}
+	requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "after"); err != nil {
+		t.Fatal(err)
+	}
+	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || c == nil || !slices.Contains(c.Evidence.Gaps, llm.CostGapConflict) {
+		t.Fatal("conflict not preserved")
+	}
+	requireCostAttempts(t, c.Evidence, "A")
+}
+
+func TestRequestCostFinalizationReclaimsPendingBytes(t *testing.T) {
+	paths := Paths{LLMTasksDir: t.TempDir()}
+	c, err := newCostCheckpoint(paths, "task", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := lifecycleCostResponse("last", "").RequestCostEvidence
+	pending := &pendingCostGeneration{GenerationID: strings.Repeat("<", 256), InputFingerprint: strings.Repeat(">", 256)}
+	final := invocation.Attempts[0]
+	final.GenerationID = pending.GenerationID
+	for i := 0; i < 64; i++ {
+		a := lifecycleCostResponse(fmt.Sprint(i), "").RequestCostEvidence.Attempts[0]
+		a.GenerationID = fmt.Sprintf("%03d", i) + strings.Repeat("<", 253)
+		a.RequestedModel = strings.Repeat("<", 256)
+		a.ObservedModel = lifecycleCostPtr(strings.Repeat("x", 256))
+		a.ProviderResponseID = lifecycleCostPtr(fmt.Sprintf("%03d", i) + strings.Repeat("y", 253))
+		if !appendCostAttempt(c, a) {
+			break
+		}
+		c.Evidence.AttemptsObserved++
+		c.Pending = pending
+		probe := *c
+		probe.Evidence = llm.CloneRequestCostEvidence(c.Evidence)
+		if !appendCostAttempt(&probe, final) {
+			probe.Pending = nil
+			if appendCostAttempt(&probe, final) {
+				if err := finishCostGeneration(paths, c, invocation); err != nil {
+					t.Fatal(err)
+				}
+				if c.Evidence.Truncated || len(c.Evidence.Attempts) != i+2 {
+					t.Fatal("pending marker displaced final attempt")
+				}
+				return
+			}
+		}
+		c.Pending = nil
+	}
+	t.Fatal("fixture did not reach byte boundary")
+}
