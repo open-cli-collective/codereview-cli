@@ -739,8 +739,14 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 		if err != nil {
 			return err
 		}
-		if err := writeCostCheckpoint(paths, checkpoint); err != nil {
-			return fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)
+		digest, err := checkpointDigest(checkpoint)
+		if err != nil {
+			return err
+		}
+		if checkpoint.Digest != digest {
+			if err := writeCostCheckpoint(paths, checkpoint); err != nil {
+				return fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)
+			}
 		}
 	}
 	taskDir, err := paths.TaskDir(taskID)

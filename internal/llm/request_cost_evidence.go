@@ -410,15 +410,31 @@ func DecodeRequestCostEvidence(data []byte) *RequestCostEvidence {
 			continue
 		}
 		if len(a.Issues) > MaxRequestCostGaps {
-			return UnknownRequestCostEvidence(CostGapOverflow)
+			e.Gaps = AddCostGap(e.Gaps, CostGapOverflow)
+			continue
 		}
 		ordinals[a.GenerationID] = a.Ordinal
 		e.Attempts = append(e.Attempts, a)
 	}
-	if history && (e.AttemptsObserved != SaturatingCostAdd(uint64(len(e.Attempts)), e.DroppedAttempts) || (e.DroppedAttempts > 0 && !e.Truncated)) {
-		e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
-		e.AttemptsObserved = uint64(len(e.Attempts))
-		e.DroppedAttempts = 0
+	if history {
+		retained := uint64(len(e.Attempts))
+		rawCount := uint64(len(wire.Attempts))
+		consistent := e.AttemptsObserved == SaturatingCostAdd(rawCount, e.DroppedAttempts) && (e.DroppedAttempts == 0 || e.Truncated)
+		switch {
+		case !consistent:
+			e.Gaps = AddCostGap(e.Gaps, CostGapInvalid)
+			e.AttemptsObserved = retained
+			e.DroppedAttempts = 0
+		case rawCount > retained:
+			// Only count rejected slots when independently supported by surviving
+			// history. A lone malformed entry must not force checkpoint creation.
+			if retained > 0 || e.DroppedAttempts > 0 {
+				e.DroppedAttempts = SaturatingCostAdd(e.DroppedAttempts, rawCount-retained)
+				e.Truncated = true
+			} else {
+				e.AttemptsObserved = 0
+			}
+		}
 	}
 	return NormalizeRequestCostEvidence(&e)
 }

@@ -1771,7 +1771,7 @@ func TestRequestCostResetKeepsOnlyRecoverableAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, gap := readCostCheckpoint(paths, "task", "run", false)
-	if gap != "" || got == nil || got.Evidence.AttemptsObserved != 1 || !slices.Contains(got.Evidence.Gaps, llm.CostGapInvalid) {
+	if gap != "" || got == nil || got.Evidence.AttemptsObserved != 2 || got.Evidence.DroppedAttempts != 1 || !slices.Contains(got.Evidence.Gaps, llm.CostGapInvalid) {
 		t.Fatal("invalid record counted or valid history lost")
 	}
 	requireCostAttempts(t, got.Evidence, "A")
@@ -1839,7 +1839,7 @@ func TestRequestCostCustomRootSharesLockAcrossDataRoots(t *testing.T) {
 }
 
 func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
-	for _, bad := range []string{`{"usage":{"input_tokens":"bad"}}`, `{"usage":{"input_tokens":1,"INPUT_TOKENS":2}}`} {
+	for _, bad := range []string{"type", "duplicate", "issues"} {
 		t.Run(bad, func(t *testing.T) {
 			paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
 			c, err := newCostCheckpoint(paths, "task", "run")
@@ -1884,8 +1884,31 @@ func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
 			if err := json.Unmarshal(fields["request_cost_evidence"], &cost); err != nil {
 				t.Fatal(err)
 			}
-			cost["attempts"] = json.RawMessage(strings.TrimSuffix(string(cost["attempts"]), "]") + "," + bad + "]")
-			cost["attempts_observed"] = json.RawMessage("2")
+			second := lifecycleCostResponse("B", "").RequestCostEvidence.Attempts[0]
+			second.GenerationID = "other"
+			expected := llm.CostGapInvalid
+			if bad == "issues" {
+				expected = llm.CostGapOverflow
+				second.Issues = make([]llm.CostEvidenceGap, llm.MaxRequestCostGaps+1)
+				for i := range second.Issues {
+					second.Issues[i] = llm.CostGapMissing
+				}
+			}
+			secondData, err := json.Marshal(second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := string(secondData)
+			if bad == "duplicate" {
+				entry = strings.Replace(entry, `"input_tokens":10`, `"input_tokens":10,"INPUT_TOKENS":2`, 1)
+			}
+			if bad == "type" {
+				entry = strings.Replace(entry, `"input_tokens":10`, `"input_tokens":"bad"`, 1)
+			}
+			cost["attempts"] = json.RawMessage(strings.TrimSuffix(string(cost["attempts"]), "]") + "," + entry + "]")
+			cost["attempts_observed"] = json.RawMessage("5")
+			cost["dropped_attempts"] = json.RawMessage("3")
+			cost["truncated"] = json.RawMessage("true")
 			fields["request_cost_evidence"], err = json.Marshal(cost)
 			if err != nil {
 				t.Fatal(err)
@@ -1901,8 +1924,8 @@ func TestRequestCostMixedTypesAndUnprovenOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			saved, gap := readCostCheckpoint(paths, "task", "run", false)
-			if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, llm.CostGapInvalid) {
-				t.Fatal("lost typed prefix")
+			if gap != "" || saved == nil || !slices.Contains(saved.Evidence.Gaps, expected) || saved.Evidence.AttemptsObserved != 5 || saved.Evidence.DroppedAttempts != 4 {
+				t.Fatal("lost typed prefix or omitted observations")
 			}
 			requireCostAttempts(t, saved.Evidence, "A")
 		})
@@ -2029,5 +2052,57 @@ func TestRequestCostCacheRejectsDifferentLedgerAdapter(t *testing.T) {
 	cached, _, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
 	if err == nil || !strings.Contains(err.Error(), "adapter") || cached.Cached || cached.Draft.Adapter != "" {
 		t.Fatalf("unrelated pricing adapter returned: %v", err)
+	}
+}
+
+func TestRequestCostNormalizationAliasesContend(t *testing.T) {
+	parent := t.TempDir()
+	first := Paths{LLMTasksDir: filepath.Join(parent, "caf\u00e9")}
+	second := Paths{LLMTasksDir: filepath.Join(parent, "cafe\u0301")}
+	if err := os.Mkdir(first.LLMTasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.Stat(first.LLMTasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(second.LLMTasksDir)
+	if os.IsNotExist(err) || (err == nil && !os.SameFile(a, b)) {
+		t.Skip("distinct Unicode names on this volume")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := acquireTaskLock(first, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Release() }()
+	contender, err := acquireTaskLock(second, "task")
+	if err == nil {
+		_ = contender.Release()
+	}
+	if !errors.Is(err, runlock.ErrHeld) {
+		t.Fatalf("normalization alias acquired lock: %v", err)
+	}
+}
+
+func TestRequestCostResetSkipsUnchangedSnapshot(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	old, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || old == nil {
+		t.Fatal(gap)
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	after, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if gap != "" || after == nil || old.Digest != after.Digest || old.Sequence != after.Sequence {
+		t.Fatal("unchanged snapshot rewritten")
 	}
 }
