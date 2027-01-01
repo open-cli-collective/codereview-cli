@@ -121,6 +121,9 @@ func TestOpenAIRequestCostNoTextMalformedOutputAndErrorStatus(t *testing.T) {
 			if r.BodyState != tc.bodyState || *r.HTTPStatus != tc.status {
 				t.Fatalf("receipt=%#v", r)
 			}
+			if response.Usage != (Usage{}) {
+				t.Fatalf("failed output changed compatibility usage: %#v", response.Usage)
+			}
 			if tc.bodyState == "complete" && (r.Usage == nil || *r.Usage.InputTokens != 10) {
 				t.Fatal("no-text/error discarded usage")
 			}
@@ -322,6 +325,11 @@ func TestOpenAIRequestCostEachMissingOrNullCounterRemainsUnknown(t *testing.T) {
 			receipt := oneCostAttempt(t, response)
 			if receipt.Usage == nil || !slices.Contains(receipt.Issues, llm.CostGapUsage) {
 				t.Fatalf("%s absence manufactured zero", field)
+			}
+			u := receipt.Usage
+			counters := map[string]*int64{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens, "cached_tokens": u.CacheReadTokens, "cache_write_tokens": u.CacheWriteTokens}
+			if counters[field] != nil {
+				t.Fatalf("missing=%v: %s should be unknown", missing, field)
 			}
 		}
 	}

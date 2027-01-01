@@ -177,7 +177,9 @@ func TestRequestCostInterruptionAndFinalBeforeLedger(t *testing.T) {
 	if err == nil {
 		t.Fatal("ledger failure hidden")
 	}
-	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "D")
+	if !reflect.DeepEqual(got, Result[lifecyclePayload]{}) {
+		t.Fatal("ledger failure exposed an uncommitted session")
+	}
 	checkpoint, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
 	if gap != "" || checkpoint.Pending != nil {
 		t.Fatalf("final checkpoint missing before ledger: %s", gap)
@@ -196,7 +198,15 @@ func TestRequestCostCheckpointFailurePreventsDispatchAndReset(t *testing.T) {
 	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil || len(a.Requests()) != 0 {
 		t.Fatal("dispatched without pending checkpoint")
 	}
-	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: req.TaskID, InputFingerprint: "old", Adapter: "openai_api", RequestCostEvidence: lifecycleCostResponse("A", "").RequestCostEvidence}
+	history, err := newCostCheckpoint(req.Paths, req.TaskID, req.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := lifecycleCostResponse("A", "").RequestCostEvidence.Attempts[0]
+	receipt.GenerationID = "prior"
+	history.Evidence.Attempts = []llm.RequestCostAttempt{receipt}
+	history.Evidence.AttemptsObserved = 1
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: req.TaskID, InputFingerprint: "old", Adapter: "openai_api", RequestCostEvidence: history.Evidence}
 	if err := WriteMetadata(req.Paths, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +378,9 @@ func TestRequestCostMetadataAndOutputFailuresKeepFinalCheckpoint(t *testing.T) {
 		if err == nil {
 			t.Fatal("artifact failure hidden")
 		}
-		requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A")
+		if !reflect.DeepEqual(got, Result[lifecyclePayload]{}) {
+			t.Fatal("artifact failure exposed an uncommitted result")
+		}
 		c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
 		if gap != "" || c.Pending != nil {
 			t.Fatal("artifact error erased final cost checkpoint")
@@ -951,5 +963,48 @@ func TestRequestCostUnavailableStorageDoesNotBlockCachedOutput(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRequestCostReservedDirectoriesAreNotTasks(t *testing.T) {
+	paths := Paths{LLMTasksDir: t.TempDir()}
+	if err := WriteMetadata(paths, Metadata{TaskID: "task", SchemaVersion: SchemaVersion}); err != nil {
+		t.Fatal(err)
+	}
+	for _, reserved := range []string{costHistoryDir, taskLocksDir} {
+		// A directory in place of a file forces a read error even as root.
+		if err := os.MkdirAll(filepath.Join(paths.LLMTasksDir, reserved, "metadata.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := ListMetadata(paths)
+	if err != nil || len(all) != 1 || all[0].TaskID != "task" {
+		t.Fatalf("listed %#v: %v", all, err)
+	}
+}
+
+func TestRequestCostResetIgnoresMalformedOptionalHistory(t *testing.T) {
+	for _, raw := range []string{`"bad"`, `{"version":99}`, `{"version":1,"attempts":"bad"}`} {
+		paths := Paths{LLMTasksDir: t.TempDir()}
+		path, err := paths.Metadata("task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data := []byte(`{"task_id":"task","schema_version":4,"adapter":"claude_cli","input_fingerprint":"before","request_cost_evidence":` + raw + `}`)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.LLMTasksDir, costHistoryDir), []byte("unavailable"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := ResetIfInputFingerprintChanged(paths, "task", "after"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale task was not reset: %v", err)
+		}
 	}
 }

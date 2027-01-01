@@ -17,7 +17,11 @@ import (
 	"github.com/open-cli-collective/codereview-cli/internal/runlock"
 )
 
-const maxCostGenerations = 64
+const (
+	maxCostGenerations = 64
+	taskLocksDir       = ".task-locks"
+	costHistoryDir     = ".request-cost"
+)
 
 // RequestCostCheckpointBinding binds optional telemetry, never output reuse.
 type RequestCostCheckpointBinding struct {
@@ -69,7 +73,7 @@ func (p Paths) RequestCostCheckpoint(taskID string) (string, error) {
 	// Keep suffixes and the atomic writer's .tmp inside NAME_MAX even when
 	// the existing encoded task directory already uses that component budget.
 	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
-	return filepath.Join(p.LLMTasksDir, ".request-cost", hex.EncodeToString(identity[:])+".json"), nil
+	return filepath.Join(p.LLMTasksDir, costHistoryDir, hex.EncodeToString(identity[:])+".json"), nil
 }
 
 func taskCostLock(paths Paths, taskID string) (*runlock.Lock, error) {
@@ -79,7 +83,7 @@ func taskCostLock(paths Paths, taskID string) (*runlock.Lock, error) {
 	// Task ownership protects cache reads and resets for every adapter.
 	// Optional accounting storage must not be a prerequisite for a cache hit.
 	identity := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
-	lock, err := runlock.Acquire(filepath.Join(paths.LLMTasksDir, ".task-locks", hex.EncodeToString(identity[:])+".lock"))
+	lock, err := runlock.Acquire(filepath.Join(paths.LLMTasksDir, taskLocksDir, hex.EncodeToString(identity[:])+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("llmlifecycle: acquire task ownership: %w", err)
 	}
@@ -343,6 +347,24 @@ func reconcileKnownCostGenerations(c *costCheckpoint) {
 			c.OmittedGenerations = missing
 		}
 	}
+}
+
+// Unknown placeholders from malformed optional data carry no recoverable
+// task history. A binding must refer to this artifact root and task.
+func hasTaskCostHistory(paths Paths, taskID string, meta Metadata) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	if strings.TrimSpace(meta.TaskID) != taskID || (!meta.requestCostScopeValid && meta.RequestCostCheckpoint == nil) {
+		return false, nil
+	}
+	scope, err := artifactCostScope(paths)
+	if err != nil {
+		return false, err
+	}
+	if b := meta.RequestCostCheckpoint; b != nil && b.ArtifactScope == scope && b.TaskID == taskID {
+		return true, nil
+	}
+	e := meta.RequestCostEvidence
+	return meta.requestCostScopeValid && e != nil && e.Scope == "task_artifact_history" && e.ArtifactScope == scope && e.TaskID == taskID && (len(e.Attempts) > 0 || e.AttemptsObserved > 0 || e.DroppedAttempts > 0), nil
 }
 
 // The same bounded metadata-plus-sidecar reconciliation is used for execution,

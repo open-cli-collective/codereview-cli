@@ -367,7 +367,10 @@ func TestRunStructuredSessionPersistenceFailureLeavesNoMetadata(t *testing.T) {
 	})
 	req := lifecycleRequest(t, store, adapter)
 
-	_, err := RunStructured(ctx, req, decodeLifecyclePayload)
+	got, err := RunStructured(ctx, req, decodeLifecyclePayload)
+	if got.Draft.ProviderSessionID != "" || got.Draft.ProviderReportedSessionID != "" || got.Session.SessionRowID != "" || got.Draft.RowID != "" {
+		t.Fatal("ledger failure returned a resumable draft")
+	}
 	if err == nil || !strings.Contains(err.Error(), "database down") {
 		t.Fatalf("RunStructured error = %v, want persistence failure", err)
 	}

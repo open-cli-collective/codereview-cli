@@ -508,6 +508,9 @@ func parseOpenAIResponse(body []byte) (string, Response, error) {
 	if text.Len() == 0 && payload.OutputText != "" {
 		text.WriteString(payload.OutputText)
 	}
+	if text.Len() == 0 {
+		return payload.ID, Response{}, errors.New("llm api openai_api: no text output")
+	}
 	speed := ""
 	switch strings.ToLower(strings.TrimSpace(payload.ServiceTier)) {
 	case "fast", "priority":
@@ -517,7 +520,7 @@ func parseOpenAIResponse(body []byte) (string, Response, error) {
 	}
 	// OpenAI's input total includes cache reads and writes. Keep that total
 	// intact rather than treating cache writes as an additional input bucket.
-	response := Response{
+	return payload.ID, Response{
 		StructuredOutput: []byte(text.String()),
 		Usage: Usage{
 			TokensIn:    payload.Usage.InputTokens,
@@ -526,11 +529,7 @@ func parseOpenAIResponse(body []byte) (string, Response, error) {
 			CacheCreate: payload.Usage.InputTokensDetails.CacheWriteTokens,
 			Speed:       speed,
 		},
-	}
-	if text.Len() == 0 {
-		return payload.ID, response, errors.New("llm api openai_api: no text output")
-	}
-	return payload.ID, response, nil
+	}, nil
 }
 
 func readAPIResponseBody(reader io.Reader) ([]byte, error) {

@@ -552,6 +552,10 @@ Evidence and checkpoints have fixed-order, map-free compact JSON SHA-256
 projections with explicit nulls, normalized empty arrays, sorted gap enums and
 separate versioned digest domains. They bind scope, ordered attempts, generation
 fingerprints, pending state and omission counts. Prices are excluded.
+The cleaned absolute path of `llm-tasks` determines artifact scope. Moving
+or restoring a tree at a different path can leave validated output reusable
+while its request history fails the scope check. Copying the checkpoint with
+the task does not preserve its original location.
 
 Two writes per generation do not preserve every pre-crash observation: a crash
 during an invocation may lose that generation's already observed prefix. Its

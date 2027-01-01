@@ -377,14 +377,14 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 		if req.Store == nil {
 			err := fmt.Errorf("llmlifecycle: store is required")
 			endProgress(progressSpan, err, progressResult(meta, structured, false, structured.Response.Usage))
-			return Result[T]{Draft: draft, Session: session}, err
+			return zero, err
 		}
 		session = draft.ToLedger(req.RunID)
 		if err := req.Store.InsertSession(ctx, session); err != nil {
 			meta.Status = StatusFailedBlocking
 			meta.ProviderSessionID = draft.ProviderSessionID
 			endProgress(progressSpan, err, progressResult(meta, structured, false, structured.Response.Usage))
-			return Result[T]{Draft: draft, Session: session}, err
+			return zero, err
 		}
 	}
 
@@ -394,7 +394,7 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 		meta.ProviderSessionID = draft.ProviderSessionID
 		if err := WriteSuccess(req.Paths, &meta, structured.AcceptedOutput); err != nil {
 			endProgress(progressSpan, err, progressResult(meta, structured, false, structured.Response.Usage))
-			return Result[T]{Draft: draft, Session: session}, err
+			return zero, err
 		}
 		endProgress(progressSpan, nil, progressResult(meta, structured, false, structured.Response.Usage))
 		return Result[T]{Value: structured.Value, Draft: draft, Session: session}, nil
@@ -618,7 +618,7 @@ func ListMetadata(paths Paths) ([]Metadata, error) {
 	}
 	metadata := make([]Metadata, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == costHistoryDir || entry.Name() == taskLocksDir {
 			continue
 		}
 		path := filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json")
@@ -680,7 +680,11 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 	}
 	// A sidecar survives removal of the task directory. Reconcile only
 	// when deleting metadata could lose the sole copy of observations.
-	if meta.RequestCostEvidence != nil || meta.RequestCostCheckpoint != nil {
+	preserve, err := hasTaskCostHistory(paths, taskID, meta)
+	if err != nil {
+		return err
+	}
+	if preserve {
 		checkpoint, err := reconcileCostCheckpoint(paths, taskID, "", &meta, true)
 		if err != nil {
 			return err
