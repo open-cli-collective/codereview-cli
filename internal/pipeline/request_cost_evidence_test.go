@@ -120,7 +120,7 @@ type checkpointAdapter struct{ *llm.FakeAdapter }
 func (*checkpointAdapter) RequestCostEvidenceSource() string { return "openai_responses" }
 
 func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
-	for _, failure := range []string{"dossier", "rollup", "lock"} {
+	for _, failure := range []string{"dossier", "rollup", "lock", "reset"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := context.Background()
 			store := openPipelineStore(t)
@@ -137,7 +137,7 @@ func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
 			opts := Options{Provider: provider, Adapter: a, Store: store, Layout: layout, Now: fixedNow, NewRunID: func() string { t.Fatal("new run"); return "" }, NewSessionRowID: sequence("session"), NewFindingID: findingSequence("finding"), NewActionID: actionSequence(), MaxConcurrency: 1}
 			task := orchestratorRollupStage
 			completed := 3
-			if failure == "dossier" {
+			if failure == "dossier" || failure == "reset" {
 				task = dossierSummaryTaskID
 				completed = 0
 			}
@@ -157,19 +157,55 @@ func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
 				id := sha256.Sum256([]byte(root + "\x00" + task))
 				path = filepath.Join(layout.RunTaskLocks(run.ArtifactPath), fmt.Sprintf("%x.lock", id))
 			}
-			if err := os.MkdirAll(path, 0o700); err != nil {
-				t.Fatal(err)
+			var repair func()
+			if failure == "reset" {
+				seed := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
+				seed.Queue(fakeLLMResult("old-summary", discussionSummaryJSON(nil, nil), 8, 2))
+				_, err := llmlifecycle.RunStructured(ctx, llmlifecycle.Request{RunID: run.RunID, TaskID: task, Phase: "dossier", InputFingerprint: "prior-discussion", Paths: paths, Model: "sample", Prompt: "prior", Adapter: seed, Store: store, Now: fixedNow, NewSessionRowID: sequence("old")}, func([]byte) (bool, error) { return true, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Dir(path)
+				if err := os.Chmod(dir, 0o500); err != nil { // #nosec G302 -- read-only fixture directory.
+					t.Fatal(err)
+				}
+				repair = func() {
+					if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- restore owner access.
+						t.Error(err)
+					}
+				}
+				t.Cleanup(func() {
+					if repair != nil {
+						repair()
+					}
+				})
+				if probe, err := os.CreateTemp(dir, "probe-"); err == nil {
+					_ = probe.Close()
+					t.Skip("runner can write read-only directories")
+				}
+			} else {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				repair = func() {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			if _, err := dryRunForTest(ctx, opts, req); !errors.Is(err, errLLMTaskFailedBlocking) {
-				t.Fatalf("first failure: %v", err)
+			_, firstErr := dryRunForTest(ctx, opts, req)
+			if !errors.Is(firstErr, errLLMTaskFailedBlocking) || (failure == "reset" && !errors.Is(firstErr, os.ErrPermission)) {
+				t.Fatalf("first failure: %v", firstErr)
 			}
 			stored, err := store.GetRun(ctx, run.RunID)
 			if err != nil || stored.Outcome == nil || *stored.Outcome != ledger.OutcomeIncomplete || len(a.Requests()) != completed {
 				t.Fatalf("incomplete run: %v calls=%d", err, len(a.Requests()))
 			}
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
+			repair()
+			repair = nil
 			opts.NewFindingID = findingSequence("finding")
 			opts.NewActionID = actionSequence()
 			result, err := dryRunForTest(ctx, opts, req)

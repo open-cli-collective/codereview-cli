@@ -745,7 +745,7 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 		}
 		if checkpoint.Digest != digest {
 			if err := writeCostCheckpoint(paths, checkpoint); err != nil {
-				return fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)
+				return &TaskError{status: StatusFailedBlocking, err: fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)}
 			}
 		}
 	}
