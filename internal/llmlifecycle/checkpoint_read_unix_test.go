@@ -62,7 +62,7 @@ func TestRequestCostWriteIgnoresFixedTemporaryFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := beginCostGeneration(req, "new"); done <- err }()
+	go func() { _, err := beginCostGeneration(req, "new", nil); done <- err }()
 	select {
 	case err := <-done:
 		if err != nil {

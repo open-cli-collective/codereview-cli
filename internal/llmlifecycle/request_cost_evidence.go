@@ -296,18 +296,13 @@ func mergeCostObservations(c *costCheckpoint, other *llm.RequestCostEvidence) {
 		}
 		index[key] = a
 	}
-	if omitted > c.Evidence.DroppedAttempts {
-		c.Evidence.DroppedAttempts = omitted
-	}
-	if e.AttemptsObserved > c.Evidence.AttemptsObserved {
-		c.Evidence.AttemptsObserved = e.AttemptsObserved
-	}
-	if e.DroppedAttempts > c.Evidence.DroppedAttempts {
-		c.Evidence.DroppedAttempts = e.DroppedAttempts
-	}
-	if c.Evidence.AttemptsObserved < uint64(len(c.Evidence.Attempts)) {
-		c.Evidence.AttemptsObserved = uint64(len(c.Evidence.Attempts))
-	}
+	// Rejected metadata records were still present in that snapshot, so
+	// its existing omissions are disjoint. Prior checkpoint omissions may
+	// overlap both sets and must not be counted again on repeated recovery.
+	dropped := llm.SaturatingCostAdd(e.DroppedAttempts, omitted)
+	c.Evidence.DroppedAttempts = max(c.Evidence.DroppedAttempts, dropped)
+	known := llm.SaturatingCostAdd(uint64(len(c.Evidence.Attempts)), c.Evidence.DroppedAttempts)
+	c.Evidence.AttemptsObserved = max(c.Evidence.AttemptsObserved, e.AttemptsObserved, known)
 	c.Evidence.Truncated = c.Evidence.Truncated || e.Truncated
 	validateCostAttemptIdentities(c)
 	reconcileKnownCostGenerations(c)
@@ -434,7 +429,7 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 			}
 			if meta.RequestCostEvidence != nil && b == nil {
 				costGap(c, llm.CostGapCheckpoint)
-			} else if b != nil && ((meta.RequestCostEvidence != nil && !meta.requestCostScopeValid) || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)) {
+			} else if b != nil && ((meta.RequestCostEvidence != nil && !meta.requestCostScopeValid) || b.Version != 1 || b.ArtifactScope != c.ArtifactScope || b.RunID != c.RunID || b.TaskID != c.TaskID || (c.Digest != "" && (b.Sequence > c.Sequence || (b.Sequence == c.Sequence && b.Digest != c.Digest)))) {
 				costGap(c, llm.CostGapConflict)
 			}
 		}
@@ -510,21 +505,15 @@ func costFingerprint(req Request) string {
 	return Fingerprint(adapterName(req.Adapter), req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
 }
 
-func beginCostGeneration(req Request, id string) (*costCheckpoint, error) {
-	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	var observed *Metadata
-	if ok {
+func beginCostGeneration(req Request, id string, observed *Metadata) (*costCheckpoint, error) {
+	if observed != nil {
 		scope, err := artifactCostScope(req.Paths)
 		if err != nil {
 			return nil, err
 		}
-		if recoverableTaskObservations(meta, scope, strings.TrimSpace(req.TaskID)) && meta.RequestCostEvidence.RunID != req.RunID {
+		if recoverableTaskObservations(*observed, scope, strings.TrimSpace(req.TaskID)) && observed.RequestCostEvidence.RunID != req.RunID {
 			return nil, errors.New("llmlifecycle: refusing to replace task observations from another run")
 		}
-		observed = &meta
 	}
 	c, err := reconcileCostCheckpoint(req.Paths, req.TaskID, req.RunID, observed, false)
 	if err != nil {

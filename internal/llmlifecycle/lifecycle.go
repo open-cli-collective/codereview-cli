@@ -301,15 +301,18 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 
 func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], error) {
 	var zero Result[T]
-	if loaded, ok, err := loadStructuredLocked(ctx, req, decode); err != nil || ok {
-		return loaded, err
-	}
-
 	resumeSessionID := req.ResumeSessionID
-	if meta, ok, err := ReadMetadata(req.Paths, req.TaskID); err != nil {
-		return zero, err
-	} else if ok && meta.Status == StatusFailedBlocking {
-		if taskSessionID := ResumeSessionID(meta); strings.TrimSpace(taskSessionID) != "" {
+	var observed *Metadata
+	prior, exists, readErr := ReadMetadata(req.Paths, req.TaskID)
+	if readErr != nil {
+		return zero, readErr
+	}
+	if exists {
+		if loaded, ok, err := loadStructuredLocked(ctx, req, decode, prior); err != nil || ok {
+			return loaded, err
+		}
+		observed = &prior
+		if taskSessionID := ResumeSessionID(prior); strings.TrimSpace(taskSessionID) != "" {
 			resumeSessionID = taskSessionID
 		}
 	}
@@ -317,7 +320,7 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 	var checkpoint *costCheckpoint
 	if llm.RequestCostSource(req.Adapter) != "" {
 		var err error
-		checkpoint, err = beginCostGeneration(req, rowID)
+		checkpoint, err = beginCostGeneration(req, rowID, observed)
 		if err != nil {
 			return zero, err
 		}
@@ -433,19 +436,19 @@ func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[
 		}
 	}()
 	req.Paths.LLMTasksDir = lock.root
-	return loadStructuredLocked(ctx, req, decode)
-}
-
-func loadStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], bool, error) {
-	var zero Result[T]
 	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
 	if err != nil || !ok {
-		return zero, ok, err
+		return result, ok, err
 	}
+	return loadStructuredLocked(ctx, req, decode, meta)
+}
+
+func loadStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T], meta Metadata) (Result[T], bool, error) {
+	var zero Result[T]
 	if err := ValidateMetadata(meta, req, adapterName(req.Adapter)); err != nil {
 		return zero, true, err
 	}
-	if llm.RequestCostSource(req.Adapter) != "" || meta.RequestCostEvidence != nil || meta.Adapter == "openai_api" {
+	if (meta.Status == StatusSucceeded || meta.Status == StatusFailedIsolated) && (llm.RequestCostSource(req.Adapter) != "" || meta.RequestCostEvidence != nil || meta.Adapter == "openai_api" || meta.RequestCostCheckpoint != nil) {
 		overlayCostMetadata(req.Paths, req.TaskID, req.RunID, &meta)
 	}
 	switch meta.Status {

@@ -121,6 +121,18 @@ func TestRequestCostResetRetainsMetadataPrefixAfterMissingSidecar(t *testing.T) 
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	checkMissing := func(e *llm.RequestCostEvidence) {
+		t.Helper()
+		requireCostAttempts(t, e, "A", "B")
+		if !slices.Contains(e.Gaps, llm.CostGapCheckpoint) || slices.Contains(e.Gaps, llm.CostGapConflict) {
+			t.Fatalf("missing sidecar gaps: %v", e.Gaps)
+		}
+	}
+	got, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !got.Value.OK {
+		t.Fatalf("load: %v", err)
+	}
+	checkMissing(got.Draft.Response.RequestCostEvidence)
 	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +140,7 @@ func TestRequestCostResetRetainsMetadataPrefixAfterMissingSidecar(t *testing.T) 
 	if gap != "" {
 		t.Fatalf("preserved checkpoint gap=%s", gap)
 	}
-	requireCostAttempts(t, preserved.Evidence, "A", "B")
+	checkMissing(preserved.Evidence)
 	if preserved.GenerationsObserved < 1 || preserved.OmittedGenerations < 1 {
 		t.Fatal("metadata-only known generation reported as zero")
 	}
@@ -152,7 +164,7 @@ func TestRequestCostResetRetainsMetadataPrefixAfterMissingSidecar(t *testing.T) 
 func TestRequestCostInterruptionAndFinalBeforeLedger(t *testing.T) {
 	a := newLifecycleCostAdapter()
 	req := lifecycleRequest(t, newLifecycleStore(), a)
-	if _, err := beginCostGeneration(req, "interrupted"); err != nil {
+	if _, err := beginCostGeneration(req, "interrupted", nil); err != nil {
 		t.Fatal(err)
 	}
 	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("C", `{"ok":true}`)})
@@ -402,7 +414,7 @@ func obstructCostDirectory(t *testing.T, path string) func() {
 
 func TestRequestCostFinalizationFailureKeepsPendingCheckpoint(t *testing.T) {
 	req := lifecycleRequest(t, nil, newLifecycleCostAdapter())
-	c, err := beginCostGeneration(req, "generation")
+	c, err := beginCostGeneration(req, "generation", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1737,4 +1749,43 @@ func TestRequestCostResetKeepsOnlyRecoverableAttempts(t *testing.T) {
 		t.Fatal("invalid record counted or valid history lost")
 	}
 	requireCostAttempts(t, got.Evidence, "A")
+}
+
+func TestRequestCostResetCombinesDisjointOmissions(t *testing.T) {
+	paths := Paths{LLMTasksDir: filepath.Join(t.TempDir(), "llm-tasks")}
+	c, err := newCostCheckpoint(paths, "task", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < llm.MaxRequestCostAttempts; i++ {
+		a := lifecycleCostResponse(fmt.Sprint(i), "").RequestCostEvidence.Attempts[0]
+		a.GenerationID = fmt.Sprint(i)
+		if !appendCostAttempt(c, a) {
+			t.Fatal("fixture did not fit")
+		}
+		c.Evidence.AttemptsObserved++
+	}
+	if err := writeCostCheckpoint(paths, c); err != nil {
+		t.Fatal(err)
+	}
+	e := llm.CloneRequestCostEvidence(c.Evidence)
+	extra := lifecycleCostResponse("extra", "").RequestCostEvidence.Attempts[0]
+	extra.GenerationID = "extra"
+	e.Attempts = []llm.RequestCostAttempt{extra}
+	e.Truncated = true
+	e.DroppedAttempts = 1
+	e.AttemptsObserved = 2
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "task", InputFingerprint: "old", RequestCostEvidence: e}
+	for range 2 {
+		if err := WriteMetadata(paths, meta); err != nil {
+			t.Fatal(err)
+		}
+		if err := ResetIfInputFingerprintChanged(paths, "task", "new"); err != nil {
+			t.Fatal(err)
+		}
+		saved, gap := readCostCheckpoint(paths, "task", "run", false)
+		if gap != "" || saved == nil || saved.Evidence.DroppedAttempts != 2 || saved.Evidence.AttemptsObserved != llm.MaxRequestCostAttempts+2 {
+			t.Fatal("disjoint omissions lost or counted twice")
+		}
+	}
 }

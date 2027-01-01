@@ -538,7 +538,9 @@ A reset refuses to overwrite a different run's retained history or pending
 generation. Before dispatch it atomically records a pending generation.
 Task IDs, nonempty run IDs, session row IDs and effective input fingerprints
 must be valid UTF-8 without control characters and at most 256 bytes each.
-A session row ID must be unique among retained generations. Invalid or reused
+The generation ID returned by `NewSessionRowID` must be unique among retained
+generations. This also applies in no-run mode, where the persisted
+`session_row_id` remains empty. Invalid or reused
 identifiers can block dispatch even with writable checkpoint storage. After return it
 writes the final checkpoint before ledger insertion or task output/metadata.
 If the pending write fails, no adapter call starts. A failed final write leaves
