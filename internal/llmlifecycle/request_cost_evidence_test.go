@@ -2109,3 +2109,46 @@ func TestRequestCostResetSkipsUnchangedSnapshot(t *testing.T) {
 		t.Fatal("unchanged snapshot rewritten")
 	}
 }
+
+func readCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCheckpoint, llm.CostEvidenceGap) {
+	c, gap, _ := loadCostCheckpoint(paths, taskID, runID, anyRun)
+	return c, gap
+}
+
+func TestRequestCostMetadataLossOverlapsVerifiedSuffix(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", "invalid")})
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("B", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	meta.RequestCostCheckpoint = nil
+	meta.RequestCostEvidence.Attempts[1] = llm.RequestCostAttempt{}
+	if err := WriteMetadata(req.Paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !cached.Value.OK {
+		t.Fatal(err)
+	}
+	e := cached.Draft.Response.RequestCostEvidence
+	requireCostAttempts(t, e, "A", "B")
+	if e.DroppedAttempts != 0 || e.AttemptsObserved != 2 || e.Truncated || !slices.Contains(e.Gaps, llm.CostGapInvalid) {
+		t.Fatal("verified suffix double counted")
+	}
+	req.InputFingerprint = "after"
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, req.InputFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("C", `{"ok":true}`)})
+	got, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCostAttempts(t, got.Draft.Response.RequestCostEvidence, "A", "B", "C")
+}

@@ -125,29 +125,43 @@ func isCostDigest(s string) bool {
 	return err == nil
 }
 
-func readCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCheckpoint, llm.CostEvidenceGap) {
+func loadCostCheckpoint(paths Paths, taskID, runID string, anyRun bool) (*costCheckpoint, llm.CostEvidenceGap, error) {
 	p, err := paths.RequestCostCheckpoint(taskID)
 	if err != nil {
-		return nil, llm.CostGapCheckpoint
+		return nil, llm.CostGapCheckpoint, err
 	}
 	info, err := os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, llm.CostGapCheckpoint
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, llm.CostGapCheckpoint, nil
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		err = &os.PathError{Op: "read", Path: p, Err: os.ErrInvalid}
+	}
+	if err != nil {
+		return nil, llm.CostGapCheckpoint, err
 	}
 	// A replacement FIFO must not block while we hold the task lock.
 	f, err := os.OpenFile(p, os.O_RDONLY|checkpointReadFlags, 0) // #nosec G304 -- path is derived from the caller-owned root.
 	if err != nil {
-		return nil, llm.CostGapCheckpoint
+		return nil, llm.CostGapCheckpoint, err
 	}
 	defer f.Close()
 	info, err = f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, llm.CostGapCheckpoint
+	if err == nil && !info.Mode().IsRegular() {
+		err = &os.PathError{Op: "read", Path: p, Err: os.ErrInvalid}
+	}
+	if err != nil {
+		return nil, llm.CostGapCheckpoint, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, llm.MaxRequestCostEvidenceBytes+1))
 	if err != nil {
-		return nil, llm.CostGapCheckpoint
+		return nil, llm.CostGapCheckpoint, err
 	}
+	c, gap := decodeCostCheckpoint(paths, taskID, runID, anyRun, b)
+	return c, gap, nil
+}
+
+func decodeCostCheckpoint(paths Paths, taskID, runID string, anyRun bool, b []byte) (*costCheckpoint, llm.CostEvidenceGap) {
 	if len(b) > llm.MaxRequestCostEvidenceBytes {
 		return nil, llm.CostGapOverflow
 	}
@@ -311,11 +325,14 @@ func mergeCostObservations(c *costCheckpoint, other *llm.RequestCostEvidence) {
 	// Rejected metadata records were still present in that snapshot, so
 	// its existing omissions are disjoint. Prior checkpoint omissions may
 	// overlap both sets and must not be counted again on repeated recovery.
-	dropped := llm.SaturatingCostAdd(e.DroppedAttempts, omitted)
+	// A longer verified prefix may already contain the metadata omissions.
+	suffix := uint64(max(0, len(c.Evidence.Attempts)-len(e.Attempts)))
+	unseen := e.DroppedAttempts - min(suffix, e.DroppedAttempts)
+	dropped := llm.SaturatingCostAdd(unseen, omitted)
 	c.Evidence.DroppedAttempts = max(c.Evidence.DroppedAttempts, dropped)
 	known := llm.SaturatingCostAdd(uint64(len(c.Evidence.Attempts)), c.Evidence.DroppedAttempts)
 	c.Evidence.AttemptsObserved = max(c.Evidence.AttemptsObserved, e.AttemptsObserved, known)
-	c.Evidence.Truncated = c.Evidence.Truncated || e.Truncated
+	c.Evidence.Truncated = c.Evidence.Truncated || (e.Truncated && (suffix == 0 || unseen > 0))
 	validateCostAttemptIdentities(c)
 	reconcileKnownCostGenerations(c)
 }
@@ -394,7 +411,10 @@ func reconcileCostCheckpoint(paths Paths, taskID, runID string, meta *Metadata, 
 	// sidecar first. A binding is only a reference to a checkpoint: syntactic
 	// validity alone cannot authorize replacing an existing checkpoint under
 	// another run identity, including with an invented empty/no-run scope.
-	c, gap := readCostCheckpoint(paths, taskID, runID, true)
+	c, gap, readErr := loadCostCheckpoint(paths, taskID, runID, true)
+	if readErr != nil {
+		return nil, &TaskError{status: StatusFailedBlocking, err: fmt.Errorf("llmlifecycle: read request-cost checkpoint: %w", readErr)}
+	}
 	if c != nil && !anyRun && c.RunID != runID {
 		if c.Pending != nil || c.GenerationsObserved > 0 || len(c.Generations) > 0 || len(c.Evidence.Attempts) > 0 || c.Evidence.AttemptsObserved > 0 || c.Evidence.DroppedAttempts > 0 {
 			return nil, errForeignCostHistory
@@ -528,7 +548,7 @@ func beginCostGeneration(req Request, id string, observed *Metadata) (*costCheck
 	}
 	c, err := reconcileCostCheckpoint(req.Paths, req.TaskID, req.RunID, observed, false)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("llmlifecycle: checkpoint before dispatch: %w", err)
 	}
 	fingerprint := effectiveInputFingerprint(req, adapterName(req.Adapter))
 	if !llm.SafeCostString(id, 256) || !llm.SafeCostString(fingerprint, 256) {
@@ -554,7 +574,7 @@ func beginCostGeneration(req Request, id string, observed *Metadata) (*costCheck
 	}
 	c.Pending = &pendingCostGeneration{GenerationID: id, InputFingerprint: fingerprint}
 	if err := writeCostCheckpoint(req.Paths, c); err != nil {
-		return nil, fmt.Errorf("llmlifecycle: checkpoint before dispatch: %w", err)
+		return nil, &TaskError{status: StatusFailedBlocking, err: fmt.Errorf("llmlifecycle: checkpoint before dispatch: %w", err)}
 	}
 	return c, nil
 }
@@ -615,19 +635,19 @@ var errForeignCostHistory = errors.New("llmlifecycle: refusing to replace reques
 func overlayCostMetadata(paths Paths, taskID, runID string, meta *Metadata) {
 	c, err := reconcileCostCheckpoint(paths, taskID, runID, meta, false)
 	if err != nil {
+		gap := llm.CostGapCheckpoint
 		if errors.Is(err, errForeignCostHistory) {
-			scope, scopeErr := artifactCostScope(paths)
-			if scopeErr == nil && recoverableTaskObservations(*meta, scope, strings.TrimSpace(taskID)) && meta.RequestCostEvidence.RunID == runID {
-				e := llm.CloneRequestCostEvidence(meta.RequestCostEvidence)
-				e.Gaps = llm.AddCostGap(e.Gaps, llm.CostGapScope)
-				e.AttemptCountExact = false
-				meta.RequestCostEvidence = e
-			} else {
-				meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapScope)
-			}
-			return
+			gap = llm.CostGapScope
 		}
-		meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(llm.CostGapCheckpoint)
+		scope, scopeErr := artifactCostScope(paths)
+		if scopeErr == nil && recoverableTaskObservations(*meta, scope, strings.TrimSpace(taskID)) && meta.RequestCostEvidence.RunID == runID {
+			e := llm.CloneRequestCostEvidence(meta.RequestCostEvidence)
+			e.Gaps = llm.AddCostGap(e.Gaps, gap)
+			e.AttemptCountExact = false
+			meta.RequestCostEvidence = e
+		} else {
+			meta.RequestCostEvidence = llm.UnknownRequestCostEvidence(gap)
+		}
 		return
 	}
 	meta.RequestCostEvidence = llm.CloneRequestCostEvidence(c.Evidence)

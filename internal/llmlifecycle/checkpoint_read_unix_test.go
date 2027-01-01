@@ -3,7 +3,9 @@
 package llmlifecycle
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,5 +79,42 @@ func TestRequestCostWriteIgnoresFixedTemporaryFIFO(t *testing.T) {
 	c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
 	if gap != "" || c == nil || c.Pending == nil || c.Pending.GenerationID != "new" {
 		t.Fatal("new checkpoint unavailable")
+	}
+}
+
+func TestRequestCostUnreadableCheckpointIsNotReplaced(t *testing.T) {
+	a := newLifecycleCostAdapter()
+	req := lifecycleRequest(t, newLifecycleStore(), a)
+	a.Queue(llm.FakeResult{Response: lifecycleCostResponse("A", `{"ok":true}`)})
+	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := req.Paths.RequestCostCheckpoint(req.TaskID)
+	before, err := os.ReadFile(path) // #nosec G304 -- temporary fixture.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+		t.Skip("privileged runner")
+	} // #nosec G304 -- temporary fixture.
+	got, ok, err := LoadStructured(context.Background(), req, decodeLifecyclePayload)
+	if err != nil || !ok || !got.Value.OK {
+		t.Fatal("cache not reusable")
+	}
+	if err := ResetIfInputFingerprintChanged(req.Paths, req.TaskID, "changed"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("reset: %v", err)
+	}
+	if _, err := beginCostGeneration(req, "another", nil); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path) // #nosec G304 -- temporary fixture.
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("checkpoint replaced")
 	}
 }

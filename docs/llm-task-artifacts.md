@@ -398,6 +398,9 @@ neither improve nor worsen it.
 
 ## Resume Rules
 
+Every durable task requires a writable advisory lock location for execution,
+cache hits and reset, including adapters that produce no cost observations.
+
 Resume starts at the first task that cannot be reused:
 
 - Load a matching `succeeded` selection task instead of rerunning selection.
@@ -524,7 +527,7 @@ Gateway and custom routes remain unverified. Entering `Client.Do`
 means `possibly_dispatched`, including network errors; it does not prove a free
 request. A pre-dispatch failure is recorded separately.
 
-The lifecycle holds the same fail-fast advisory task lock across cache checking,
+As described in [Resume Rules](#resume-rules), the lifecycle holds the same fail-fast advisory task lock across cache checking,
 checkpoint updates, invocation and metadata, including no-run mode. Reset uses
 that lock too. Processes sharing the CLI data root coordinate through
 `locks/tasks/` using the resolved artifact directory and task ID. Prune removes

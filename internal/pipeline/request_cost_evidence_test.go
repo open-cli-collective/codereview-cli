@@ -1,13 +1,18 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/reviewplan"
+	"github.com/open-cli-collective/codereview-cli/internal/statepaths"
 )
 
 func TestDirectOpenAIAndCodexCannotUseLegacyAggregateEstimator(t *testing.T) {
@@ -104,5 +109,47 @@ func TestTaskResumeSkipsReservedMetadata(t *testing.T) {
 		if err != nil || found != (sub == "ordinary") {
 			t.Fatalf("%s: found=%v err=%v", sub, found, err)
 		}
+	}
+}
+
+type checkpointAdapter struct{ *llm.FakeAdapter }
+
+func (*checkpointAdapter) RequestCostEvidenceSource() string { return "openai_responses" }
+
+func TestRequestCostResumeAfterCheckpointFailure(t *testing.T) {
+	ctx := context.Background()
+	store := openPipelineStore(t)
+	defer closeStore(t, store)
+	provider, req := dryRunHarness(t)
+	layout := statepaths.NewLayout(t.TempDir(), t.TempDir())
+	run := allocateDryRunForProvider(t, store, layout, provider, req, "run-checkpoint", fixedNow().Add(-time.Minute))
+	a := &checkpointAdapter{&llm.FakeAdapter{NameValue: "fake-llm"}}
+	a.Queue(fakeLLMResult("summary", discussionSummaryJSON(nil, nil), 8, 2))
+	a.Queue(fakeLLMResult("selection", selectionJSON("harness:reviewer", "main.go"), 10, 2))
+	a.Queue(fakeLLMResult("reviewer", findingsJSON("harness:reviewer", "main.go", "major", 2, "Fix this"), 20, 4))
+	a.Queue(fakeLLMResult("rollup", rollupJSON("comment", []string{"finding-1"}), 30, 6))
+	opts := Options{Provider: provider, Adapter: a, Store: store, Layout: layout, Now: fixedNow, NewRunID: func() string { t.Fatal("new run"); return "" }, NewSessionRowID: sequence("session"), NewFindingID: findingSequence("finding"), NewActionID: actionSequence(), MaxConcurrency: 1}
+	path, err := lifecyclePaths(ArtifactPathsFromDir(run.ArtifactPath)).RequestCostCheckpoint(orchestratorRollupStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dryRunForTest(ctx, opts, req); !errors.Is(err, errLLMTaskFailedBlocking) {
+		t.Fatalf("first failure: %v", err)
+	}
+	stored, err := store.GetRun(ctx, run.RunID)
+	if err != nil || stored.Outcome == nil || *stored.Outcome != ledger.OutcomeIncomplete || len(a.Requests()) != 3 {
+		t.Fatalf("incomplete run: %v calls=%d", err, len(a.Requests()))
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	opts.NewFindingID = findingSequence("finding")
+	opts.NewActionID = actionSequence()
+	result, err := dryRunForTest(ctx, opts, req)
+	if err != nil || result.Run.RunID != run.RunID || len(a.Requests()) != 4 {
+		t.Fatalf("resume: %v calls=%d", err, len(a.Requests()))
 	}
 }
