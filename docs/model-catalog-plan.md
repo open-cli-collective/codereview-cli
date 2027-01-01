@@ -56,3 +56,64 @@ build's own test hook passed. OpenAI context-banded estimates remain unknown
 when usage metadata cannot identify the applicable band; the published rows
 are still visible through `catalog show`. Fast and ultrafast rows describe
 verified capabilities, while only adapter mappings can consume them.
+
+## Request-pricing schema and activation gate
+
+Catalog schema 2 appends five pricing CSV columns, in order: `runtime_id`,
+`observed_service_tiers`, `input_tokens_min_inclusive`,
+`input_tokens_max_exclusive`, and `rate_application`. The schema-1 reader keeps
+its original exact 11-column header and produces no request bindings. Schema 2
+requires the exact extended header, with no leading, trailing or quoted name
+whitespace. Schema-1 historical header/cell handling is preserved. Data cells
+keep their established whitespace trimming in either schema; header whitespace
+must never erase populated bindings or bounds. Released schema-1 clients read
+`main/internal/modelcatalog/data` directly. Keep that feed and the embedded
+default at schema 1 while the new reader rolls out. A failed explicit
+update preserves the installed snapshot. Test the opt-in snapshot from
+the checkout root without replacing the installed catalog.
+
+```sh
+cr --catalog internal/modelcatalog/testdata/v2 catalog show --json
+```
+
+All five metadata cells blank or null means legacy/display-only. A complete
+binding requires a supported runtime, exact observed tier spellings, a
+nonnegative decimal int64 minimum, and `whole_request`; an absent maximum means
+unbounded only within that complete binding. The short and long rows must form
+matching `[0,B)` and `[B,unbounded)` intervals, or an all row must span
+`[0,unbounded)`. Every supported raw-tier identity must be unambiguous. Bounds
+and rates are row data, including for explicit custom catalogs; the loader does
+not impose a provider-wide threshold or rate multiplier.
+
+The schema-2 example carries forward four GPT-6 Luna bindings with the same
+model, speed, band and literal rates as the reviewed migration fixture.
+The short band includes 272000 input tokens and the long band starts at
+272001. Standard matches observed `default` and Fast matches `fast` or
+`priority`. Other models retain their price rows without request bindings.
+Do not transfer thresholds or billing rules between model IDs simply
+because their bands or prices look alike.
+
+The frozen migration fixture exercises the original 24 bindings, including
+Ultrafast. It reuses the schema-1 models, defaults and runtimes and replaces
+only the manifest and price file. Retired models stay out of the active catalog.
+
+`Catalog.PriceForRequest` uses the exact observed model and raw service tier,
+runtime, and one request's inclusive input count. It returns a detached row and
+catalog schema/revision/digest, never an aggregate estimate. `Catalog.Digest`
+is the full SHA-256 of the exact five-file snapshot, including local snapshots
+without manifest checksums; the human revision alone is not sufficient identity.
+All price accessors deep-copy bindings, tiers, numeric bounds and rate pointers.
+`catalog show --json` exposes those binding semantics and the full digest.
+
+No production estimator is activated by metadata. Legacy aggregate Usage cannot
+consume request-bound rows even when `context_band=all`. A later request-cost
+integration must independently establish official global OpenAI API endpoint
+scope, known input/cache/output categories, every dispatch (including retries),
+complete history and a persisted evidence/catalog basis. Custom gateways,
+regional endpoints, subscription runtimes and aggregate-only old records cannot
+inherit these bindings. Selection does not validate model context capacity or
+include non-token tool charges. A future result is a public list-price token
+estimate, not an invoice total.
+
+Source and test changes for this schema are subject to separate runtime
+verification; the earlier executed evidence above does not cover this slice.
