@@ -1718,7 +1718,8 @@ Validate `schema_version` before reading the result. Each `next` entry omits
 ```
 
 An inspection step with `reason` set to `guidance_unavailable` indicates
-that the reviewer could not read the repository guidance.
+that the base branch’s `.codereview/agents/` definitions were unreadable or
+invalid. Check that directory first. This failure occurs before reviewers run.
 
 Version 1 uses the following values.
 
@@ -1744,9 +1745,10 @@ runs, only an approval or empty diff can disambiguate a stale incomplete
 status. Complete reviewer rows alone cannot establish whether coverage
 for unassigned files was lost.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
-includes a comment with no evidence of inspection state or a finding-free
-change request without explicit evidence of unavailable
-repository guidance. Save such reports with `--include-decision-context`.
+includes a finding-free change request without evidence of unavailable
+repository guidance. For comments and change requests, preview requires
+`--include-decision-context` to confirm complete inspection. Even complete
+reviewer rows cannot rule out missing coverage for unassigned files. Save such reports with `--include-decision-context`.
 An unreadable file also exits 1 with no preview. Scripts should validate
 stdout as preview JSON before interpreting a review result.
 Preview explains the saved event and does not check the current PR state.

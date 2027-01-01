@@ -80,7 +80,7 @@ func TestPreviewReplaysPlannerWithoutChangingReport(t *testing.T) {
 		{"coverage", reviewplan.Request{RunSummary: reviewplan.RunSummary{ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "partial", Status: "incomplete_skipped"}}}}, "comment", []reviewplan.NextStep{{Action: "investigate_inspection", ReviewerIDs: []string{"partial"}}}, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			raw := dryReport(t, tt.req, tt.failOn, tt.req.Preflight)
+			raw := dryReport(t, tt.req, tt.failOn, tt.req.Preflight || tt.outcome == "comment" || tt.outcome == "request_changes")
 			snapshot := bytes.Clone(raw)
 			got, err := DecodePreview(raw)
 			if err != nil {
@@ -144,7 +144,7 @@ func TestPreviewUsesKeptIDsOnly(t *testing.T) {
 func TestPreviewClassifiesOnlyStructuredKinds(t *testing.T) {
 	req := reviewplan.Request{Findings: []review.Finding{previewFinding("repair", review.SeverityMajor), previewFinding("prove", review.SeverityBlocking), previewFinding("other", review.SeverityMajor)}}
 	var report map[string]any
-	if err := json.Unmarshal(dryReport(t, req, false), &report); err != nil {
+	if err := json.Unmarshal(dryReport(t, req, false, true), &report); err != nil {
 		t.Fatal(err)
 	}
 	for i, k := range []string{"defect", "evidence", "unknown"} {
@@ -372,7 +372,7 @@ func TestPreviewRequiresConsistentCommentCoverage(t *testing.T) {
 		if test.id == "checks" {
 			req.RunSummary.SelectedReviewers = []string{test.id}
 		}
-		raw := dryReport(t, req, false)
+		raw := dryReport(t, req, false, test.id == "checks")
 		got, err := DecodePreview(raw)
 		if err != nil || got.Outcome != "comment" || got.Incomplete != (test.id == "unassigned") {
 			t.Fatalf("%#v %v", got, err)
@@ -418,6 +418,37 @@ func TestPreviewRejectsTruncatedCoverage(t *testing.T) {
 		}
 		if _, err := DecodePreview(data); err == nil {
 			t.Fatalf("accepted truncated coverage, context=%v", context)
+		}
+	}
+}
+
+func TestPreviewCompleteRowsCannotRuleOutLostUnassignedScope(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		req := reviewplan.Request{RunSummary: reviewplan.RunSummary{
+			SelectedReviewers: []string{"checks"},
+			ReviewerCoverage:  []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad"}, {AgentID: "unassigned", Status: "incomplete_unassigned"}},
+		}}
+		if blocked {
+			req.Findings = []review.Finding{previewFinding("one", review.SeverityBlocking)}
+		}
+		for _, context := range []bool{true, false} {
+			raw := dryReport(t, req, false, context)
+			got, err := DecodePreview(raw)
+			if err != nil || !got.Incomplete {
+				t.Fatalf("%#v %v", got, err)
+			}
+			var report ReviewDryRun
+			if err := json.Unmarshal(raw, &report); err != nil {
+				t.Fatal(err)
+			}
+			report.Summary.Run.ReviewerCoverage = report.Summary.Run.ReviewerCoverage[:1]
+			data, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodePreview(data); err == nil {
+				t.Fatal("accepted lost unassigned scope")
+			}
 		}
 	}
 }

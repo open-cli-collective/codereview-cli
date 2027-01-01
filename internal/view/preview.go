@@ -22,7 +22,7 @@ type DecisionContext struct {
 	GuidanceUnavailable bool     `json:"guidance_unavailable,omitempty"`
 	FailedReviewers     []string `json:"failed_reviewers,omitempty"`
 	RetainedIDs         []string `json:"retained_finding_ids"`
-	Incomplete          bool     `json:"incomplete"`
+	Incomplete          *bool    `json:"incomplete"`
 }
 
 // IncludeDecisionContext adds the accepted rollup partition to opt-in JSON only.
@@ -41,7 +41,7 @@ func (r *ReviewDryRun) IncludeDecisionContext(result pipeline.Result, preflight 
 			ids = append(ids, f.FindingID.String())
 		}
 	}
-	r.DecisionContext = &DecisionContext{Command: command, GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: result.Plan.Incomplete}
+	r.DecisionContext = &DecisionContext{Command: command, GuidanceUnavailable: result.Plan.GuidanceUnavailable, RetainedIDs: ids, Incomplete: new(result.Plan.Incomplete)}
 	for _, f := range result.Plan.Summary.Run.ReviewerFailures {
 		r.DecisionContext.FailedReviewers = append(r.DecisionContext.FailedReviewers, f.AgentID)
 	}
@@ -281,15 +281,17 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	if err != nil {
 		return empty, err
 	}
-	if r.Context == nil && outcome == reviewplan.OutcomeComment && !p.Incomplete && len(produced) == 0 {
-		return empty, errors.New("comment has no inspection evidence: save a report with --include-decision-context")
+	// Complete rows alone cannot rule out a missing unassigned obligation.
+	// Only approval and no-diff plans exclude incomplete inspection by construction.
+	if r.Context == nil && !p.Incomplete && (outcome == reviewplan.OutcomeComment || outcome == reviewplan.OutcomeRequestChanges) {
+		return empty, errors.New("missing explicit inspection state: save a report with --include-decision-context")
 	}
 	if r.Context != nil {
 		c := r.Context
 		if c.Command != "review" && c.Command != "preflight" {
 			return empty, errors.New("missing or unknown review command")
 		}
-		if p.Incomplete != c.Incomplete || (r.Run.Outcome == "incomplete") != (c.Command == "preflight" && c.Incomplete) {
+		if c.Incomplete == nil || p.Incomplete != *c.Incomplete || (r.Run.Outcome == "incomplete") != (c.Command == "preflight" && *c.Incomplete) {
 			return empty, errors.New("inspection state conflicts with decision context")
 		}
 	} else if r.Run.Outcome == "incomplete" {

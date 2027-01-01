@@ -13,6 +13,7 @@ import (
 )
 
 const previewFixture = `{
+    "decision_context":{"command":"review","retained_finding_ids":["f1"],"incomplete":false},
     "run":{"post_mode":"dry_run","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","outcome":"dry_run"},
     "summary":{"reviewers":[{"name":"checker","findings":1}],"run":{}},
     "actions":[{"id":"s","kind":"submit_review","status":"planned_only","required":true,"payload":{"event":"request_changes","body":"omitted content"}}],
@@ -38,7 +39,8 @@ func TestPreviewOffline(t *testing.T) {
 	}
 	partial := strings.Replace(previewFixture, `"outcome":"dry_run"`, `"outcome":"incomplete"`, 1)
 	partial = strings.Replace(partial, `"run":{}`, `"run":{"reviewer_coverage":[{"agent_id":"checker","status":"incomplete_failed"}]}`, 1)
-	partial = strings.Replace(partial, `"fail_on_triggered"`, `"decision_context":{"command":"preflight","retained_finding_ids":["f1"],"incomplete":true},"fail_on_triggered"`, 1)
+	partial = strings.Replace(partial, `"command":"review"`, `"command":"preflight"`, 1)
+	partial = strings.Replace(partial, `"incomplete":false`, `"incomplete":true`, 1)
 	code, out, _ = runCR(partial, "preview", "-")
 	if code != exitcode.Failure || !strings.Contains(out, "Investigate incomplete inspection") {
 		t.Fatalf("%d, %q", code, out)
@@ -50,6 +52,7 @@ func TestPreviewRejectsConflictingOrMalformedReports(t *testing.T) {
 	for _, bad := range []string{
 		"{}",
 		previewFixture + "{}",
+		strings.Replace(previewFixture, `"incomplete":false`, `"incomplete":null`, 1),
 		strings.Replace(previewFixture, `"status":"planned_only"`, `"status":"posted"`, 1),
 		strings.Replace(previewFixture, `"post_mode":"dry_run"`, `"post_mode":"live"`, 1),
 		strings.Replace(previewFixture, `"event":"request_changes"`, `"event":"approve"`, 1),
