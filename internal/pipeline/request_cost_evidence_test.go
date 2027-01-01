@@ -1,6 +1,9 @@
 package pipeline
 
 import (
+	"github.com/open-cli-collective/codereview-cli/internal/llmlifecycle"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -11,8 +14,13 @@ func TestDirectOpenAIAndCodexCannotUseLegacyAggregateEstimator(t *testing.T) {
 	in, out := 1_000_000, 1_000_000
 	// The synthetic choice is deliberately priced by the legacy all-band
 	// catalog: runtime provenance, rather than a model-prefix guess, must block it.
+	draft := sessionDraft{Adapter: "claude_cli", Model: "claude-sonnet-5-6", Response: llm.Response{Usage: llm.Usage{TokensIn: &in, TokensOut: &out, Speed: "standard"}}}
+	control := workstreamUsageFromTotalsForCatalog("reviewer", draftWorkstreamTotals(draft), catalog)
+	if control.CostUSD == nil || !control.CostEstimated || *control.CostUSD != 12 {
+		t.Fatalf("missing positive control: %#v", control)
+	}
 	for _, adapter := range []string{"openai_api", "codex_cli"} {
-		draft := sessionDraft{Adapter: adapter, Model: "claude-sonnet-5", Response: llm.Response{Usage: llm.Usage{TokensIn: &in, TokensOut: &out, Speed: "standard"}}}
+		draft.Adapter = adapter
 		got := workstreamUsageFromTotalsForCatalog("reviewer", draftWorkstreamTotals(draft), catalog)
 		if got.CostUSD != nil || got.CostEstimated {
 			t.Fatalf("%s gained legacy pricing: %#v", adapter, got)
@@ -46,5 +54,31 @@ func TestRequestCostPrimaryRepairHistoriesStayDetachedAndUnpriced(t *testing.T) 
 	duplicate := combineReviewerWorkstreamTotals([]sessionDraft{drafts[0], drafts[0]})
 	if workstreamUsageFromTotalsForCatalog("reviewer", duplicate, nil).CostUSD != nil {
 		t.Fatal("duplicate snapshot charged")
+	}
+}
+
+func TestRequestCostMalformedCacheDoesNotOverrideReportedCost(t *testing.T) {
+	paths := llmlifecycle.Paths{LLMTasksDir: t.TempDir()}
+	path, err := paths.Metadata("task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"schema_version":4,"task_id":"task","adapter":"claude_cli","model":"claude-sonnet-5-6","cost_usd":0.25,"request_cost_evidence":"malformed"}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok, err := llmlifecycle.ReadMetadata(paths, "task")
+	if err != nil || !ok || meta.RequestCostEvidence == nil || len(meta.RequestCostEvidence.Gaps) == 0 {
+		t.Fatalf("expected unknown cost envelope, err=%v", err)
+	}
+	draft := llmlifecycle.SessionDraftFromMetadata(meta)
+	for _, totals := range []workstreamTotals{draftWorkstreamTotals(draft), combineReviewerWorkstreamTotals([]sessionDraft{draft})} {
+		got := workstreamUsageFromTotalsForCatalog("reviewer", totals, nil)
+		if got.CostUSD == nil || *got.CostUSD != 0.25 || got.CostEstimated {
+			t.Fatalf("lost reported cost: %#v", got)
+		}
 	}
 }

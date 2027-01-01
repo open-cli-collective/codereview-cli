@@ -257,7 +257,9 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 	if cost != nil {
 		// Clearing GetBody blocks consumed-body transport/redirect replay for
 		// the owned client. Injected clients remain explicitly opaque.
-		httpReq.GetBody = nil
+		if cost.TransportMode == "single_send_v1" {
+			httpReq.GetBody = nil
+		}
 		if err := ctx.Err(); err != nil {
 			return "", Response{}, err
 		}
@@ -275,10 +277,6 @@ func (a *APIAdapter) execute(ctx context.Context, req Request) (sessionID string
 		return "", Response{}, err
 	}
 	defer httpResp.Body.Close()
-	if cost != nil {
-		status := httpResp.StatusCode
-		cost.HTTPStatus = &status
-	}
 	responseBody, err := readAPIResponseBody(httpResp.Body)
 	if err != nil {
 		if cost != nil {

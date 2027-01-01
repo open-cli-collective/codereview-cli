@@ -360,8 +360,9 @@ func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Dec
 		}
 		draft.Response.RequestCostEvidence = llm.CloneRequestCostEvidence(checkpoint.Evidence)
 		if finalErr != nil {
-			endProgress(progressSpan, finalErr, ProgressResult{Usage: draft.Response.Usage})
-			return Result[T]{Draft: draft}, errors.Join(runErr, fmt.Errorf("llmlifecycle: finalize request-cost checkpoint: %w", finalErr))
+			// The durable pending marker still records uncertainty. Commit
+			// validated output without claiming an unwritten checkpoint.
+			checkpoint = nil
 		}
 	}
 
@@ -677,12 +678,16 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (re
 	if strings.TrimSpace(meta.InputFingerprint) == strings.TrimSpace(fingerprint) {
 		return nil
 	}
-	checkpoint, err := reconcileCostCheckpoint(paths, taskID, "", &meta, true)
-	if err != nil {
-		return err
-	}
-	if err := writeCostCheckpoint(paths, checkpoint); err != nil {
-		return fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)
+	// A sidecar survives removal of the task directory. Reconcile only
+	// when deleting metadata could lose the sole copy of observations.
+	if meta.RequestCostEvidence != nil || meta.RequestCostCheckpoint != nil {
+		checkpoint, err := reconcileCostCheckpoint(paths, taskID, "", &meta, true)
+		if err != nil {
+			return err
+		}
+		if err := writeCostCheckpoint(paths, checkpoint); err != nil {
+			return fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)
+		}
 	}
 	taskDir, err := paths.TaskDir(taskID)
 	if err != nil {

@@ -223,21 +223,51 @@ func TestOpenAIOwnedClientStopsRedirectsAndHasNoReplayBody(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		_, _ = io.WriteString(w, costWire)
 	}))
-	original := a.httpClient
-	// Inspect the outgoing GetBody through a test-only opaque wrapper. The
-	// wrapper is intentionally NOT eligible as a single-send producer.
-	a.httpClient = &http.Client{Transport: costRoundTrip(func(r *http.Request) (*http.Response, error) {
+	// Observe the owned request immediately before it reaches the transport.
+	original := a.httpClient.Transport
+	a.httpClient.Transport = costRoundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.GetBody != nil {
-			t.Error("replayable body")
+			t.Error("owned client exposed a replayable body")
 		}
-		return original.Transport.RoundTrip(r)
-	})}
+		return original.RoundTrip(r)
+	})
 	_, response, err := a.execute(context.Background(), Request{Model: "requested"})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || oneCostAttempt(t, response).TransportMode != "single_send_v1" {
+		t.Fatalf("owned request: %v", err)
 	}
-	if oneCostAttempt(t, response).TransportMode != "opaque" {
-		t.Fatal("test wrapper inherited owned trust")
+}
+
+func TestOpenAIInjectedClientRetainsRedirectPolicy(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != http.MethodPost || !strings.Contains(string(body), "test-input") {
+					t.Errorf("redirect lost POST body: method=%s err=%v", r.Method, err)
+				}
+				if r.URL.Path != "/target" {
+					w.Header().Set("Location", "/target")
+					w.WriteHeader(status)
+					return
+				}
+				_, _ = io.WriteString(w, costWire)
+			}))
+			defer server.Close()
+			a, err := newAPIAdapter(apiOpenAI, APIOptions{APIKey: "synthetic-test-key", BaseURL: server.URL, HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, response, err := a.execute(context.Background(), Request{Model: "requested", Prompt: "test-input"})
+			if err != nil || calls.Load() != 2 {
+				t.Fatalf("calls=%d err=%v", calls.Load(), err)
+			}
+			attempt := oneCostAttempt(t, response)
+			if attempt.TransportMode != "opaque" || response.RequestCostEvidence.AttemptCountExact {
+				t.Fatal("injected transport acquired single-send provenance")
+			}
+		})
 	}
 }
 

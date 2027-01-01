@@ -509,8 +509,8 @@ only. No prompt, raw output, refusal/error body, URL, header or credential is
 copied into these observations.
 
 The adapter-owned OpenAI client uses a fresh pinned standard HTTP transport,
-disables redirects and clears the replay body. Caller-supplied clients remain
-opaque. Only the actual canonical global Responses destination qualifies as
+disables redirects and clears the replay body. Caller-supplied clients keep
+their redirect and replay policies and remain opaque. Only the actual canonical global Responses destination qualifies as
 `official_global`; gateway/custom routes remain unverified. Entering `Client.Do`
 means `possibly_dispatched`, including network errors; it does not prove a free
 request. A pre-dispatch failure is recorded separately.
@@ -523,9 +523,12 @@ by fingerprint resets and inside the same root covered by retention/purge.
 Before dispatch it atomically records a pending generation. After return it
 writes the final checkpoint before ledger insertion or task output/metadata.
 If the pending write fails, no adapter call starts. A failed final write leaves
-the on-disk pending marker as unknown. Cache loads never create generations or
-ledger rows. Reset reconciles metadata observations with the sidecar before
-removing metadata, retaining a known prefix even if the sidecar was lost.
+the pending marker intact. A validated result remains reusable, with an
+explicit checkpoint gap and no binding to the unwritten snapshot. Cache
+loads never create generations or ledger rows. Reset reconciles cost-bearing
+metadata with the sidecar before removing the task, retaining a known prefix
+even if the sidecar was lost. Without observations or a binding there is no
+checkpoint write on reset.
 
 Histories retain at most 64 attempts and 64 finalized generation descriptors,
 16 fixed gap reasons and 256 KiB encoded checkpoints. A 4 KiB reserve keeps room

@@ -3425,8 +3425,8 @@ type workstreamTotals struct {
 func draftWorkstreamTotals(draft sessionDraft) workstreamTotals {
 	return workstreamTotals{
 		requestHistories:    []*llm.RequestCostEvidence{llm.CloneRequestCostEvidence(draft.Response.RequestCostEvidence)},
-		blockLegacyEstimate: draft.Adapter == "openai_api" || draft.Adapter == "codex_cli" || draft.Response.RequestCostEvidence != nil,
-		unknownRequestCost:  draft.Adapter == "openai_api" || draft.Response.RequestCostEvidence != nil,
+		blockLegacyEstimate: draft.Adapter == "openai_api" || draft.Adapter == "codex_cli",
+		unknownRequestCost:  draft.Adapter == "openai_api",
 		model:               draft.Model,
 		usage:               draft.Response.Usage,
 		durationMS:          draft.Response.DurationMS,

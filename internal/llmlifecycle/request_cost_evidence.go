@@ -240,7 +240,9 @@ func appendCostAttempt(c *costCheckpoint, a llm.RequestCostAttempt) bool {
 	return true
 }
 func appendCostGeneration(c *costCheckpoint, g costGeneration) bool {
-	if len(c.Generations) >= maxCostGenerations || c.OmittedGenerations != 0 {
+	// An omitted descriptor can reflect interruption or recovery from
+	// metadata alone. Only the actual count and byte limits exhaust space.
+	if len(c.Generations) >= maxCostGenerations {
 		return false
 	}
 	c.Generations = append(c.Generations, g)

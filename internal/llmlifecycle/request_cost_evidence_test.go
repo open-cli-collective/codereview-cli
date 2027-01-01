@@ -160,6 +160,14 @@ func TestRequestCostInterruptionAndFinalBeforeLedger(t *testing.T) {
 	if !slices.Contains(got.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapInterrupted) {
 		t.Fatal("pending generation erased")
 	}
+	reloaded, issue := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+	if issue != "" || reloaded == nil || len(reloaded.Generations) != 1 || reloaded.OmittedGenerations != 1 || slices.Contains(reloaded.Evidence.Gaps, llm.CostGapOverflow) {
+		t.Fatalf("lost resumed descriptor or reported overflow: checkpoint=%#v gap=%q", reloaded, issue)
+	}
+	descriptor := reloaded.Generations[0]
+	if descriptor.GenerationID != got.Draft.RowID || descriptor.InputFingerprint != req.InputFingerprint || !isCostDigest(descriptor.EvidenceDigest) {
+		t.Fatalf("resumed descriptor = %#v", descriptor)
+	}
 	b := newLifecycleCostAdapter()
 	b.Queue(llm.FakeResult{SessionID: "reported", Response: lifecycleCostResponse("D", `{"ok":true}`)})
 	store := newLifecycleStore()
@@ -188,7 +196,7 @@ func TestRequestCostCheckpointFailurePreventsDispatchAndReset(t *testing.T) {
 	if _, err := RunStructured(context.Background(), req, decodeLifecyclePayload); err == nil || len(a.Requests()) != 0 {
 		t.Fatal("dispatched without pending checkpoint")
 	}
-	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: req.TaskID, InputFingerprint: "old"}
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: req.TaskID, InputFingerprint: "old", Adapter: "openai_api", RequestCostEvidence: lifecycleCostResponse("A", "").RequestCostEvidence}
 	if err := WriteMetadata(req.Paths, meta); err != nil {
 		t.Fatal(err)
 	}
@@ -810,5 +818,75 @@ func TestRequestCostSidecarOwnRawRunScopeMustBeValid(t *testing.T) {
 		} else if got != nil || gap != llm.CostGapScope {
 			t.Fatal("invalid sidecar run scope became authoritative")
 		}
+	}
+}
+
+func TestRequestCostFinalWriteFailurePreservesValidatedResult(t *testing.T) {
+	for _, noRun := range []bool{false, true} {
+		t.Run(fmt.Sprint(noRun), func(t *testing.T) {
+			a := newLifecycleCostAdapter()
+			a.Queue(llm.FakeResult{SessionID: "provider-A", Response: lifecycleCostResponse("A", `{"ok":true}`)})
+			store := newLifecycleStore()
+			req := lifecycleRequest(t, store, a)
+			if noRun {
+				req.AllowNoRunCache = true
+				req.RunID = ""
+				req.Store = nil
+			}
+			path, err := req.Paths.RequestCostCheckpoint(req.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := RunStructured(context.Background(), req, func(data []byte) (lifecyclePayload, error) {
+				// Fail the final atomic write after the pending marker is durable.
+				if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return decodeLifecyclePayload(data)
+			})
+			if err != nil || !got.Value.OK || got.Cached {
+				t.Fatalf("fresh result=%#v err=%v", got, err)
+			}
+			c, gap := readCostCheckpoint(req.Paths, req.TaskID, req.RunID, false)
+			if gap != "" || c.Pending == nil || c.Pending.GenerationID != got.Draft.RowID {
+				t.Fatalf("pending marker lost: %#v gap=%q", c, gap)
+			}
+			meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
+			if err != nil || !ok || meta.RequestCostCheckpoint != nil || meta.RequestCostEvidence == nil || !slices.Contains(meta.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
+				t.Fatalf("invalid binding or missing uncertainty: %#v err=%v", meta, err)
+			}
+			cached, err := RunStructured(context.Background(), req, decodeLifecyclePayload)
+			if err != nil || !cached.Cached || !cached.Value.OK || len(a.Requests()) != 1 || (!noRun && len(store.inserted) != 1) {
+				t.Fatalf("cache reuse=%t dispatches=%d rows=%d err=%v", cached.Cached, len(a.Requests()), len(store.inserted), err)
+			}
+			requireCostAttempts(t, cached.Draft.Response.RequestCostEvidence, "A")
+			if !slices.Contains(cached.Draft.Response.RequestCostEvidence.Gaps, llm.CostGapCheckpoint) {
+				t.Fatal("cache lost checkpoint gap")
+			}
+		})
+	}
+}
+
+func TestRequestCostResetSkipsCheckpointWithoutHistory(t *testing.T) {
+	paths := Paths{LLMTasksDir: t.TempDir()}
+	meta := Metadata{SchemaVersion: SchemaVersion, TaskID: "ordinary", Adapter: "claude_cli", InputFingerprint: "before"}
+	if err := WriteMetadata(paths, meta); err != nil {
+		t.Fatal(err)
+	}
+	path, err := paths.RequestCostCheckpoint(meta.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIfInputFingerprintChanged(paths, meta.TaskID, "after"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected checkpoint: %v", err)
+	}
+	if _, ok, err := ReadMetadata(paths, meta.TaskID); err != nil || ok {
+		t.Fatalf("task was not reset: %v", err)
 	}
 }
