@@ -1746,9 +1746,10 @@ status. Complete reviewer rows alone cannot establish whether coverage
 for unassigned files was lost.
 Invalid, inconsistent or ambiguous reports exit 2 without a preview. This
 includes a finding-free change request without evidence of unavailable
-repository guidance. For comments and change requests, preview requires
-`--include-decision-context` to confirm complete inspection. Even complete
-reviewer rows cannot rule out missing coverage for unassigned files. Save such reports with `--include-decision-context`.
+repository guidance. All comments and change requests require
+`--include-decision-context` for replay. The saved context preserves the
+expected reviewer scopes and inspection results. A visible failure alone
+cannot establish whether other gaps were lost. Save such reports with `--include-decision-context`.
 An unreadable file also exits 1 with no preview. Scripts should validate
 stdout as preview JSON before interpreting a review result.
 Preview explains the saved event and does not check the current PR state.

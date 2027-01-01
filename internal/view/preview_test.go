@@ -372,7 +372,7 @@ func TestPreviewRequiresConsistentCommentCoverage(t *testing.T) {
 		if test.id == "checks" {
 			req.RunSummary.SelectedReviewers = []string{test.id}
 		}
-		raw := dryReport(t, req, false, test.id == "checks")
+		raw := dryReport(t, req, false, true)
 		got, err := DecodePreview(raw)
 		if err != nil || got.Outcome != "comment" || got.Incomplete != (test.id == "unassigned") {
 			t.Fatalf("%#v %v", got, err)
@@ -434,7 +434,10 @@ func TestPreviewCompleteRowsCannotRuleOutLostUnassignedScope(t *testing.T) {
 		for _, context := range []bool{true, false} {
 			raw := dryReport(t, req, false, context)
 			got, err := DecodePreview(raw)
-			if err != nil || !got.Incomplete {
+			if !context && err == nil {
+				t.Fatal("accepted context-free comment or change request")
+			}
+			if context && (err != nil || !got.Incomplete) {
 				t.Fatalf("%#v %v", got, err)
 			}
 			var report ReviewDryRun
@@ -480,5 +483,26 @@ func TestPreviewRejectsOneLostGapAmongSeveral(t *testing.T) {
 		if _, err := DecodePreview(data); err == nil {
 			t.Fatal("accepted a lost gap")
 		}
+	}
+}
+
+func TestPreviewRejectsLostScopeAndInspection(t *testing.T) {
+	req := reviewplan.Request{RunSummary: reviewplan.RunSummary{SelectedReviewers: []string{"checks"}, ReviewerCoverage: []reviewplan.ReviewerCoverageSummary{{AgentID: "checks", Status: "complete_broad", Scope: []string{"main.go"}, InspectedFiles: []string{"main.go"}}}}}
+	raw := dryReport(t, req, false, true)
+	if _, err := DecodePreview(raw); err != nil {
+		t.Fatal(err)
+	}
+	var report ReviewDryRun
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	row := &report.Summary.Run.ReviewerCoverage[0]
+	row.Scope, row.InspectedFiles = nil, nil
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodePreview(data); err == nil {
+		t.Fatal("accepted missing scope and inspection")
 	}
 }

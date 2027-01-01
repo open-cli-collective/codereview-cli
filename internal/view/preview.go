@@ -29,14 +29,15 @@ type DecisionContext struct {
 }
 
 type coverageRecord struct {
-	AgentID string `json:"agent_id"`
-	Status  string `json:"status"`
+	Scope   []string `json:"scope,omitempty"`
+	AgentID string   `json:"agent_id"`
+	Status  string   `json:"status"`
 }
 
 func inspectionRecords(summary ReviewRunSummary) ([]coverageRecord, []string) {
 	var coverage []coverageRecord
 	for _, c := range summary.ReviewerCoverage {
-		coverage = append(coverage, coverageRecord{AgentID: c.AgentID, Status: c.Status})
+		coverage = append(coverage, coverageRecord{AgentID: c.AgentID, Status: c.Status, Scope: slices.Clone(c.Scope)})
 	}
 	var threads []string
 	for _, failure := range summary.ThreadAnalysisFailures {
@@ -309,15 +310,17 @@ func (r savedReview) dryPreview() (reviewplan.DecisionPreview, error) {
 	if err != nil {
 		return empty, err
 	}
-	// Complete rows alone cannot rule out a missing unassigned obligation.
-	// Only approval and no-diff plans exclude incomplete inspection by construction.
-	if r.Context == nil && !p.Incomplete && (outcome == reviewplan.OutcomeComment || outcome == reviewplan.OutcomeRequestChanges) {
+	// Without context, even a visible failure cannot prove that every
+	// inspection gap survived. Only approval and no-diff exclude gaps.
+	if r.Context == nil && (outcome == reviewplan.OutcomeComment || outcome == reviewplan.OutcomeRequestChanges) {
 		return empty, errors.New("missing explicit inspection state: save a report with --include-decision-context")
 	}
 	if r.Context != nil {
 		c := r.Context
 		coverage, threads := inspectionRecords(r.Summary.Run)
-		if !slices.Equal(coverage, c.Coverage) || !slices.Equal(threads, c.FailedThreads) {
+		if !slices.EqualFunc(coverage, c.Coverage, func(a, b coverageRecord) bool {
+			return a.AgentID == b.AgentID && a.Status == b.Status && slices.Equal(a.Scope, b.Scope)
+		}) || !slices.Equal(threads, c.FailedThreads) {
 			return empty, errors.New("inspection records conflict with decision context")
 		}
 		if c.Command != "review" && c.Command != "preflight" {
