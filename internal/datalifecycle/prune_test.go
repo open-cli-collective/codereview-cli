@@ -45,8 +45,11 @@ func TestPruneSkipsRunWhoseActivityLockIsHeld(t *testing.T) {
 	layout := testLayout(t)
 	idle := testRun(layout, "idle", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
 	running := testRun(layout, "running", ledger.PostModeLive, testNow().Add(-91*24*time.Hour))
+	idle.ArtifactPath = filepath.Join(filepath.Dir(idle.ArtifactPath), "run-"+idle.RunID)
+	running.ArtifactPath = filepath.Join(filepath.Dir(running.ArtifactPath), "run-"+running.RunID)
 	for _, run := range []ledger.Run{idle, running} {
 		writeFile(t, filepath.Join(run.ArtifactPath, "rollup.md"), run.RunID)
+		writeFile(t, filepath.Join(layout.RunTaskLocks(run.ArtifactPath), "abandoned.lock"), "")
 	}
 	store := &fakeStore{runs: []ledger.Run{idle, running}}
 	others, err := runlock.AcquireShared(layout.ActiveRunsLock())
@@ -72,6 +75,12 @@ func TestPruneSkipsRunWhoseActivityLockIsHeld(t *testing.T) {
 	}
 	if _, err := os.Stat(idle.ArtifactPath); !os.IsNotExist(err) {
 		t.Fatalf("idle artifacts stat err = %v, want removed", err)
+	}
+	if _, err := os.Stat(layout.RunTaskLocks(idle.ArtifactPath)); !os.IsNotExist(err) {
+		t.Fatalf("abandoned locks retained: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(layout.RunTaskLocks(running.ArtifactPath), "abandoned.lock")); err != nil {
+		t.Fatal("active task locks removed")
 	}
 	idleLock, err := layout.RunActivityLock(idle.RunID)
 	if err != nil {

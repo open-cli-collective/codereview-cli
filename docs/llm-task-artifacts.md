@@ -145,8 +145,10 @@ fresh run. Existing `failed_blocking` thread tasks still retry on resume, and
 matching successful analyses remain cached. Public diagnostics do not echo
 rejected model values or provider error text; detailed errors remain in the local
 task artifacts. Cancellation, provider failures without execution evidence,
-stale or corrupt artifacts, and persistence or checkpoint errors remain
-blocking. Response-only `cr respond` retains its blocking thread-analysis
+stale or corrupt artifacts, and failures to persist task output or a required
+pre-dispatch checkpoint remain blocking. A [final request-cost checkpoint
+failure](#request-cost-observations-collection-only) preserves the validated
+task result and records an accounting gap. Response-only `cr respond` retains its blocking thread-analysis
 behavior.
 
 The synthesis prompt includes bounded failure counts and examples plus a digest
@@ -396,6 +398,9 @@ neither improve nor worsen it.
 
 ## Resume Rules
 
+Every durable task requires a writable advisory lock location for execution,
+cache hits and reset, including adapters that produce no cost observations.
+
 Resume starts at the first task that cannot be reused:
 
 - Load a matching `succeeded` selection task instead of rerunning selection.
@@ -490,3 +495,113 @@ no-run lifecycle mode. Classifier failures are non-blocking: the gate warns and
 continues with normal review. Successful and failed classifier task metadata
 still lives under the prospective run artifact root so provider-session resume
 and local artifact inspection use the same lifecycle shape.
+
+## Request-Cost Observations (Collection Only)
+
+Optional `request_cost_evidence` and `request_cost_checkpoint` fields supplement
+schema 4 without changing output reuse or reviewer-tool coverage semantics. Only
+the concrete direct OpenAI Responses adapter produces v1 request observations.
+Unknown or malformed optional cost data is isolated in both metadata readers;
+valid output and reviewer-tool evidence remain available. Schemas 1/2/3 retain
+the existing rejection behavior. This change does not enable cost estimation.
+
+Each observed adapter attempt, including transient retries and structured-output
+corrections, gets an ordinal starting at 1 in each generation. The persisted
+identity is the pair (`generation_id`, `ordinal`). Usage and observed response identity are
+captured independently of accepted output, including no-text, incomplete,
+non-2xx and cancellation paths. Missing/null values remain unknown. Requested
+and observed model/service tier are separate. Only simple observed model and response
+identifiers and recognized tiers and statuses survive normalization. Rejected
+values leave an identity gap. Invalid counters are diagnostic
+only. The collector does not copy prompts, raw output, refusal or error bodies,
+endpoint URLs, headers or authentication fields. It drops observed identity
+values containing the configured API key. Requested model text is retained
+as supplied within the 256-byte limit and must not contain secrets.
+
+The adapter-owned OpenAI client uses a fresh pinned standard HTTP transport,
+disables redirects and clears the replay body. Caller-supplied clients keep
+their redirect and replay policies and remain opaque. Only the owned client
+targeting the canonical global Responses endpoint without a selected proxy
+qualifies as `official_global`.
+Gateway and custom routes remain unverified. Entering `Client.Do`
+means `possibly_dispatched`, including network errors; it does not prove a free
+request. A pre-dispatch failure is recorded separately.
+
+As described in [Resume Rules](#resume-rules), the lifecycle holds the same fail-fast advisory task lock across cache checking,
+checkpoint updates, invocation and metadata, including no-run mode. Reset uses
+that lock too. Processes sharing the CLI data root coordinate through
+`locks/tasks/` using the resolved artifact directory and task ID. Prune removes
+abandoned lock files for standard runs under the exclusive run claim.
+For standard runs, hold the shared run activity claim before acquiring a task
+lock and throughout execution, cache loads and resets. A task lock alone
+does not guard against [retention and cleanup](architecture.md#retention-and-cleanup). The lock
+area must be writable. A cache hit needs no writes inside `llm-tasks`.
+Outside the standard run layout, every task root uses the writable
+`.task-locks/` directory beside its resolved root, independent of caller
+spelling or CLI data directory. The task metadata scan
+excludes reserved directories.
+The bounded sidecar lives at
+`llm-tasks/.request-cost/<trimmed-task-id-sha256>.json`, outside the task directory removed
+by fingerprint resets and inside the same root covered by retention/purge.
+A reset refuses to overwrite a different run's retained history or pending
+generation. Before dispatch it atomically records a pending generation.
+Task IDs, nonempty run IDs, session row IDs and effective input fingerprints
+must be valid UTF-8 without control characters and at most 256 bytes each.
+The generation ID returned by `NewSessionRowID` must be unique among retained
+generations. This also applies in no-run mode, where the persisted
+`session_row_id` remains empty. Invalid or reused
+identifiers can block dispatch even with writable checkpoint storage. After return it
+writes the final checkpoint before ledger insertion or task output/metadata.
+Unsupported checkpoint versions and unreadable files block replacement.
+Validated cache hits remain reusable with an accounting gap. If the pending
+write fails, no adapter call starts. A failed final write leaves
+the pending marker intact. A validated result remains reusable, with an
+explicit checkpoint gap and no binding to the unwritten snapshot. Cache
+loads never create generations or ledger rows. Reset reconciles cost-bearing
+metadata with the sidecar before removing the task, retaining a known prefix
+even if the sidecar was lost. Without observations or a binding there is no
+checkpoint write on reset.
+
+Histories retain at most 64 attempts and 64 finalized generation descriptors,
+16 fixed gap reasons and 256 KiB encoded checkpoints. A 4 KiB reserve keeps room
+for pending/unknown state even at capacity. Prefixes, saturating omission counts
+and gaps survive later success. The whole legacy metadata read is still
+unbounded; only its isolated cost envelope and the sidecar reads are bounded.
+
+Task-history completeness remains false: this slice does not establish a fresh
+artifact-root accounting origin. An absent directory, empty ledger, new session
+ID or successful latest request cannot establish it. Interrupted, legacy,
+opaque, conflicting, missing and overflowing observations remain unknown.
+Primary and repair histories remain separate detached values. Direct OpenAI
+costs are not passed to the old aggregate estimator; Codex cannot borrow direct
+API pricing. Existing compatibility token counters and reported-cost semantics
+are not redefined as sums of the new request history.
+
+Evidence and checkpoints have fixed-order, map-free compact JSON SHA-256
+projections with explicit nulls, normalized empty arrays, sorted gap enums and
+separate versioned digest domains. They bind scope, ordered attempts, generation
+fingerprints, pending state and omission counts. Prices are excluded.
+The v1 field order, escaping and normalization define the digest bytes.
+A change to those bytes requires a new envelope version and digest domain.
+Updating golden files alone would invalidate existing checkpoints.
+
+The resolved absolute path of `llm-tasks` determines artifact scope and lock
+identity. Symlink aliases resolve to the same directory. macOS and Linux
+use the stored directory spelling for case aliases. Moving
+or restoring a tree at a different path can leave validated output reusable
+while its request history fails the scope check. Copying the checkpoint with
+the task does not preserve its original location.
+
+Two writes per generation do not preserve every pre-crash observation: a crash
+during an invocation may lose that generation's already observed prefix. Its
+pending marker makes the missing history explicit. The repository's atomic
+writer uses rename without file/directory fsync; no power-loss durability or
+provider-invoice completeness is claimed. Per-attempt durable checkpoints,
+fresh-origin initialization, request-local pricing and pricing receipts require
+separate implementation and verification before estimate activation.
+
+Cost-bearing metadata uses compact JSON so its durable nested-envelope size
+matches the collector/reader admission budget; unrelated legacy metadata keeps
+its existing formatting. Recovered metadata-only generations contribute a known
+lower-bound count, with missing finalized descriptors recorded as omissions and
+gaps. Their fingerprints are not reconstructed by guessing.

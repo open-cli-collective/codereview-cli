@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -570,6 +571,7 @@ func TestProductionImportsStayDomainOnly(t *testing.T) {
 }
 
 func testOptions(t *testing.T, store llmlifecycle.Store, adapter llm.Adapter) Options {
+	statedirtest.Hermetic(t)
 	t.Helper()
 	return Options{
 		Store:          store,

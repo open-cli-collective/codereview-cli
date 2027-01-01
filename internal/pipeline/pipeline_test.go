@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/agents"
 	"github.com/open-cli-collective/codereview-cli/internal/config"
 	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
@@ -2310,6 +2311,17 @@ func TestDryRunWithPinnedReviewSHAsRejectsForkHeads(t *testing.T) {
 }
 
 func TestSelectionOnlyRunsSingleSelectionPhaseWithoutReviewArtifacts(t *testing.T) {
+	statedirtest.Hermetic(t)
+	root, err := statepaths.DataRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statepaths.NewLayout(root, "").LocksRoot(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	provider, req := dryRunHarness(t)
 	removeRepoAgentFixture(provider)
@@ -8846,6 +8858,7 @@ func testProfile(agentSource string) config.Profile {
 
 func openPipelineStore(t *testing.T) *ledger.Store {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	store, err := ledger.Open(context.Background(), filepath.Join(t.TempDir(), "ledger.db"))
 	if err != nil {
 		t.Fatalf("ledger.Open: %v", err)

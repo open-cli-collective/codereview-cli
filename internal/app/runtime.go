@@ -639,6 +639,14 @@ func (a *lazyAdapter) SupportsCacheAccounting() bool {
 	return adapter.SupportsCacheAccounting()
 }
 
+func (a *lazyAdapter) RequestCostEvidenceSource() string {
+	adapter, err := a.get()
+	if err != nil {
+		return ""
+	}
+	return llm.RequestCostSource(adapter)
+}
+
 func (a *lazyAdapter) SupportsCostReporting() bool {
 	adapter, err := a.get()
 	if err != nil {

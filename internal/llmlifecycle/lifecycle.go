@@ -202,31 +202,34 @@ func (d SessionDraft) ToLedger(runID string) ledger.Session {
 
 // Metadata is the durable descriptor for one structured LLM task.
 type Metadata struct {
-	SchemaVersion        int                       `json:"schema_version"`
-	TaskID               string                    `json:"task_id"`
-	Phase                string                    `json:"phase"`
-	DependencyTaskIDs    []string                  `json:"dependency_task_ids,omitempty"`
-	InputFingerprint     string                    `json:"input_fingerprint"`
-	AgentID              string                    `json:"agent_id,omitempty"`
-	Status               Status                    `json:"status"`
-	SessionRowID         string                    `json:"session_row_id,omitempty"`
-	ProviderSessionID    string                    `json:"provider_session_id,omitempty"`
-	Adapter              string                    `json:"adapter"`
-	Model                string                    `json:"model"`
-	Effort               string                    `json:"effort,omitempty"`
-	LogPath              string                    `json:"log_path,omitempty"`
-	ValidatedOutputPath  string                    `json:"validated_output_path,omitempty"`
-	Error                string                    `json:"error,omitempty"`
-	TokensIn             *int                      `json:"tokens_in,omitempty"`
-	TokensOut            *int                      `json:"tokens_out,omitempty"`
-	CacheRead            *int                      `json:"cache_read,omitempty"`
-	CacheCreate          *int                      `json:"cache_create,omitempty"`
-	CacheCreate5m        *int                      `json:"cache_create_5m,omitempty"`
-	CacheCreate1h        *int                      `json:"cache_create_1h,omitempty"`
-	CostUSD              *float64                  `json:"cost_usd,omitempty"`
-	Speed                string                    `json:"speed,omitempty"`
-	ReviewerToolEvidence *llm.ReviewerToolEvidence `json:"reviewer_tool_evidence,omitempty"`
-	Attempts             []AttemptMetadata         `json:"attempts,omitempty"`
+	requestCostScopeValid bool
+	SchemaVersion         int                           `json:"schema_version"`
+	TaskID                string                        `json:"task_id"`
+	Phase                 string                        `json:"phase"`
+	DependencyTaskIDs     []string                      `json:"dependency_task_ids,omitempty"`
+	InputFingerprint      string                        `json:"input_fingerprint"`
+	AgentID               string                        `json:"agent_id,omitempty"`
+	Status                Status                        `json:"status"`
+	SessionRowID          string                        `json:"session_row_id,omitempty"`
+	ProviderSessionID     string                        `json:"provider_session_id,omitempty"`
+	Adapter               string                        `json:"adapter"`
+	Model                 string                        `json:"model"`
+	Effort                string                        `json:"effort,omitempty"`
+	LogPath               string                        `json:"log_path,omitempty"`
+	ValidatedOutputPath   string                        `json:"validated_output_path,omitempty"`
+	Error                 string                        `json:"error,omitempty"`
+	TokensIn              *int                          `json:"tokens_in,omitempty"`
+	TokensOut             *int                          `json:"tokens_out,omitempty"`
+	CacheRead             *int                          `json:"cache_read,omitempty"`
+	CacheCreate           *int                          `json:"cache_create,omitempty"`
+	CacheCreate5m         *int                          `json:"cache_create_5m,omitempty"`
+	CacheCreate1h         *int                          `json:"cache_create_1h,omitempty"`
+	CostUSD               *float64                      `json:"cost_usd,omitempty"`
+	Speed                 string                        `json:"speed,omitempty"`
+	ReviewerToolEvidence  *llm.ReviewerToolEvidence     `json:"reviewer_tool_evidence,omitempty"`
+	RequestCostEvidence   *llm.RequestCostEvidence      `json:"request_cost_evidence,omitempty"`
+	RequestCostCheckpoint *RequestCostCheckpointBinding `json:"request_cost_checkpoint,omitempty"`
+	Attempts              []AttemptMetadata             `json:"attempts,omitempty"`
 }
 
 // AttemptMetadata records one invalid structured-output attempt.
@@ -267,25 +270,67 @@ func (e *TaskError) Status() Status {
 	return e.status
 }
 
+func blockingTaskError(err error) error {
+	var taskErr *TaskError
+	if errors.As(err, &taskErr) && taskErr.Status() == StatusFailedBlocking {
+		return err
+	}
+	return &TaskError{status: StatusFailedBlocking, err: err}
+}
+
 // RunStructured executes or loads one durable structured LLM task.
-func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], error) {
-	var zero Result[T]
+func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (result Result[T], resultErr error) {
 	if err := validateRequest(req, decode); err != nil {
-		return zero, err
+		return result, err
+	}
+	if _, err := req.Paths.TaskDir(req.TaskID); err != nil {
+		return result, err
 	}
 	if strings.TrimSpace(req.RunID) == "" && !req.AllowNoRunCache {
-		return zero, fmt.Errorf("llmlifecycle: structured task %q requires a persisted run", req.TaskID)
+		return result, fmt.Errorf("llmlifecycle: structured task %q requires a persisted run", req.TaskID)
 	}
-	if loaded, ok, err := LoadStructured(ctx, req, decode); err != nil || ok {
-		return loaded, err
+	// Resolve first-use case aliases to the same directory before locking.
+	// MkdirAll does not write when a read-only cache already exists.
+	if err := os.MkdirAll(req.Paths.LLMTasksDir, 0o700); err != nil {
+		return result, err
 	}
+	lock, err := acquireTaskLock(req.Paths, req.TaskID)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			resultErr = errors.Join(resultErr, releaseErr)
+		}
+	}()
+	req.Paths.LLMTasksDir = lock.root
+	return runStructuredLocked(ctx, req, decode)
+}
 
+func runStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], error) {
+	var zero Result[T]
 	resumeSessionID := req.ResumeSessionID
-	if meta, ok, err := ReadMetadata(req.Paths, req.TaskID); err != nil {
-		return zero, err
-	} else if ok && meta.Status == StatusFailedBlocking {
-		if taskSessionID := ResumeSessionID(meta); strings.TrimSpace(taskSessionID) != "" {
+	var observed *Metadata
+	prior, exists, readErr := ReadMetadata(req.Paths, req.TaskID)
+	if readErr != nil {
+		return zero, readErr
+	}
+	if exists {
+		if loaded, ok, err := loadStructuredLocked(ctx, req, decode, prior); err != nil || ok {
+			return loaded, err
+		}
+		observed = &prior
+		if taskSessionID := ResumeSessionID(prior); strings.TrimSpace(taskSessionID) != "" {
 			resumeSessionID = taskSessionID
+		}
+	}
+	rowID := req.NewSessionRowID()
+	var checkpoint *costCheckpoint
+	if llm.RequestCostSource(req.Adapter) != "" {
+		var err error
+		checkpoint, err = beginCostGeneration(req, rowID, observed)
+		if err != nil {
+			return zero, blockingTaskError(err)
 		}
 	}
 	progressEvent := NewProgressEvent(req, resumeSessionID)
@@ -302,7 +347,7 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 	structured, runErr := llm.RunStructuredWithSessionResume(ctx, req.Adapter, resumeSessionID, request, decode)
 	completed := now()
 	draft := SessionDraft{
-		RowID:                     req.NewSessionRowID(),
+		RowID:                     rowID,
 		ProviderReportedSessionID: structured.SessionID,
 		ProviderSessionID:         structured.SessionID,
 		Role:                      req.Role,
@@ -325,9 +370,22 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 		role = ledger.SessionRoleOrchestrator
 	}
 	draft.Role = role
+	if checkpoint != nil {
+		finalErr := finishCostGeneration(req.Paths, checkpoint, structured.Response.RequestCostEvidence)
+		if finalErr != nil {
+			costGap(checkpoint, llm.CostGapCheckpoint)
+		}
+		draft.Response.RequestCostEvidence = llm.CloneRequestCostEvidence(checkpoint.Evidence)
+		if finalErr != nil {
+			// The durable pending marker still records uncertainty. Commit
+			// validated output without claiming an unwritten checkpoint.
+			checkpoint = nil
+		}
+	}
 
 	hasRun := strings.TrimSpace(req.RunID) != ""
 	meta := BaseMetadata(req, draft)
+	meta.RequestCostCheckpoint = checkpointBinding(checkpoint)
 	if !hasRun {
 		meta.SessionRowID = ""
 	}
@@ -372,14 +430,34 @@ func RunStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T
 }
 
 // LoadStructured loads a reusable task result without calling the provider.
-func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (Result[T], bool, error) {
-	var zero Result[T]
+func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[T]) (result Result[T], loaded bool, resultErr error) {
+	if exists, err := taskRootExists(req.Paths, req.TaskID); err != nil || !exists {
+		return result, false, err
+	}
+	lock, err := acquireTaskLock(req.Paths, req.TaskID)
+	if err != nil {
+		return result, false, err
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			resultErr = errors.Join(resultErr, releaseErr)
+		}
+	}()
+	req.Paths.LLMTasksDir = lock.root
 	meta, ok, err := ReadMetadata(req.Paths, req.TaskID)
 	if err != nil || !ok {
-		return zero, ok, err
+		return result, ok, err
 	}
+	return loadStructuredLocked(ctx, req, decode, meta)
+}
+
+func loadStructuredLocked[T any](ctx context.Context, req Request, decode llm.Decoder[T], meta Metadata) (Result[T], bool, error) {
+	var zero Result[T]
 	if err := ValidateMetadata(meta, req, adapterName(req.Adapter)); err != nil {
 		return zero, true, err
+	}
+	if (meta.Status == StatusSucceeded || meta.Status == StatusFailedIsolated) && (llm.RequestCostSource(req.Adapter) != "" || meta.RequestCostEvidence != nil || meta.Adapter == "openai_api" || meta.RequestCostCheckpoint != nil) {
+		overlayCostMetadata(req.Paths, req.TaskID, req.RunID, &meta)
 	}
 	switch meta.Status {
 	case StatusSucceeded:
@@ -417,6 +495,7 @@ func LoadStructured[T any](ctx context.Context, req Request, decode llm.Decoder[
 		draft := SessionDraftFromLedger(session)
 		draft.Response.Usage.Speed = meta.Speed
 		draft.Response.ReviewerToolEvidence = llm.CloneReviewerToolEvidence(meta.ReviewerToolEvidence)
+		draft.Response.RequestCostEvidence = llm.CloneRequestCostEvidence(meta.RequestCostEvidence)
 		progress := progressResult(meta, llm.StructuredResult[T]{SessionID: meta.ProviderSessionID}, true, draft.Response.Usage)
 		loadProgress(req.Progress, NewProgressEvent(req, ResumeSessionID(meta)), progress)
 		return Result[T]{Value: value, Draft: draft, Session: session, Cached: true}, true, nil
@@ -501,6 +580,14 @@ func ValidatePayloadPath(paths Paths, taskID, field, recordedPath string) (strin
 	if err != nil {
 		return "", fmt.Errorf("llmlifecycle: resolve task %q %s: %w", taskID, field, err)
 	}
+	// Older metadata may record the caller's symlink spelling. Resolve
+	// the directory, then perform the same containment check on both paths.
+	if resolvedDir, resolveErr := existingTaskRoot(absDir); resolveErr == nil {
+		if parent, parentErr := existingTaskRoot(filepath.Dir(absPath)); parentErr == nil {
+			absDir = resolvedDir
+			absPath = filepath.Join(parent, filepath.Base(absPath))
+		}
+	}
 	rel, err := filepath.Rel(absDir, absPath)
 	if err != nil {
 		return "", fmt.Errorf("llmlifecycle: compare task %q %s: %w", taskID, field, err)
@@ -528,10 +615,7 @@ func ValidateMetadata(meta Metadata, req Request, adapter string) error {
 	if strings.TrimSpace(adapter) != "" && meta.Adapter != adapter {
 		return fmt.Errorf("llmlifecycle: task %q adapter = %q, want %q; pass --rerun to start a fresh review", req.TaskID, meta.Adapter, adapter)
 	}
-	fingerprint := strings.TrimSpace(req.InputFingerprint)
-	if fingerprint == "" {
-		fingerprint = Fingerprint(adapter, req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
-	}
+	fingerprint := effectiveInputFingerprint(req, adapter)
 	if meta.InputFingerprint != fingerprint {
 		return fmt.Errorf("llmlifecycle: task %q input fingerprint changed; pass --rerun to start a fresh review", req.TaskID)
 	}
@@ -546,8 +630,7 @@ func ReadMetadata(paths Paths, taskID string) (Metadata, bool, error) {
 	)
 }
 
-// ListMetadata lists committed task metadata in stable task-directory order.
-func ListMetadata(paths Paths) ([]Metadata, error) {
+func taskMetadataPaths(paths Paths) ([]string, error) {
 	if strings.TrimSpace(paths.LLMTasksDir) == "" {
 		return nil, fmt.Errorf("llmlifecycle: task directory is required")
 	}
@@ -558,22 +641,51 @@ func ListMetadata(paths Paths) ([]Metadata, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llmlifecycle: list task metadata: %w", err)
 	}
-	metadata := make([]Metadata, 0, len(entries))
+	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == costHistoryDir || entry.Name() == taskLocksDir {
 			continue
 		}
-		path := filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json")
+		files = append(files, filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json"))
+	}
+	return files, nil
+}
+
+// HasMetadata checks for a task commit marker without decoding its contents.
+func HasMetadata(paths Paths) (bool, error) {
+	files, err := taskMetadataPaths(paths)
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		if _, err := os.Stat(file); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("llmlifecycle: stat task metadata: %w", err)
+		}
+	}
+	return false, nil
+}
+
+// ListMetadata lists committed task metadata in stable task-directory order.
+func ListMetadata(paths Paths) ([]Metadata, error) {
+	files, err := taskMetadataPaths(paths)
+	if err != nil {
+		return nil, err
+	}
+	metadata := make([]Metadata, 0, len(files))
+	for _, path := range files {
+		name := filepath.Base(filepath.Dir(path))
 		data, err := os.ReadFile(path) // #nosec G304 -- path is contained under the caller-owned task root.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("llmlifecycle: read task metadata %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("llmlifecycle: read task metadata %q: %w", name, err)
 		}
 		var meta Metadata
-		if err := json.Unmarshal(data, &meta); err != nil {
-			return nil, fmt.Errorf("llmlifecycle: decode task metadata %q: %w", entry.Name(), err)
+		if err := decodeMetadata(data, &meta); err != nil {
+			return nil, fmt.Errorf("llmlifecycle: decode task metadata %q: %w", name, err)
 		}
 		metadata = append(metadata, meta)
 	}
@@ -593,14 +705,27 @@ func readMetadata(paths Paths, taskID, readError, decodeError string) (Metadata,
 		return Metadata{}, false, fmt.Errorf(readError, taskID, err)
 	}
 	var meta Metadata
-	if err := json.Unmarshal(data, &meta); err != nil {
+	if err := decodeMetadata(data, &meta); err != nil {
 		return Metadata{}, false, fmt.Errorf(decodeError, taskID, err)
 	}
 	return meta, true, nil
 }
 
 // ResetIfInputFingerprintChanged removes stale task artifacts when inputs change.
-func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) error {
+func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) (resultErr error) {
+	if exists, err := taskRootExists(paths, taskID); err != nil || !exists {
+		return err
+	}
+	lock, err := acquireTaskLock(paths, taskID)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			resultErr = errors.Join(resultErr, releaseErr)
+		}
+	}()
+	paths.LLMTasksDir = lock.root
 	meta, ok, err := readMetadata(paths, taskID,
 		"pipeline: read LLM task %q metadata: %w",
 		"pipeline: decode LLM task %q metadata: %w",
@@ -610,6 +735,27 @@ func ResetIfInputFingerprintChanged(paths Paths, taskID, fingerprint string) err
 	}
 	if strings.TrimSpace(meta.InputFingerprint) == strings.TrimSpace(fingerprint) {
 		return nil
+	}
+	// A sidecar survives removal of the task directory. Reconcile only
+	// when deleting metadata could lose the sole copy of observations.
+	preserve, err := hasTaskCostHistory(paths, taskID, meta)
+	if err != nil {
+		return err
+	}
+	if preserve {
+		checkpoint, err := reconcileCostCheckpoint(paths, taskID, "", &meta, true)
+		if err != nil {
+			return blockingTaskError(err)
+		}
+		digest, err := checkpointDigest(checkpoint)
+		if err != nil {
+			return err
+		}
+		if checkpoint.Digest != digest {
+			if err := writeCostCheckpoint(paths, checkpoint); err != nil {
+				return &TaskError{status: StatusFailedBlocking, err: fmt.Errorf("llmlifecycle: preserve request-cost observations before reset: %w", err)}
+			}
+		}
 	}
 	taskDir, err := paths.TaskDir(taskID)
 	if err != nil {
@@ -627,7 +773,7 @@ func WriteSuccess(paths Paths, meta *Metadata, output []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := fsatomic.WriteFileAtomic(outputPath, append(append([]byte(nil), output...), '\n'), 0o600); err != nil {
+	if err := fsatomic.WritePrivateFile(outputPath, append(append([]byte(nil), output...), '\n')); err != nil {
 		return err
 	}
 	meta.ValidatedOutputPath = outputPath
@@ -647,7 +793,7 @@ func WriteFailure(paths Paths, meta *Metadata, attempts []llm.StructuredValidati
 			if err != nil {
 				return err
 			}
-			if err := fsatomic.WriteFileAtomic(rawPath, append(append([]byte(nil), attempt.Response.StructuredOutput...), '\n'), 0o600); err != nil {
+			if err := fsatomic.WritePrivateFile(rawPath, append(append([]byte(nil), attempt.Response.StructuredOutput...), '\n')); err != nil {
 				return err
 			}
 			attemptMeta.RawOutputPath = rawPath
@@ -664,10 +810,16 @@ func WriteMetadata(paths Paths, meta Metadata) error {
 		return err
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
+	if meta.RequestCostEvidence != nil {
+		// Admission and the bounded optional-envelope reader use compact JSON.
+		// Pretty-printing a near-cap cost prefix would inflate it past that
+		// bound and lose observations when the sidecar is unavailable.
+		data, err = json.Marshal(meta)
+	}
 	if err != nil {
 		return err
 	}
-	return fsatomic.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return fsatomic.WritePrivateFile(path, append(data, '\n'))
 }
 
 // BaseMetadata builds metadata shared by success and failure paths.
@@ -676,10 +828,7 @@ func BaseMetadata(req Request, draft SessionDraft) Metadata {
 	if req.AgentID != nil {
 		agentID = *req.AgentID
 	}
-	fingerprint := strings.TrimSpace(req.InputFingerprint)
-	if fingerprint == "" {
-		fingerprint = Fingerprint(adapterName(req.Adapter), req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
-	}
+	fingerprint := effectiveInputFingerprint(req, adapterName(req.Adapter))
 	return Metadata{
 		SchemaVersion:        SchemaVersion,
 		TaskID:               req.TaskID,
@@ -702,7 +851,15 @@ func BaseMetadata(req Request, draft SessionDraft) Metadata {
 		CostUSD:              draft.Response.Usage.CostUSD,
 		Speed:                draft.Response.Usage.Speed,
 		ReviewerToolEvidence: llm.CloneReviewerToolEvidence(draft.Response.ReviewerToolEvidence),
+		RequestCostEvidence:  llm.CloneRequestCostEvidence(draft.Response.RequestCostEvidence),
 	}
+}
+
+func effectiveInputFingerprint(req Request, adapter string) string {
+	if s := strings.TrimSpace(req.InputFingerprint); s != "" {
+		return s
+	}
+	return Fingerprint(adapter, req.TaskID, req.Phase, req.Model, req.Effort, req.Prompt, req.DependencyTaskIDs)
 }
 
 // Fingerprint returns the stable reuse fingerprint for task inputs.
@@ -832,6 +989,7 @@ func SessionDraftFromMetadata(meta Metadata) SessionDraft {
 		Effort:                    meta.Effort,
 		Response: llm.Response{
 			ReviewerToolEvidence: llm.CloneReviewerToolEvidence(meta.ReviewerToolEvidence),
+			RequestCostEvidence:  llm.CloneRequestCostEvidence(meta.RequestCostEvidence),
 			Usage: llm.Usage{
 				TokensIn:      meta.TokensIn,
 				TokensOut:     meta.TokensOut,
@@ -857,6 +1015,9 @@ func loadTaskSession(ctx context.Context, store Store, runID string, meta Metada
 	if session.RunID != runID {
 		return ledger.Session{}, fmt.Errorf("llmlifecycle: task %q session belongs to run %q, want %q", meta.TaskID, session.RunID, runID)
 	}
+	if session.Adapter != meta.Adapter {
+		return ledger.Session{}, fmt.Errorf("llmlifecycle: task %q session adapter does not match task metadata", meta.TaskID)
+	}
 	return session, nil
 }
 
@@ -871,6 +1032,7 @@ func loadOptionalTaskSession(ctx context.Context, store Store, runID string, met
 	draft := SessionDraftFromLedger(session)
 	draft.Response.Usage.Speed = meta.Speed
 	draft.Response.ReviewerToolEvidence = llm.CloneReviewerToolEvidence(meta.ReviewerToolEvidence)
+	draft.Response.RequestCostEvidence = llm.CloneRequestCostEvidence(meta.RequestCostEvidence)
 	return session, draft, nil
 }
 

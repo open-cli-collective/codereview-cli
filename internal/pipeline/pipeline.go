@@ -801,7 +801,11 @@ func execute(ctx context.Context, opts Options, req Request, mode executionMode)
 		SelectionEffortOverride: req.SelectionEffortOverride,
 		Artifacts:               prepared.artifacts,
 	}); err != nil {
-		return Result{}, pipelineTaskError(err)
+		taskErr := pipelineTaskError(err)
+		if errors.Is(taskErr, errLLMTaskFailedBlocking) {
+			failureOutcome = ledger.OutcomeIncomplete
+		}
+		return Result{}, taskErr
 	}
 	if err := writeReviewerInputArtifacts(prepared.artifacts, prepared.rawDiff); err != nil {
 		return Result{}, err
@@ -3412,20 +3416,24 @@ func (opts Options) buildRunSummary(req Request, inputs planRunInputs) (reviewpl
 // several provider sessions, so they are deliberately not a sessionDraft: there
 // is no single session they could be written back to.
 type workstreamTotals struct {
-	model       string
-	usage       llm.Usage
-	durationMS  int64
-	startedAt   time.Time
-	completedAt time.Time
+	blockLegacyEstimate bool
+	unknownRequestCost  bool
+	model               string
+	usage               llm.Usage
+	durationMS          int64
+	startedAt           time.Time
+	completedAt         time.Time
 }
 
 func draftWorkstreamTotals(draft sessionDraft) workstreamTotals {
 	return workstreamTotals{
-		model:       draft.Model,
-		usage:       draft.Response.Usage,
-		durationMS:  draft.Response.DurationMS,
-		startedAt:   draft.StartedAt,
-		completedAt: draft.CompletedAt,
+		blockLegacyEstimate: draft.Adapter == "openai_api" || draft.Adapter == "codex_cli",
+		unknownRequestCost:  draft.Adapter == "openai_api",
+		model:               draft.Model,
+		usage:               draft.Response.Usage,
+		durationMS:          draft.Response.DurationMS,
+		startedAt:           draft.StartedAt,
+		completedAt:         draft.CompletedAt,
 	}
 }
 
@@ -3447,6 +3455,9 @@ func combineReviewerWorkstreamTotals(drafts []sessionDraft) workstreamTotals {
 	allStandard := true
 	anySpeed := false
 	for _, draft := range drafts {
+		provenance := draftWorkstreamTotals(draft)
+		combined.blockLegacyEstimate = combined.blockLegacyEstimate || provenance.blockLegacyEstimate
+		combined.unknownRequestCost = combined.unknownRequestCost || provenance.unknownRequestCost
 		combined.durationMS += draft.Response.DurationMS
 		if combined.startedAt.IsZero() || !draft.StartedAt.IsZero() && draft.StartedAt.Before(combined.startedAt) {
 			combined.startedAt = draft.StartedAt
@@ -4007,10 +4018,16 @@ func workstreamUsageFromTotalsForCatalog(name string, totals workstreamTotals, c
 		CacheCreate1h: usage.CacheCreate1h,
 		CostUSD:       usage.CostUSD,
 	}
+	// Collection-only: direct OpenAI history and legacy totals remain unpriced.
+	// A custom all-band price row cannot bypass request evidence gates. Codex
+	// retains reported costs but cannot borrow a direct-API estimate.
+	if totals.unknownRequestCost {
+		workstream.CostUSD = nil
+	}
 	// When the adapter reports no cost (e.g. subscription auth), estimate it from
 	// tokens at public list prices — only for models the price table knows, so an
 	// agent's unpriced model leaves cost unavailable rather than wrong.
-	if workstream.CostUSD == nil {
+	if workstream.CostUSD == nil && !totals.blockLegacyEstimate {
 		priceUsage := pricing.Usage{
 			TokensIn: usage.TokensIn, TokensOut: usage.TokensOut, CacheRead: usage.CacheRead,
 			CacheCreate5m: usage.CacheCreate5m, CacheCreate1h: usage.CacheCreate1h,
@@ -4269,26 +4286,7 @@ func ArtifactPathsFromDir(dir string) ArtifactPaths {
 // one completed task metadata file. Metadata is written last, so its presence is
 // the durable boundary for safe task resume.
 func HasLLMTaskMetadata(artifactDir string) (bool, error) {
-	paths := ArtifactPathsFromDir(artifactDir)
-	entries, err := os.ReadDir(paths.LLMTasksDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("pipeline: read LLM task dir: %w", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(paths.LLMTasksDir, entry.Name(), "metadata.json")
-		if _, err := os.Stat(path); err == nil {
-			return true, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("pipeline: stat LLM task metadata: %w", err)
-		}
-	}
-	return false, nil
+	return llmlifecycle.HasMetadata(lifecyclePaths(ArtifactPathsFromDir(artifactDir)))
 }
 
 func effectiveCaps(caps gitprovider.ProviderCaps, noResolve bool) reviewplan.ProviderCaps {

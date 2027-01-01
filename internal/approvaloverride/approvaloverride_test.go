@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/gitprovider"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
 )
@@ -62,6 +63,7 @@ func TestBuildPromptIncludesFilteredCandidates(t *testing.T) {
 }
 
 func TestLLMClassifierReturnsBoolean(t *testing.T) {
+	statedirtest.Hermetic(t)
 	adapter := &llm.FakeAdapter{}
 	adapter.Queue(llm.FakeResult{
 		SessionID: "session-1",
@@ -94,6 +96,7 @@ func TestLLMClassifierReturnsBoolean(t *testing.T) {
 }
 
 func TestLLMClassifierReusesLifecycleCache(t *testing.T) {
+	statedirtest.Hermetic(t)
 	taskDir := t.TempDir()
 	req := Request{
 		PR: gitprovider.PR{

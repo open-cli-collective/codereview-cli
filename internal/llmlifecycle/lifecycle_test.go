@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/statedirtest"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/ledger"
 	"github.com/open-cli-collective/codereview-cli/internal/llm"
@@ -367,7 +368,10 @@ func TestRunStructuredSessionPersistenceFailureLeavesNoMetadata(t *testing.T) {
 	})
 	req := lifecycleRequest(t, store, adapter)
 
-	_, err := RunStructured(ctx, req, decodeLifecyclePayload)
+	got, err := RunStructured(ctx, req, decodeLifecyclePayload)
+	if got.Draft.ProviderSessionID != "" || got.Draft.ProviderReportedSessionID != "" || got.Session.SessionRowID != "" || got.Draft.RowID != "" {
+		t.Fatal("ledger failure returned a resumable draft")
+	}
 	if err == nil || !strings.Contains(err.Error(), "database down") {
 		t.Fatalf("RunStructured error = %v, want persistence failure", err)
 	}
@@ -736,6 +740,7 @@ func TestValidatePayloadPathRejectsEscape(t *testing.T) {
 
 func lifecycleRequest(t *testing.T, store Store, adapter llm.Adapter) Request {
 	t.Helper()
+	statedirtest.Hermetic(t)
 	return Request{
 		Store:            store,
 		Adapter:          adapter,
@@ -764,10 +769,11 @@ func decodeLifecyclePayload(data []byte) (lifecyclePayload, error) {
 }
 
 type lifecycleStore struct {
-	insertErr error
-	getErr    error
-	sessions  map[string]ledger.Session
-	inserted  []ledger.Session
+	beforeInsert func()
+	insertErr    error
+	getErr       error
+	sessions     map[string]ledger.Session
+	inserted     []ledger.Session
 }
 
 type lifecycleProgressRecorder struct {
@@ -808,6 +814,9 @@ func newLifecycleStore() *lifecycleStore {
 }
 
 func (s *lifecycleStore) InsertSession(_ context.Context, session ledger.Session) error {
+	if s.beforeInsert != nil {
+		s.beforeInsert()
+	}
 	if s.insertErr != nil {
 		return s.insertErr
 	}
