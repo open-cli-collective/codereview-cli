@@ -48,18 +48,33 @@ when its conversation still exists; a saved session whose conversation is gone
 falls back to a fresh conversation instead of failing the reviewer (see the
 failure behavior below).
 
+The one way a reused cohort grows is `required_on_match`. Every catalog
+reviewer marked `required_on_match` whose globs match a current changed file
+runs with all of its matching files in its assignment, as a fresh selection
+would schedule it. A required reviewer the saved cohort lacks — because a later
+push touched files it must see, or because it joined the catalog after the
+first review — is appended to the cohort and persisted before reviewers start,
+so its provider session is recorded and resumed on later passes. A required
+reviewer already in the cohort keeps the files rebasing gave it and gains every
+matching file, rather than leaving new matches to whichever member rebasing
+reached first.
+
 `--rerun` changes local gate behavior only: it bypasses approval, override,
 resume, and marker gates to allocate a new review attempt. It does not select a
 new cohort, and it starts new provider conversations only through the same
 missing-conversation fallback.
 
 Reuse fails with `--fresh-session` guidance when a cohort member is missing or
-runtime-incompatible, `--max-agents` is smaller than the saved cohort, or a
-changed file is coverable by a current catalog agent (broad with no file globs
-or matching a file glob) but no saved cohort member can take it. If no current
-catalog agent can cover a changed file, reuse leaves it unassigned and the
-downstream coverage gate reports `incomplete_unassigned` without forcing a
-fresh session.
+runtime-incompatible, `--max-agents` is smaller than the saved cohort plus any
+required reviewers joining it, joining required reviewers would change the
+saved members' fast-mode setting, or a changed file is coverable by a current
+catalog agent (broad with no file globs or matching a file glob) but neither a
+saved cohort member nor a joining required reviewer takes it. The coverage
+check runs on the final reused selection, after required reviewers join.
+Generated lockfiles are exempt from it, as they are from reviewer coverage. If
+no current catalog agent can cover a changed file, reuse leaves it unassigned
+and the downstream coverage gate reports `incomplete_unassigned` without
+forcing a fresh session.
 
 ## `--fresh-session`
 
@@ -81,6 +96,17 @@ thread analysis. A newer human reply after that marker reopens the thread. Local
 task and action state suppresses duplicate work only while the marked reply has
 not reached the PR.
 
+Thread analysis sees only the thread text. It cannot read the repository, so it
+answers a fix claim from what the human reply describes. A credible description
+gets an acknowledgement and resolution, and a vague one gets a question. It does
+not defer to a later pass: a full review re-analyzes a thread only after a newer
+human reply, so a deferred thread would stay open for good. Two things back
+this. A claimed fix that is not in the code is reported again by the next full
+review. When a review approves, it resolves each open finding thread where a
+human replied and the posting identity answered last without resolving, unless
+its reviewers raised the same finding again. The resolution reply names the
+approved commit. `resolve_threads: never` turns this off.
+
 ## Failure and idempotency behavior
 
 - Reviewer-local LLM failures remain isolated and retain any provider session
@@ -95,6 +121,18 @@ not reached the PR.
 - Outbox reconciliation checks markers before every dispatch, so a process
   crash after a provider write but before the local update does not duplicate
   the reply or final review.
+- GitHub reads and `git fetch` retry 5xx, 429 and connection failures with
+  jittered backoff and honor `Retry-After`. A 404 fails immediately.
+- A write that fails retryably during the final outbox is checked against the PR
+  after a settle wait, marked posted if its marker is there, and otherwise resent,
+  up to three sends. Once one action uses up its sends, later actions in that run
+  get one send each, so an outage cannot multiply the wait. Whatever is left stays
+  pending, the run exits 5, and the next `cr review` reconciles it. Duplicates remain
+  possible only if GitHub applies a write after the settle wait and the marker check.
+  GitLab declares no processing limit, so a GitLab write that fails retryably gets one
+  send and stays pending for the next `cr review` to reconcile.
+- A run that fails renders `Status: error` and the cause on stdout, or the same
+  record as JSON, as well as the error on stderr and a non-zero exit code.
 - Thread replies are ordered before resolutions, and a resolution is not sent
   until its reply is posted or reconciled.
 - Completed summary markers on the PR outrank stale local fallback state.

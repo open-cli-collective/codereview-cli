@@ -63,8 +63,8 @@ func TestResolveStageModelAppliesEffortOverrideWithoutBypassingTier(t *testing.T
 	if err != nil {
 		t.Fatalf("ResolveStageModel: %v", err)
 	}
-	if got.Model != "gpt-6.1-sol" {
-		t.Fatalf("Model = %q, want gpt-6.1-sol", got.Model)
+	if got.Model != "gpt-6.2-sol" {
+		t.Fatalf("Model = %q, want gpt-6.2-sol", got.Model)
 	}
 	if got.Effort != "high" {
 		t.Fatalf("Effort = %q, want high", got.Effort)
@@ -81,7 +81,7 @@ func TestResolveStageModelUsesBuiltInModelAndEffort(t *testing.T) {
 			tier   config.ModelTier
 			model  string
 			effort string
-		}{{config.ModelTierSmall, "gpt-6-luna", "max"}, {config.ModelTierMedium, "gpt-6.1-sol", "low"}, {config.ModelTierLarge, "gpt-6.1-sol", "medium"}} {
+		}{{config.ModelTierSmall, "gpt-6-luna", "max"}, {config.ModelTierMedium, "gpt-6.2-sol", "low"}, {config.ModelTierLarge, "gpt-6.2-sol", "medium"}} {
 			got, err := ResolveStageModel(Request{Profile: profile, Stage: StageReviewer, Tier: tt.tier, DefaultEffort: "high"})
 			if err != nil || got.Model != tt.model || got.Effort != tt.effort {
 				t.Fatalf("%s/%s: result=%#v err=%v, want %s/%s", adapter, tt.tier, got, err, tt.model, tt.effort)
@@ -93,7 +93,7 @@ func TestResolveStageModelUsesBuiltInModelAndEffort(t *testing.T) {
 		tier   config.ModelTier
 		model  string
 		effort string
-	}{{config.ModelTierSmall, "claude-sonnet-5-5", "low"}, {config.ModelTierMedium, "claude-sonnet-5-5", "medium"}, {config.ModelTierLarge, "claude-opus-5-5", "medium"}} {
+	}{{config.ModelTierSmall, "claude-sonnet-5-6", "low"}, {config.ModelTierMedium, "claude-sonnet-5-6", "medium"}, {config.ModelTierLarge, "claude-opus-5-6", "medium"}} {
 		got, err := ResolveStageModel(Request{Profile: profile, Stage: StageReviewer, Tier: tt.tier, DefaultEffort: "high"})
 		if err != nil || got.Model != tt.model || got.Effort != tt.effort {
 			t.Fatalf("anthropic/%s: result=%#v err=%v, want %s/%s", tt.tier, got, err, tt.model, tt.effort)
@@ -167,9 +167,9 @@ func TestResolveStageModelBypassesTierForExplicitOverride(t *testing.T) {
 }
 
 func TestResolveStageModelUsesCatalogEffortsForKnownModelsAndAllowsUnknownExplicitModels(t *testing.T) {
-	catalog, err := modelcatalog.LoadBundled()
+	catalog, err := modelcatalog.LoadPath("../modelcatalog/testdata/limited-effort")
 	if err != nil {
-		t.Fatalf("LoadBundled: %v", err)
+		t.Fatalf("LoadPath: %v", err)
 	}
 	profile := config.Profile{LLM: config.LLMConfig{
 		Provider: config.LLMProviderOpenAI,
@@ -193,10 +193,10 @@ func TestResolveStageModelUsesCatalogEffortsForKnownModelsAndAllowsUnknownExplic
 	_, err = ResolveStageModel(Request{
 		Profile:        profile,
 		Stage:          StageReviewer,
-		ModelOverride:  "gpt-5.4",
+		ModelOverride:  "limited-model",
 		EffortOverride: "max",
 	})
-	if err == nil || !strings.Contains(err.Error(), "not verified for model gpt-5.4") {
+	if err == nil || !strings.Contains(err.Error(), "not verified for model limited-model") {
 		t.Fatalf("known model effort error = %v, want catalog restriction", err)
 	}
 }
@@ -282,7 +282,7 @@ func TestResolveStageModelMapsSmallTierForClaudeCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveStageModel: %v", err)
 	}
-	if resolved.Model != "claude-sonnet-5-5" || resolved.Source != config.ModelMapSourceBuiltIn {
+	if resolved.Model != "claude-sonnet-5-6" || resolved.Source != config.ModelMapSourceBuiltIn {
 		t.Fatalf("resolved = %#v, want the built-in Claude CLI small model", resolved)
 	}
 }

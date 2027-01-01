@@ -12,14 +12,15 @@ import (
 
 // ReviewDryRun is the presentation model for `cr review --dry-run`.
 type ReviewDryRun struct {
-	Run             ReviewRun       `json:"run"`
-	Quota           *ReviewQuota    `json:"quota,omitempty"`
-	RollupMarkdown  string          `json:"rollup_markdown"`
-	Summary         ReviewSummary   `json:"summary"`
-	Findings        []ReviewFinding `json:"findings"`
-	Actions         []ReviewAction  `json:"actions"`
-	Artifacts       ReviewArtifacts `json:"artifacts"`
-	FailOnTriggered bool            `json:"fail_on_triggered"`
+	DecisionContext *DecisionContext `json:"decision_context,omitempty"`
+	Run             ReviewRun        `json:"run"`
+	Quota           *ReviewQuota     `json:"quota,omitempty"`
+	RollupMarkdown  string           `json:"rollup_markdown"`
+	Summary         ReviewSummary    `json:"summary"`
+	Findings        []ReviewFinding  `json:"findings"`
+	Actions         []ReviewAction   `json:"actions"`
+	Artifacts       ReviewArtifacts  `json:"artifacts"`
+	FailOnTriggered bool             `json:"fail_on_triggered"`
 }
 
 // ReviewSummary mirrors the derived rollup metadata the rendered comment was
@@ -66,14 +67,15 @@ type ReviewThreadCounts struct {
 
 // ReviewRunSummary is the execution metadata rendered in the rollup footer.
 type ReviewRunSummary struct {
-	ToolVersion       string                          `json:"tool_version,omitempty"`
-	Adapter           string                          `json:"adapter,omitempty"`
-	Model             string                          `json:"model,omitempty"`
-	PostingIdentity   string                          `json:"posting_identity,omitempty"`
-	SelectedReviewers []string                        `json:"selected_reviewers,omitempty"`
-	ReviewerCoverage  []ReviewReviewerCoverageSummary `json:"reviewer_coverage,omitempty"`
-	WallDurationMS    *int64                          `json:"wall_duration_ms"`
-	Workstreams       []ReviewWorkstream              `json:"workstreams"`
+	ToolVersion            string                                    `json:"tool_version,omitempty"`
+	Adapter                string                                    `json:"adapter,omitempty"`
+	Model                  string                                    `json:"model,omitempty"`
+	PostingIdentity        string                                    `json:"posting_identity,omitempty"`
+	SelectedReviewers      []string                                  `json:"selected_reviewers,omitempty"`
+	ReviewerCoverage       []ReviewReviewerCoverageSummary           `json:"reviewer_coverage,omitempty"`
+	ThreadAnalysisFailures []reviewplan.ThreadAnalysisFailureSummary `json:"thread_analysis_failures,omitempty"`
+	WallDurationMS         *int64                                    `json:"wall_duration_ms"`
+	Workstreams            []ReviewWorkstream                        `json:"workstreams"`
 }
 
 // ReviewWorkstream is adapter-reported usage for one workstream.
@@ -109,6 +111,7 @@ type ReviewWorkstreamTotals struct {
 
 // ReviewLive is the presentation model for live `cr review`.
 type ReviewLive struct {
+	PriorApproval   bool            `json:"prior_approval,omitempty"`
 	Run             ReviewRun       `json:"run"`
 	Status          string          `json:"status"`
 	Decision        string          `json:"decision,omitempty"`
@@ -130,6 +133,8 @@ type ReviewRun struct {
 	HeadSHA        string `json:"head_sha,omitempty"`
 	CurrentBaseSHA string `json:"current_base_sha,omitempty"`
 	CurrentHeadSHA string `json:"current_head_sha,omitempty"`
+	// WithoutDiscussion marks a replay that ran without the PR's discussion.
+	WithoutDiscussion bool `json:"without_discussion,omitempty"`
 }
 
 // ReviewOutbox summarizes live posting state.
@@ -192,14 +197,15 @@ func NewReviewDryRun(result pipeline.Result) (ReviewDryRun, error) {
 	}
 	rendered := ReviewDryRun{
 		Run: ReviewRun{
-			RunID:        result.Run.RunID,
-			PRURL:        result.PR.URL,
-			PRKey:        result.PRKey,
-			PostMode:     result.Run.PostMode.String(),
-			Outcome:      outcome,
-			ArtifactPath: result.Run.ArtifactPath,
-			BaseSHA:      result.ReviewBaseSHA,
-			HeadSHA:      result.ReviewHeadSHA,
+			RunID:             result.Run.RunID,
+			PRURL:             result.PR.URL,
+			PRKey:             result.PRKey,
+			PostMode:          result.Run.PostMode.String(),
+			Outcome:           outcome,
+			ArtifactPath:      result.Run.ArtifactPath,
+			BaseSHA:           result.ReviewBaseSHA,
+			HeadSHA:           result.ReviewHeadSHA,
+			WithoutDiscussion: result.WithoutDiscussion,
 		},
 		RollupMarkdown:  result.Plan.RollupMarkdown,
 		Summary:         newReviewSummary(result.Plan.Summary),
@@ -277,6 +283,7 @@ func newReviewSummary(summary reviewplan.Summary) ReviewSummary {
 			ComputeDurationMS: summary.Totals.ComputeDurationMS,
 		},
 	}
+	out.Run.ThreadAnalysisFailures = append([]reviewplan.ThreadAnalysisFailureSummary(nil), summary.Run.ThreadAnalysisFailures...)
 	produced := reviewplan.ReviewersProducedResults(summary.Run.ReviewerCoverage)
 	for _, reviewer := range summary.Reviewers {
 		row := ReviewReviewerSummary{Name: reviewer.Name, Findings: reviewer.Findings}
@@ -373,6 +380,18 @@ func newReviewAction(action reviewplan.Action, planned ledger.PlannedAction) (Re
 
 // RenderReviewDryRunText writes a human-readable dry-run summary.
 func RenderReviewDryRunText(w io.Writer, result ReviewDryRun) error {
+	return renderReviewDryRunText(w, result, false)
+}
+
+// RenderPreflightText shows the author the review rollup and its saved findings.
+func RenderPreflightText(w io.Writer, result ReviewDryRun) error {
+	if _, err := fmt.Fprintln(w, "Preflight (private author check)"); err != nil {
+		return err
+	}
+	return renderReviewDryRunText(w, result, true)
+}
+
+func renderReviewDryRunText(w io.Writer, result ReviewDryRun, preflight bool) error {
 	if result.Quota != nil {
 		label := "Quota"
 		if result.Quota.Low {
@@ -385,11 +404,13 @@ func RenderReviewDryRunText(w io.Writer, result ReviewDryRun) error {
 	if err := writeKV(w, "Run", result.Run.RunID); err != nil {
 		return err
 	}
-	if err := writeKV(w, "Post mode", result.Run.PostMode); err != nil {
-		return err
-	}
-	if err := writeKV(w, "Outcome", result.Run.Outcome); err != nil {
-		return err
+	if !preflight {
+		if err := writeKV(w, "Post mode", result.Run.PostMode); err != nil {
+			return err
+		}
+		if err := writeKV(w, "Outcome", result.Run.Outcome); err != nil {
+			return err
+		}
 	}
 	if err := writeOptionalKV(w, "PR", result.Run.PRURL); err != nil {
 		return err
@@ -405,15 +426,33 @@ func RenderReviewDryRunText(w io.Writer, result ReviewDryRun) error {
 			return err
 		}
 	}
+	if !preflight {
+		if err := renderDryRunActions(w, result.Actions); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(w, "Artifacts:"); err != nil {
+		return err
+	}
+	if err := writeKV(w, "  Directory", result.Artifacts.Dir); err != nil {
+		return err
+	}
+	if err := writeKV(w, "  Findings", result.Artifacts.FindingsJSON); err != nil {
+		return err
+	}
+	return writeKV(w, "  Rollup", result.Artifacts.RollupMarkdown)
+}
+
+func renderDryRunActions(w io.Writer, actions []ReviewAction) error {
 	if _, err := fmt.Fprintln(w, "Planned actions:"); err != nil {
 		return err
 	}
-	if len(result.Actions) == 0 {
+	if len(actions) == 0 {
 		if _, err := fmt.Fprintln(w, "  - none"); err != nil {
 			return err
 		}
 	} else {
-		for _, action := range result.Actions {
+		for _, action := range actions {
 			if _, err := fmt.Fprintf(w, "  - %s %s [%s]", action.ID, action.Kind, action.Status); err != nil {
 				return err
 			}
@@ -432,16 +471,7 @@ func RenderReviewDryRunText(w io.Writer, result ReviewDryRun) error {
 			}
 		}
 	}
-	if _, err := fmt.Fprintln(w, "Artifacts:"); err != nil {
-		return err
-	}
-	if err := writeKV(w, "  Directory", result.Artifacts.Dir); err != nil {
-		return err
-	}
-	if err := writeKV(w, "  Findings", result.Artifacts.FindingsJSON); err != nil {
-		return err
-	}
-	return writeKV(w, "  Rollup", result.Artifacts.RollupMarkdown)
+	return nil
 }
 
 // RenderReviewDryRunJSON writes a dry-run summary as indented JSON.
@@ -451,7 +481,7 @@ func RenderReviewDryRunJSON(w io.Writer, result ReviewDryRun) error {
 
 // RenderReviewLiveText writes a human-readable live review summary.
 func RenderReviewLiveText(w io.Writer, result ReviewLive) error {
-	if err := writeKV(w, "Run", result.Run.RunID); err != nil {
+	if err := writeOptionalKV(w, "Run", result.Run.RunID); err != nil {
 		return err
 	}
 	if err := writeKV(w, "Status", result.Status); err != nil {

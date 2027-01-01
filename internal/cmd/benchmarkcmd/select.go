@@ -98,6 +98,9 @@ func runBenchmarkSelectionSuite(ctx context.Context, cmd *cobra.Command, opts *r
 	if err != nil {
 		return benchmarkSuiteSummary{}, selectSpan.End(mapBenchmarkError(err))
 	}
+	if err := checkCandidateProfiles(cfg, opts.Profile, selectedCandidates); err != nil {
+		return benchmarkSuiteSummary{}, selectSpan.End(err)
+	}
 	_ = selectSpan.End(nil)
 	started := benchmarkNow().UTC()
 	resultsSpan := logger.Start("benchmark.select", "prepare_results", suite.Suite.ID)
@@ -288,7 +291,7 @@ func executeBenchmarkSelectRun(ctx context.Context, logger *progress.Logger, sui
 		ProfileName:                 state.profileName,
 		Profile:                     state.profile,
 		PostingIdentity:             postingIdentity,
-		AgentDirs:                   append([]string(nil), candidate.Stages.Reviewers.AgentDirs...),
+		AgentDirs:                   resolveSuiteAgentDirs(suiteDir, candidate.Stages.Reviewers.AgentDirs),
 		ArtifactDir:                 runDir,
 		ReviewBaseSHA:               benchCase.ReviewBaseSHA,
 		ReviewHeadSHA:               benchCase.ReviewHeadSHA,
@@ -356,13 +359,13 @@ func benchmarkSelectionPostingIdentity(profile config.Profile) (gitprovider.Iden
 	if profile.ReviewerCredentials != nil {
 		login := strings.TrimSpace(profile.ReviewerCredentials.IdentityCache)
 		if login == "" {
-			return gitprovider.Identity{}, fmt.Errorf("benchmark: reviewer identity cache is required for selection; run `cr me` for this profile before benchmark select")
+			return gitprovider.Identity{}, fmt.Errorf("benchmark: reviewer identity cache is required for selection; run `cr --profile <name> me` for this profile before benchmark select")
 		}
 		return gitprovider.Identity{Login: login}, nil
 	}
 	login := strings.TrimSpace(profile.Git.IdentityCache)
 	if login == "" {
-		return gitprovider.Identity{}, fmt.Errorf("benchmark: git identity cache is required for selection; run `cr me` for this profile before benchmark select")
+		return gitprovider.Identity{}, fmt.Errorf("benchmark: git identity cache is required for selection; run `cr --profile <name> me` for this profile before benchmark select")
 	}
 	return gitprovider.Identity{Login: login}, nil
 }
@@ -387,6 +390,20 @@ func selectionRunArtifacts(runDir string) (runArtifacts, error) {
 		Stderr:        filepath.Join(runDir, "stderr.txt"),
 		MetricsJSON:   filepath.Join(runDir, "metrics.json"),
 	}, nil
+}
+
+// resolveSuiteAgentDirs resolves candidate agent directories against the suite
+// file's directory, as `benchmark run` does for its child reviews, so a suite
+// selects from the same catalog whichever directory it is invoked from.
+func resolveSuiteAgentDirs(suiteDir string, dirs []string) []string {
+	if dirs == nil {
+		return nil
+	}
+	out := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		out = append(out, benchmark.ResolveSuitePath(suiteDir, dir))
+	}
+	return out
 }
 
 func loadSelectionPromptInstructions(suiteDir, configured string) (string, error) {

@@ -197,7 +197,7 @@ func (c *Client) reconstructMergeRequestDiff(ctx context.Context, ref gitprovide
 		return gitprovider.UnifiedDiff{}, gitprovider.WrapError(gitprovider.ErrNotFound, gitprovider.OperationGetDiff,
 			errors.New("gitlab: merge request diff unavailable"))
 	}
-	return gitprovider.UnifiedDiff{Raw: raw}, nil
+	return gitprovider.UnifiedDiff{Raw: raw, Reconstructed: true}, nil
 }
 
 func (c *Client) listMergeRequestDiffs(ctx context.Context, op gitprovider.Operation, ref gitprovider.PRRef) ([]diffFileResponse, error) {
@@ -229,7 +229,7 @@ func (c *Client) GetDiffBetweenRefs(ctx context.Context, ref gitprovider.PRRef, 
 	if _, _, err := c.doREST(ctx, gitprovider.OperationGetDiffBetweenRefs, http.MethodGet, endpoint, acceptJSON, &payload); err != nil {
 		return gitprovider.UnifiedDiff{}, err
 	}
-	return gitprovider.UnifiedDiff{Raw: reconstructUnifiedDiff(payload.Diffs)}, nil
+	return gitprovider.UnifiedDiff{Raw: reconstructUnifiedDiff(payload.Diffs), Reconstructed: true}, nil
 }
 
 // reconstructUnifiedDiff synthesizes standard git-format unified diff text
@@ -256,10 +256,17 @@ func reconstructUnifiedDiff(files []diffFileResponse) string {
 		}
 		diff := f.Diff
 		if strings.TrimSpace(diff) == "" {
-			// A pure rename carries no hunks and is already fully described.
-			// Anything else without hunks is binary or collapsed as too
-			// large; keep the change visible with a header-only entry.
-			if !f.RenamedFile {
+			switch {
+			case f.DeletedFile:
+				// Keep the deletion, or the diff parser reads the file as modified
+				// and reviewer coverage asks for a path that no longer exists.
+				fmt.Fprintf(&b, "--- a/%s\n", oldPath)
+				b.WriteString("+++ /dev/null\n")
+			case f.RenamedFile:
+				// A pure rename carries no hunks and is already fully described.
+			default:
+				// Anything else without hunks is binary or collapsed as too
+				// large; keep the change visible with a header-only entry.
 				fmt.Fprintf(&b, "Binary files a/%s and b/%s differ\n", oldPath, newPath)
 			}
 			continue

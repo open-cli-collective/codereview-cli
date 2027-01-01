@@ -6,21 +6,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/codereview-cli/internal/benchmark"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmderr"
+	"github.com/open-cli-collective/codereview-cli/internal/cmd/cmdruntime"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/exitcode"
 	"github.com/open-cli-collective/codereview-cli/internal/cmd/root"
+	"github.com/open-cli-collective/codereview-cli/internal/config"
+	"github.com/open-cli-collective/codereview-cli/internal/credentials"
+	"github.com/open-cli-collective/codereview-cli/internal/datalifecycle"
 	"github.com/open-cli-collective/codereview-cli/internal/fsatomic"
 	"github.com/open-cli-collective/codereview-cli/internal/progress"
 	"github.com/open-cli-collective/codereview-cli/internal/view"
@@ -89,10 +97,13 @@ type benchmarkManifest struct {
 }
 
 type benchmarkManifestRun struct {
-	RunID       string       `json:"run_id"`
-	CandidateID string       `json:"candidate_id"`
-	CaseID      string       `json:"case_id"`
-	Artifacts   runArtifacts `json:"artifacts"`
+	RunID                      string       `json:"run_id"`
+	CandidateID                string       `json:"candidate_id"`
+	CaseID                     string       `json:"case_id"`
+	RequestedWithoutDiscussion bool         `json:"requested_without_discussion"`
+	WithoutDiscussionVerified  bool         `json:"without_discussion_verified"`
+	ReviewJSONSHA256           string       `json:"review_json_sha256,omitempty"`
+	Artifacts                  runArtifacts `json:"artifacts"`
 }
 
 type benchmarkCandidate struct {
@@ -144,41 +155,45 @@ type benchmarkAgentDir struct {
 }
 
 type benchmarkCase struct {
-	ID              string             `json:"id"`
-	PR              string             `json:"pr"`
-	ReviewBaseSHA   string             `json:"review_base_sha,omitempty"`
-	ReviewHeadSHA   string             `json:"review_head_sha,omitempty"`
-	ExpectedBaseSHA string             `json:"expected_base_sha,omitempty"`
-	ExpectedHeadSHA string             `json:"expected_head_sha,omitempty"`
-	Anchors         []benchmark.Anchor `json:"anchors,omitempty"`
+	ID                string             `json:"id"`
+	PR                string             `json:"pr"`
+	ReviewBaseSHA     string             `json:"review_base_sha,omitempty"`
+	ReviewHeadSHA     string             `json:"review_head_sha,omitempty"`
+	WithoutDiscussion bool               `json:"without_discussion"`
+	ExpectedBaseSHA   string             `json:"expected_base_sha,omitempty"`
+	ExpectedHeadSHA   string             `json:"expected_head_sha,omitempty"`
+	Anchors           []benchmark.Anchor `json:"anchors,omitempty"`
 }
 
 type benchmarkRun struct {
-	RunID                  string                   `json:"run_id"`
-	CandidateID            string                   `json:"candidate_id"`
-	CaseID                 string                   `json:"case_id"`
-	PRURL                  string                   `json:"pr_url"`
-	RequestedReviewBaseSHA string                   `json:"requested_review_base_sha,omitempty"`
-	RequestedReviewHeadSHA string                   `json:"requested_review_head_sha,omitempty"`
-	ExpectedBaseSHA        string                   `json:"expected_base_sha,omitempty"`
-	ExpectedHeadSHA        string                   `json:"expected_head_sha,omitempty"`
-	ReviewRunID            string                   `json:"review_run_id,omitempty"`
-	ReviewArtifactPath     string                   `json:"review_artifact_path,omitempty"`
-	ReviewBaseSHA          string                   `json:"review_base_sha,omitempty"`
-	ReviewHeadSHA          string                   `json:"review_head_sha,omitempty"`
-	CurrentBaseSHA         string                   `json:"current_base_sha,omitempty"`
-	CurrentHeadSHA         string                   `json:"current_head_sha,omitempty"`
-	ExitCode               int                      `json:"exit_code"`
-	RetryCount             int                      `json:"retry_count"`
-	FailureClassification  string                   `json:"failure_classification"`
-	DurationMS             int64                    `json:"duration_ms"`
-	FindingCount           int                      `json:"finding_count"`
-	SeverityCounts         map[string]int           `json:"severity_counts"`
-	SelectedAgents         []benchmarkSelectedAgent `json:"selected_agents,omitempty"`
-	ThreadActionCount      int                      `json:"thread_action_count,omitempty"`
-	Usage                  *benchmark.RunMetrics    `json:"usage,omitempty"`
-	Warnings               []string                 `json:"warnings"`
-	Artifacts              runArtifacts             `json:"artifacts"`
+	RunID                      string                   `json:"run_id"`
+	CandidateID                string                   `json:"candidate_id"`
+	CaseID                     string                   `json:"case_id"`
+	PRURL                      string                   `json:"pr_url"`
+	RequestedReviewBaseSHA     string                   `json:"requested_review_base_sha,omitempty"`
+	RequestedReviewHeadSHA     string                   `json:"requested_review_head_sha,omitempty"`
+	RequestedWithoutDiscussion bool                     `json:"requested_without_discussion"`
+	WithoutDiscussionVerified  bool                     `json:"without_discussion_verified"`
+	ReviewJSONSHA256           string                   `json:"review_json_sha256,omitempty"`
+	ExpectedBaseSHA            string                   `json:"expected_base_sha,omitempty"`
+	ExpectedHeadSHA            string                   `json:"expected_head_sha,omitempty"`
+	ReviewRunID                string                   `json:"review_run_id,omitempty"`
+	ReviewArtifactPath         string                   `json:"review_artifact_path,omitempty"`
+	ReviewBaseSHA              string                   `json:"review_base_sha,omitempty"`
+	ReviewHeadSHA              string                   `json:"review_head_sha,omitempty"`
+	CurrentBaseSHA             string                   `json:"current_base_sha,omitempty"`
+	CurrentHeadSHA             string                   `json:"current_head_sha,omitempty"`
+	ExitCode                   int                      `json:"exit_code"`
+	RetryCount                 int                      `json:"retry_count"`
+	FailureClassification      string                   `json:"failure_classification"`
+	DurationMS                 int64                    `json:"duration_ms"`
+	FindingCount               int                      `json:"finding_count"`
+	SeverityCounts             map[string]int           `json:"severity_counts"`
+	SelectedAgents             []benchmarkSelectedAgent `json:"selected_agents,omitempty"`
+	ThreadActionCount          int                      `json:"thread_action_count,omitempty"`
+	Usage                      *benchmark.RunMetrics    `json:"usage,omitempty"`
+	Warnings                   []string                 `json:"warnings"`
+	Artifacts                  runArtifacts             `json:"artifacts"`
 }
 
 type runArtifacts struct {
@@ -212,6 +227,7 @@ type runFlags struct {
 	crBin      string
 	inProcess  bool
 	jsonOutput bool
+	identity   identityRunFlags
 }
 
 func newRunCommand(opts *root.Options) *cobra.Command {
@@ -219,14 +235,20 @@ func newRunCommand(opts *root.Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run <suite.yml>",
 		Short: "Run a benchmark suite",
-		Args:  exitcode.ExactArgs(1, "benchmark run requires one suite path"),
+		Long: `Run a benchmark suite. Each candidate reviews with the profile its suite entry
+names. --profile names the account the run may use: a candidate whose profile
+declares a credential that --profile's does not is refused before anything runs.`,
+		Args: exitcode.ExactArgs(1, "benchmark run requires one suite path"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flags.inProcess && cmd.Flags().Changed("cr-bin") {
 				return exitcode.Usage(fmt.Errorf("--in-process and --cr-bin cannot be used together"))
 			}
-			summary, err := runBenchmarkSuite(cmd.Context(), cmd, opts, flags, args[0])
+			summary, identityRun, err := dispatchBenchmarkSuiteRun(cmd.Context(), cmd, opts, flags, args[0])
 			if err != nil {
 				return err
+			}
+			if identityRun {
+				return nil
 			}
 			return view.Render(opts.Stdout, flags.jsonOutput, summary, func(io.Writer) error {
 				return renderRunText(opts, summary)
@@ -238,8 +260,65 @@ func newRunCommand(opts *root.Options) *cobra.Command {
 	cmd.Flags().StringVar(&flags.resultsDir, "results-dir", "", "Benchmark run output directory; defaults to .cr-bench/results/<suite-id>/<timestamp> under the current working directory")
 	cmd.Flags().StringVar(&flags.crBin, "cr-bin", "", "cr binary to run; defaults to the current cr binary")
 	cmd.Flags().BoolVar(&flags.inProcess, "in-process", false, "Run reviews in the benchmark process")
+	flags.identity.flags.maxCalls = -1
+	flags.identity.flags.maxStateBytes = 6 * 1024
+	flags.identity.flags.maxRequestBytes = 8 * 1024
+	flags.identity.flags.timeout = defaultIdentityInferenceTimeout
+	cmd.Flags().StringVar(&flags.identity.provider, "provider", "", "Configured provider name for a report_identity suite")
+	cmd.Flags().StringVar(&flags.identity.flags.model, "model", "", "Model ID for a report_identity suite")
+	cmd.Flags().StringVar(&flags.identity.flags.expectedModel, "expected-model", "", "Expected response model ID for a report_identity suite")
+	cmd.Flags().IntVar(&flags.identity.flags.maxCalls, "max-calls", flags.identity.flags.maxCalls, "Required complete pair call limit for a report_identity suite (0-10000)")
+	cmd.Flags().IntVar(&flags.identity.flags.maxStateBytes, "max-state-bytes", flags.identity.flags.maxStateBytes, "Maximum compact state bytes per report_identity request")
+	cmd.Flags().IntVar(&flags.identity.flags.maxRequestBytes, "max-request-bytes", flags.identity.flags.maxRequestBytes, "Maximum complete report_identity request bytes")
+	cmd.Flags().DurationVar(&flags.identity.flags.timeout, "timeout", flags.identity.flags.timeout, "Per-request report_identity timeout from 1s through 120s")
+	cmd.Flags().Float64Var(&flags.identity.flags.inputPricePerMillion, "input-price-per-million", 0, "Optional estimated USD per million report_identity input tokens")
+	cmd.Flags().Float64Var(&flags.identity.flags.outputPricePerMillion, "output-price-per-million", 0, "Optional estimated USD per million report_identity output tokens")
+	cmd.Flags().BoolVar(&flags.identity.allowUnverifiedCtx, "allow-unverified-context", false, "Acknowledge unverified provider context for supported report_identity adapters")
 	root.AddJSONFlag(cmd, &flags.jsonOutput)
 	return cmd
+}
+
+func dispatchBenchmarkSuiteRun(ctx context.Context, cmd *cobra.Command, opts *root.Options, flags runFlags, suitePath string) (benchmarkSuiteSummary, bool, error) {
+	data, err := readBenchmarkSuiteBytes(suitePath)
+	if err != nil {
+		return benchmarkSuiteSummary{}, false, exitcode.With(exitcode.Failure, fmt.Errorf("benchmark: read suite: %w", err))
+	}
+	explicitTask, err := explicitIdentitySuite(data)
+	if err != nil {
+		return benchmarkSuiteSummary{}, false, exitcode.Usage(fmt.Errorf("benchmark run: invalid suite: %w", err))
+	}
+	if explicitTask {
+		if err := validateReviewRunFlagsNotSupplied(cmd); err != nil {
+			return benchmarkSuiteSummary{}, true, exitcode.Usage(err)
+		}
+		return benchmarkSuiteSummary{}, true, runIdentitySuite(ctx, cmd, opts, flags, flags.identity, suitePath)
+	}
+	if err := validateIdentityRunFlagsNotSupplied(cmd); err != nil {
+		return benchmarkSuiteSummary{}, false, exitcode.Usage(err)
+	}
+	summary, err := runBenchmarkSuite(ctx, cmd, opts, flags, suitePath)
+	return summary, false, err
+}
+
+func validateIdentityRunFlagsNotSupplied(cmd *cobra.Command) error {
+	for _, name := range []string{
+		"provider", "model", "expected-model", "max-calls", "max-state-bytes", "max-request-bytes", "timeout",
+		"input-price-per-million", "output-price-per-million", "allow-unverified-context",
+	} {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("benchmark run: --%s is only supported for report_identity suites", name)
+		}
+	}
+	return nil
+}
+
+func validateReviewRunFlagsNotSupplied(cmd *cobra.Command) error {
+	for _, name := range []string{"case", "cr-bin", "in-process", "json"} {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("benchmark run: --%s is not supported for report_identity suites", name)
+		}
+	}
+	return nil
 }
 
 func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Options, flags runFlags, suitePath string) (benchmarkSuiteSummary, error) {
@@ -255,7 +334,20 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	if err != nil {
 		return benchmarkSuiteSummary{}, selectSpan.End(mapBenchmarkError(err))
 	}
+	if err := checkCandidateProfiles(cfg, opts.Profile, selectedCandidates); err != nil {
+		return benchmarkSuiteSummary{}, selectSpan.End(err)
+	}
 	_ = selectSpan.End(nil)
+	if flags.inProcess {
+		// A child review holds its profile itself.
+		lockSpan := logger.Start("benchmark.run", "hold_profiles", suite.Suite.ID)
+		release, err := holdCandidateProfiles(ctx, opts, cfg, suite.Candidates, selectedCandidates)
+		if err != nil {
+			return benchmarkSuiteSummary{}, lockSpan.End(err)
+		}
+		defer release()
+		_ = lockSpan.End(nil)
+	}
 	crBin := benchmarkInProcessCRBin
 	executor := ReviewExecutor(inProcessExecutor{
 		opts:               opts,
@@ -324,7 +416,7 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 			}
 			summary.Runs = append(summary.Runs, runSummary)
 			summary.RunCount++
-			if runSummary.ExitCode == exitcode.Success {
+			if runSummary.ExitCode == exitcode.Success && (!runSummary.RequestedWithoutDiscussion || runSummary.WithoutDiscussionVerified) {
 				summary.SuccessCount++
 			} else {
 				summary.FailureCount++
@@ -352,6 +444,92 @@ func runBenchmarkSuite(ctx context.Context, cmd *cobra.Command, opts *root.Optio
 	return summary, nil
 }
 
+// holdCandidateProfiles keeps the profiles of the selected candidates from being
+// renamed until release is called. It fails when cfg is no longer the saved
+// config once the locks are held, as after a rename it waited for.
+func holdCandidateProfiles(ctx context.Context, opts *root.Options, cfg config.File, all, selected []benchmark.Candidate) (release func(), err error) {
+	var held []func()
+	releaseAll := func() {
+		for _, releaseOne := range held {
+			releaseOne()
+		}
+	}
+	defer func() {
+		if err != nil {
+			releaseAll()
+		}
+	}()
+	names := map[string]bool{}
+	for _, candidate := range selected {
+		names[strings.TrimSpace(candidate.Profile)] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		releaseOne, err := datalifecycle.HoldProfile(ctx, name, opts.Stderr)
+		if err != nil {
+			return nil, err
+		}
+		held = append(held, releaseOne)
+	}
+	path, err := cmdruntime.ConfigPath(opts)
+	if err != nil {
+		return nil, exitcode.AuthConfig(err)
+	}
+	if err := config.CheckCurrent(path, cfg); err != nil {
+		if errors.Is(err, config.ErrChanged) {
+			// Candidates first: their error covers a gone --profile too.
+			if err := checkCandidateProfilesExist(path, opts.Profile, all); err != nil {
+				return nil, err
+			}
+			if err := root.RecheckProfile(opts); err != nil {
+				return nil, err
+			}
+		}
+		return nil, cmderr.Config(err)
+	}
+	return releaseAll, nil
+}
+
+// checkCandidateProfilesExist returns a usage error when config.yml no longer
+// has the profile of a candidate. The suite names it, so running the same
+// command again cannot help. candidates are all those of the suite, selected or
+// not: the next run validates them all. With no profile left it returns nil;
+// RecheckProfile reports that.
+func checkCandidateProfilesExist(path, profileName string, candidates []benchmark.Candidate) error {
+	index, err := config.LoadProfileIndex(path)
+	if err != nil {
+		return cmderr.Config(err)
+	}
+	var gone []string
+	for _, candidate := range candidates {
+		if name := strings.TrimSpace(candidate.Profile); !slices.Contains(index.Names, name) {
+			gone = append(gone, fmt.Sprintf("candidate %s names profile %q", candidate.ID, name))
+		}
+	}
+	if len(gone) == 0 || len(index.Names) == 0 {
+		return nil
+	}
+	remedy := "a rename or removal finished while this command was starting; update the suite file with the new name, or another profile"
+	if !slices.Contains(index.Names, profileName) {
+		remedy += fmt.Sprintf("; %q is gone too, so pass its new name, or another profile, to --profile", profileName)
+	}
+	return &profile.UsageError{
+		Msg:    fmt.Sprintf("%s, which is no longer configured; profiles: %s", strings.Join(gone, "; "), strings.Join(slices.Sorted(slices.Values(index.Names)), ", ")),
+		Remedy: remedy,
+	}
+}
+
+// checkCandidateProfiles refuses, before anything runs, a candidate whose
+// profile reaches a credential that the profile named by --profile does not
+// declare. Candidates may still differ in models, runtime and review policy.
+func checkCandidateProfiles(cfg config.File, profileName string, candidates []benchmark.Candidate) error {
+	for _, candidate := range candidates {
+		if err := credentials.CheckCovers(cfg, profileName, candidate.Profile); err != nil {
+			return cmderr.Config(fmt.Errorf("candidate %s: %w; select candidates with --candidate and run each account separately", candidate.ID, err))
+		}
+	}
+	return nil
+}
+
 func executeBenchmarkRun(ctx context.Context, logger *progress.Logger, suiteDir, resultsDir, crBin, runID string, candidate benchmark.Candidate, benchCase benchmark.Case, executor ReviewExecutor) (benchmarkRun, error) {
 	runSpan := logger.Start("benchmark.run", "execute_run", runID)
 	runDir := filepath.Join(resultsDir, runID)
@@ -377,23 +555,27 @@ func executeBenchmarkRun(ctx context.Context, logger *progress.Logger, suiteDir,
 		Candidate: candidate,
 		Case:      benchCase,
 	})
+	verifyDiscussionIsolation(benchCase, &execution)
 	_ = reviewSpan.End(execution.Err)
 
 	runSummary := benchmarkRun{
-		RunID:                  runID,
-		CandidateID:            candidate.ID,
-		CaseID:                 benchCase.ID,
-		PRURL:                  benchCase.PR,
-		RequestedReviewBaseSHA: benchCase.ReviewBaseSHA,
-		RequestedReviewHeadSHA: benchCase.ReviewHeadSHA,
-		ExpectedBaseSHA:        benchCase.ExpectedBaseSHA,
-		ExpectedHeadSHA:        benchCase.ExpectedHeadSHA,
-		ExitCode:               execution.ExitCode,
-		RetryCount:             0,
-		DurationMS:             durationMS(execution.Duration),
-		SeverityCounts:         map[string]int{},
-		Warnings:               []string{},
-		Artifacts:              artifacts,
+		RunID:                      runID,
+		CandidateID:                candidate.ID,
+		CaseID:                     benchCase.ID,
+		PRURL:                      benchCase.PR,
+		RequestedReviewBaseSHA:     benchCase.ReviewBaseSHA,
+		RequestedReviewHeadSHA:     benchCase.ReviewHeadSHA,
+		RequestedWithoutDiscussion: benchCase.EffectiveWithoutDiscussion(),
+		WithoutDiscussionVerified:  benchCase.EffectiveWithoutDiscussion() && execution.Review != nil && execution.Review.Run.WithoutDiscussion,
+		ReviewJSONSHA256:           fmt.Sprintf("%x", sha256.Sum256(execution.Stdout)),
+		ExpectedBaseSHA:            benchCase.ExpectedBaseSHA,
+		ExpectedHeadSHA:            benchCase.ExpectedHeadSHA,
+		ExitCode:                   execution.ExitCode,
+		RetryCount:                 0,
+		DurationMS:                 durationMS(execution.Duration),
+		SeverityCounts:             map[string]int{},
+		Warnings:                   []string{},
+		Artifacts:                  artifacts,
 	}
 	if execution.Err != nil && execution.ExitCode < 0 {
 		runSummary.Warnings = append(runSummary.Warnings, fmt.Sprintf("review command failed to start or complete: %s", execution.Err.Error()))
@@ -414,9 +596,8 @@ func executeBenchmarkRun(ctx context.Context, logger *progress.Logger, suiteDir,
 		} else if usage.HasData() {
 			runSummary.Usage = &usage
 		}
-	} else {
-		runSummary.Warnings = append(runSummary.Warnings, execution.Warnings...)
 	}
+	runSummary.Warnings = append(runSummary.Warnings, execution.Warnings...)
 
 	if err := writeArtifactFile(artifacts.ReviewJSON, execution.Stdout); err != nil {
 		return benchmarkRun{}, runSpan.End(err)
@@ -431,6 +612,29 @@ func executeBenchmarkRun(ctx context.Context, logger *progress.Logger, suiteDir,
 	return runSummary, nil
 }
 
+// A successful child exit is not evidence that an external binary honored the
+// isolation flag. Require the #627 response marker, retaining raw output and the
+// real child exit code when the capability cannot be verified.
+func verifyDiscussionIsolation(benchCase benchmark.Case, execution *reviewExecutionResult) {
+	if !benchCase.EffectiveWithoutDiscussion() {
+		return
+	}
+	if execution.ExitCode != exitcode.Success {
+		execution.Warnings = append(execution.Warnings, "discussion-free benchmark requires cr review --without-discussion; no fallback to saved sessions was attempted")
+		return
+	}
+	if execution.Review != nil && execution.Review.Run.WithoutDiscussion {
+		return
+	}
+	verificationErr := fmt.Errorf("discussion isolation could not be verified: review JSON must report run.without_discussion=true; use a compatible cr binary or explicitly set without_discussion: false to opt out")
+	execution.Warnings = append(execution.Warnings, verificationErr.Error())
+	if execution.FailureClassification != failureNone {
+		return // Preserve a more specific missing/invalid JSON failure.
+	}
+	execution.Err = verificationErr
+	execution.FailureClassification = failureDiscussionIsolationUnverified
+}
+
 func reviewArgs(suiteDir string, candidate benchmark.Candidate, benchCase benchmark.Case) []string {
 	args := []string{"--profile", candidate.Profile, "--quiet", "review", benchCase.PR, "--dry-run", "--json"}
 	if benchCase.ReviewBaseSHA != "" {
@@ -438,6 +642,9 @@ func reviewArgs(suiteDir string, candidate benchmark.Candidate, benchCase benchm
 	}
 	if benchCase.ReviewHeadSHA != "" {
 		args = append(args, "--review-head-sha", benchCase.ReviewHeadSHA)
+	}
+	if benchCase.EffectiveWithoutDiscussion() {
+		args = append(args, "--without-discussion")
 	}
 	if candidate.Stages.Selection.Model != "" {
 		args = append(args,
@@ -631,13 +838,14 @@ func summarizeCases(cases []benchmark.Case) []benchmarkCase {
 	out := make([]benchmarkCase, 0, len(cases))
 	for _, benchCase := range cases {
 		out = append(out, benchmarkCase{
-			ID:              benchCase.ID,
-			PR:              benchCase.PR,
-			ReviewBaseSHA:   benchCase.ReviewBaseSHA,
-			ReviewHeadSHA:   benchCase.ReviewHeadSHA,
-			ExpectedBaseSHA: benchCase.ExpectedBaseSHA,
-			ExpectedHeadSHA: benchCase.ExpectedHeadSHA,
-			Anchors:         append([]benchmark.Anchor(nil), benchCase.Anchors...),
+			ID:                benchCase.ID,
+			PR:                benchCase.PR,
+			ReviewBaseSHA:     benchCase.ReviewBaseSHA,
+			ReviewHeadSHA:     benchCase.ReviewHeadSHA,
+			WithoutDiscussion: benchCase.EffectiveWithoutDiscussion(),
+			ExpectedBaseSHA:   benchCase.ExpectedBaseSHA,
+			ExpectedHeadSHA:   benchCase.ExpectedHeadSHA,
+			Anchors:           append([]benchmark.Anchor(nil), benchCase.Anchors...),
 		})
 	}
 	return out
@@ -773,10 +981,13 @@ func writeSuiteArtifacts(summary benchmarkSuiteSummary) error {
 	}
 	for _, run := range summary.Runs {
 		manifest.Runs = append(manifest.Runs, benchmarkManifestRun{
-			RunID:       run.RunID,
-			CandidateID: run.CandidateID,
-			CaseID:      run.CaseID,
-			Artifacts:   run.Artifacts,
+			RunID:                      run.RunID,
+			CandidateID:                run.CandidateID,
+			CaseID:                     run.CaseID,
+			RequestedWithoutDiscussion: run.RequestedWithoutDiscussion,
+			WithoutDiscussionVerified:  run.WithoutDiscussionVerified,
+			ReviewJSONSHA256:           run.ReviewJSONSHA256,
+			Artifacts:                  run.Artifacts,
 		})
 	}
 	if err := writeJSONFile(summary.Artifacts.Manifest, manifest); err != nil {

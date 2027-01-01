@@ -34,6 +34,8 @@ func TestRun(t *testing.T) {
 		{name: "dash-v is not version", args: []string{"-v"}, wantCode: 2, wantStderr: "unknown shorthand flag", wantEmptyStdout: true},
 		{name: "help flag shows usage", args: []string{"--help"}, wantCode: 0, wantStdout: "Usage:", wantStdoutSubstring: true},
 		{name: "me command wired", args: []string{"me", "--help"}, wantCode: 0, wantStdout: "Resolve and cache", wantStdoutSubstring: true},
+		{name: "invites command wired", args: []string{"invites", "--help"}, wantCode: 0, wantStdout: "List and accept the pending repository invitations", wantStdoutSubstring: true},
+		{name: "invites accept command wired", args: []string{"invites", "accept", "--help"}, wantCode: 0, wantStdout: "Accept the pending invitations whose repository is on the allowlist", wantStdoutSubstring: true},
 		{name: "agents command wired", args: []string{"agents", "--help"}, wantCode: 0, wantStdout: "Inspect trusted review agents", wantStdoutSubstring: true},
 		{name: "review command wired", args: []string{"review", "--help"}, wantCode: 0, wantStdout: "Run an automated pull-request review", wantStdoutSubstring: true},
 		{name: "sessions command wired", args: []string{"sessions", "--help"}, wantCode: 0, wantStdout: "Manage named orchestrator sessions", wantStdoutSubstring: true},
@@ -237,10 +239,10 @@ func TestRunCatalogShowUsesExplicitCatalogCapabilities(t *testing.T) {
 	}
 	var foundFast, foundUnknown bool
 	for _, model := range show.Models {
-		if model.RuntimeID == "openai-api-key" && model.ModelID == "gpt-6.1-sol" {
-			foundFast = model.Fast && model.FastKnown
+		if model.RuntimeID == "openai-api-key" && model.ModelID == "gpt-6.2-sol" {
+			foundFast = model.Fast && model.FastKnown && model.Ultrafast && model.UltraKnown
 		}
-		if model.RuntimeID == "anthropic-api-key" && model.ModelID == "claude-haiku-4-5" {
+		if model.RuntimeID == "anthropic-api-key" && model.ModelID == "claude-sonnet-5-5" {
 			foundUnknown = !model.Fast && !model.FastKnown && !model.Ultrafast && !model.UltraKnown
 		}
 	}
@@ -346,7 +348,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "set initial credential",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",
@@ -361,7 +363,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "existing credential failure",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",
@@ -372,7 +374,7 @@ func TestRunCredentialCommandsDoNotLeakSecrets(t *testing.T) {
 		{
 			name: "set overwrite",
 			args: []string{
-				"set-credential",
+				"--profile", "default", "set-credential",
 				"--store", "test-file",
 				"--name", "codereview/default",
 				"--key", "git_token",

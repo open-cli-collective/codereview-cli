@@ -10,6 +10,10 @@ under `.codereview/agents/`. Shared profile agent sources provide organization-
 or developer-managed reviewers without requiring repositories to duplicate
 them.
 
+`cr` itself ships no reviewers. The starter catalog in
+[`starter-agents/`](../starter-agents/README.md) is a general set to use as a
+profile source and extend with organization or repository agents.
+
 Those agent definitions can shape review behavior by:
 
 - adding repository-specific reviewers
@@ -28,9 +32,11 @@ declaring it is rejected as invalid rather than colliding with that pass.
 
 Any source may set `required_on_match: true` with `file_globs`. Those reviewers
 are added deterministically whenever a glob matches a changed file, even if the
-orchestrator omits them. An explicit maximum smaller than the combined set of
-applicable repo-local and matching `required_on_match` reviewers fails instead
-of silently dropping required coverage.
+orchestrator omits them, and on follow-up reviews that reuse the PR's saved
+reviewer cohort, even if the cohort was selected before they matched. An
+explicit maximum smaller than the combined set of applicable repo-local and
+matching `required_on_match` reviewers fails instead of silently dropping
+required coverage.
 
 `cr review` does not load repo guidance from the PR head for the same review
 run. It reads `.codereview/agents/` from the PR base branch, pins that source
@@ -102,16 +108,21 @@ review run artifact root:
 runs/<run-id>/
   dossier/
   workbench/
+ws/<key>/
+  r/
+  owner.json
 ```
 
-Because those directories live under the run artifact root, existing data
-lifecycle commands clean them up automatically:
+Git checkouts live in `ws/` rather than the run directory so their `.git` paths
+stay within Git for Windows' 220-character limit; each records its owning run.
+Data lifecycle commands clean both up:
 
-- `cr data prune` removes dossier and workbench directories for pruned runs
-- `cr data purge` removes the entire data root, including dossier and workbench
-  artifacts
+- `cr data prune` removes dossier and workbench directories for pruned runs,
+  and any workspace whose owning run directory is gone
+- `cr data purge` removes the entire data root, including dossier, workbench,
+  and workspace artifacts
 
-A successful run also deletes its own `workbench/` directory once the run
+A successful run also deletes its own `workbench/` directory and checkout once the run
 reaches a successful terminal state, so dossier data is the durable artifact that
 remains. Failed and errored runs always retain the workbench for inspection, and
 `data.keep_workbench: true` opts successful runs back into retention.

@@ -40,65 +40,27 @@ require_grep 'binary "cr"' "$cask"
 require_grep 'open-cli-collective/codereview-cli/releases/download/v' "$cask"
 require_grep 'cr_v#{version}_darwin_arm64.tar.gz' "$cask"
 require_grep 'cr_v#{version}_darwin_amd64.tar.gz' "$cask"
-require_grep 'args: ["catalog", "update"]' "$cask"
-require_grep 'must_succeed: false' "$cask"
-require_grep 'cr catalog update failed; run `cr catalog update`' "$cask"
+require_grep '"com.apple.quarantine", "{{staged_path}}/cr"' "$cask"
 
-# Exercise the rendered Ruby control flow as well as checking its source. The
-# updater is warning-only during package installation, so a failed refresh
-# must call opoo without raising or skipping the command.
+# GoReleaser renders the install_steps hook as Homebrew's install-step DSL,
+# which has no system_command: any statement other than a run step makes
+# Homebrew reject the whole cask as invalid. A legacy postflight block means the
+# hook moved back to GoReleaser's deprecated install key, which fails
+# `goreleaser check` in the release workflow.
 ruby - "$cask" <<'RUBY'
-path = ARGV.fetch(0)
-source = File.read(path)
-body = source[/  postflight do\n(.*?)\n  end/m, 1]
-raise "postflight body missing" unless body
+source = File.read(ARGV.fetch(0))
+raise "legacy postflight block present" if source.match?(/^  postflight do$/)
 
-HookResult = Struct.new(:ok) do
-  def success?
-    ok
-  end
+body = source[/  postflight_steps do\n(.*?)\n  end/m, 1]
+raise "postflight_steps body missing" unless body
+
+body.each_line do |line|
+  next if line.strip.empty?
+  next if line.match?(/\A\s*run\s/)
+
+  raise "postflight_steps line is not a run step: #{line.strip}"
 end
-
-class HookHarness
-  attr_reader :calls, :warnings
-
-  def initialize(fail_refresh)
-    @fail_refresh = fail_refresh
-    @calls = []
-    @warnings = []
-  end
-
-  def staged_path
-    "/tmp/staged"
-  end
-
-  def system_command(command, args:, must_succeed: true)
-    @calls << {command: command, args: args, must_succeed: must_succeed}
-    failed_refresh = @fail_refresh && command == "#{staged_path}/cr"
-    HookResult.new(!failed_refresh)
-  end
-
-  def opoo(message)
-    @warnings << message
-  end
-
-  def run(rendered_body)
-    instance_eval(rendered_body, "rendered-cask", 1)
-  end
-end
-
-success = HookHarness.new(false)
-success.run(body)
-raise "success path did not invoke both commands" unless success.calls.length == 2
-raise "success path emitted a warning" unless success.warnings.empty?
-raise "refresh command is not warning-only" unless success.calls.last[:must_succeed] == false
-
-failure = HookHarness.new(true)
-failure.run(body)
-raise "failure path did not invoke both commands" unless failure.calls.length == 2
-raise "failure path did not warn" unless failure.warnings.length == 1
-raise "failure path did not keep refresh warning-only" unless failure.calls.last[:must_succeed] == false
-puts "rendered package hook behavior check OK"
+puts "rendered package hook check OK"
 RUBY
 
 for kind in deb rpm pkg.tar.zst; do
@@ -114,10 +76,8 @@ for kind in deb rpm pkg.tar.zst; do
   done
 done
 
-# Winget and Chocolatey keep version/checksum placeholders in source; the shared
-# release workflow substitutes them from the real release assets before publish.
-# The generated windows archives above prove the archive naming those templates
-# reference is rendered by GoReleaser.
+# Winget keeps version/checksum placeholders; Chocolatey keeps URL/checksum
+# placeholders. The shared release workflow substitutes them before publish.
 require_grep "winget: { id: OpenCLICollective.codereview-cli, bootstrap: true }" "packaging/identity.yml"
 require_grep "chocolatey: { id: codereview-cli }" "packaging/identity.yml"
 
@@ -142,8 +102,8 @@ require_grep "cr_v0.0.0_windows_arm64.zip" "$winget_installer"
 require_file "packaging/chocolatey/codereview-cli.nuspec"
 require_file "packaging/chocolatey/tools/chocolateyInstall.ps1"
 require_grep "<id>codereview-cli</id>" "packaging/chocolatey/codereview-cli.nuspec"
-require_grep 'releases/download/v${version}' "packaging/chocolatey/tools/chocolateyInstall.ps1"
-require_grep 'cr_v${version}_windows_${arch}.zip' "packaging/chocolatey/tools/chocolateyInstall.ps1"
+require_grep 'URL_AMD64_PLACEHOLDER' "packaging/chocolatey/tools/chocolateyInstall.ps1"
+require_grep 'URL_ARM64_PLACEHOLDER' "packaging/chocolatey/tools/chocolateyInstall.ps1"
 
 require_grep 'homebrew-tap-token: ${{ secrets.TAP_GITHUB_TOKEN }}' ".github/workflows/release.yml"
 require_grep 'chocolatey-api-key: ${{ secrets.CHOCOLATEY_API_KEY }}' ".github/workflows/release.yml"
